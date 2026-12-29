@@ -3,6 +3,17 @@
  * Zero-WASM WebGPU-first 3D Game Engine.
  */
 
+// Open interface stubs merge cleanly with `@webgpu/types` when installed and keep strict `tsc` green without it.
+declare global {
+  interface GPUDevice {}
+  interface GPUCanvasContext {}
+  interface GPUTexture {}
+  interface GPUTextureView {}
+  interface GPUCommandEncoder {}
+  interface GPUQuerySet {}
+  interface GPUDeviceLostInfo {}
+}
+
 export type Vec2 = [number, number] | Float32Array;
 export type Vec3 = [number, number, number] | Float32Array;
 export type Vec4 = [number, number, number, number] | Float32Array;
@@ -209,7 +220,11 @@ export interface RendererStats {
   cpuEncodeMs: number;
   texFormat: string;
   vramTexturesMB: number;
+  vramTexturesUsedMB: number;
   vramSavedMB: number;
+  vramSavedUsedMB: number;
+  texLayersUsed: number;
+  texLayersAllocated: number;
   compressMs: number;
   lod0: number;
   lod1: number;
@@ -302,9 +317,11 @@ export declare class SceneSoA {
   rigByEntity: Map<number, SkinnedRig>;
   bonesDirty: boolean;
   constructor(maxEntities?: number, maxBones?: number);
+  isAlive(id: number): boolean;
+  handleAt(slot: number): number;
   spawn(meshId: number, opts?: SpawnOptions): number;
-  attachSkin(entityId: number, skin: DecodedSkin, animation?: DecodedAnimation | null): SkinnedRig;
-  despawn(id: number): void;
+  attachSkin(entityId: number, skin: DecodedSkin, animation?: DecodedAnimation | null): SkinnedRig | null;
+  despawn(id: number): boolean;
   playAnimation(rig: SkinnedRig, anim: DecodedAnimation, opts?: PlayAnimOptions): void;
   playOverlay(rig: SkinnedRig, anim: DecodedAnimation | null, jointMask: Set<number> | Uint8Array | null, opts?: PlayOverlayOptions): void;
   onAnimEvent(rig: SkinnedRig, animName: string, normTime: number, cb: (rig: SkinnedRig) => void): void;
@@ -314,6 +331,7 @@ export declare class SceneSoA {
   setScale(id: number, x: number, y?: number, z?: number): void;
   setVisible(id: number, visible: boolean): void;
   setBoneRotation(rig: SkinnedRig, jointIdx: number, qx: number, qy: number, qz: number, qw: number): void;
+  setBonePosition(rig: SkinnedRig, jointIdx: number, x: number, y: number, z: number): void;
   stepAnimations(dt: number): void;
   evaluateRig(rig: SkinnedRig): void;
   flushTransforms(): { minIdx: number; count: number };
@@ -323,7 +341,7 @@ export declare class WebGPURenderer {
   canvas: HTMLCanvasElement;
   device: GPUDevice;
   context: GPUCanvasContext;
-  format: GPUTextureFormat;
+  format: string;
   texSize: number;
   texMips: number;
   maxTexLayers: number;
@@ -347,6 +365,8 @@ export declare class WebGPURenderer {
   height: number;
   renderW: number;
   renderH: number;
+  isDeviceLost: boolean;
+  onDeviceLost: ((info: GPUDeviceLostInfo) => void) | null;
   constructor(canvas: HTMLCanvasElement, opts?: EngineOptions);
   init(): Promise<void>;
   attachPlugin(plugin: Nano3DPlugin): void;
@@ -356,7 +376,8 @@ export declare class WebGPURenderer {
   resize(width: number, height: number): void;
   uploadTextureBlob(texEntry: DecodedTexture): Promise<number>;
   addMaterial(mat: DecodedMaterial, texLayerMap: number[]): number;
-  registerMesh(mesh: DecodedMesh, materialIdMap: number[]): number;
+  registerMesh(mesh: DecodedMesh, materialIdMap: number[], reuseId?: number): number;
+  unloadAsset(asset: AssetHandle, remainingAssets?: AssetHandle[]): void;
   setMeshImpostor(meshId: number, slot: number, switchDist: number): void;
   flushMegaBuffers(): void;
   addPointLight(position: Vec3, color?: Vec3, intensity?: number, radius?: number): number;
@@ -379,10 +400,13 @@ export declare class Nano3D {
   use<T extends Nano3DPlugin>(plugin: T): Promise<T>;
   resize(): void;
   loadAsset(urlOrBuffer: string | ArrayBuffer | Uint8Array): Promise<AssetHandle>;
+  unloadAsset(asset: AssetHandle): boolean;
   spawn(meshId: number, opts?: SpawnOptions): number;
   spawnAssetNodes(asset: AssetHandle, rootOffset?: Vec3): number[];
   addPointLight(position: Vec3, color?: Vec3, intensity?: number, radius?: number): number;
   onUpdate(fn: (dt: number, elapsedSec: number) => void): () => void;
+  onPostAnimate(fn: (dt: number, elapsedSec: number) => void): () => void;
+  onDeviceLost(fn: (info: GPUDeviceLostInfo) => void): () => void;
   step(dt: number): void;
   start(): void;
   stop(): void;

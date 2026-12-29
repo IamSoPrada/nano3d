@@ -17,6 +17,7 @@ class BinReader {
   _i16() { const v = this._d.getInt16(this._o, true); this._o += 2; return v; }
   _u32() { const v = this._d.getUint32(this._o, true); this._o += 4; return v; }
   _f32() { const v = this._d.getFloat32(this._o, true); this._o += 4; return v; }
+  _fv(n) { const a = []; for (let i = 0; i < n; i++) a.push(this._f32()); return a; }
   _sl(n) { const s = this._u.subarray(this._o, this._o + n); this._o += n; return s; }
   _ty(Ctor, count) {
     const bytes = count * Ctor.BYTES_PER_ELEMENT;
@@ -72,8 +73,8 @@ export async function decodeN3D(arrayBuffer) {
 
   const materials = [];
   for (let i = 0; i < materialCount; i++) {
-    const baseColor = [r._f32(), r._f32(), r._f32(), r._f32()];
-    const emissive = [r._f32(), r._f32(), r._f32()];
+    const baseColor = r._fv(4);
+    const emissive = r._fv(3);
     const metallic = r._f32(), roughness = r._f32(), normalScale = r._f32(), alphaCutoff = r._f32();
     const albedoTex = r._i16(), normalTex = r._i16(), ormTex = r._i16(), mFlags = r._u16();
     materials.push({
@@ -85,8 +86,8 @@ export async function decodeN3D(arrayBuffer) {
 
   const meshes = [];
   for (let m = 0; m < meshCount; m++) {
-    const bboxMin = [r._f32(), r._f32(), r._f32()], bboxMax = [r._f32(), r._f32(), r._f32()];
-    const uvMin = [r._f32(), r._f32()], uvMax = [r._f32(), r._f32()];
+    const bboxMin = r._fv(3), bboxMax = r._fv(3);
+    const uvMin = r._fv(2), uvMax = r._fv(2);
     const physCount = r._u32(), cornerCount = r._u32(), triCount = r._u32(), clusterCount = r._u32();
     const quantBits = r._u8(), predictor = r._u8(), mFlags = r._u8(), skinIdx = r._i8();
     const name = td.decode(r._sl(r._u16())); r._a4();
@@ -159,13 +160,13 @@ export async function decodeN3D(arrayBuffer) {
     const clusters = [];
     for (let c = 0; c < clusterCount; c++) {
       const cTriCount = r._u16(), materialIdx = r._u16();
-      const aabbMin = [r._f32(), r._f32(), r._f32()], aabbMax = [r._f32(), r._f32(), r._f32()];
+      const aabbMin = r._fv(3), aabbMax = r._fv(3);
       const coneAxis = [r._i8(), r._i8(), r._i8()], coneCutoff = r._i8(), activeBoneCount = r._u8();
       const lodLevel = r._u8(), lodErrU16 = r._u16();
       const activeBones = [];
       for (let b = 0; b < activeBoneCount; b++) {
         const boneIdx = r._u16(); r._u16();
-        activeBones.push({ boneIdx, min: [r._f32(), r._f32(), r._f32()], max: [r._f32(), r._f32(), r._f32()] });
+        activeBones.push({ boneIdx, min: r._fv(3), max: r._fv(3) });
       }
       const hwmEnc = r._ty(Int32Array, cTriCount * 3);
       const indices = new Uint32Array(cTriCount * 3);
@@ -215,12 +216,7 @@ export async function decodeN3D(arrayBuffer) {
   const nodes = [];
   for (let n = 0; n < nodeCount; n++) {
     const meshIdx = r._i16(), skinIdx = r._i16(), parentIdx = r._i16(); r._u16();
-    nodes.push({
-      meshIdx, skinIdx, parentIdx,
-      pos: [r._f32(), r._f32(), r._f32()],
-      rot: [r._f32(), r._f32(), r._f32(), r._f32()],
-      scale: [r._f32(), r._f32(), r._f32()],
-    });
+    nodes.push({ meshIdx, skinIdx, parentIdx, pos: r._fv(3), rot: r._fv(4), scale: r._fv(3) });
   }
 
   return {

@@ -15,12 +15,13 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../tools/dev-server.mjs';
+import { findChrome, getChromeWebGPUArgs } from './find-chrome.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const CHROME = findChrome();
 
-if (!fs.existsSync(CHROME)) {
-  console.error(`Google Chrome not found at ${CHROME}`);
+if (!CHROME) {
+  console.error('Google Chrome / Chromium not found. Set CHROME_PATH=/path/to/chrome to run WebGPU tests.');
   process.exit(1);
 }
 
@@ -35,20 +36,7 @@ let ws;
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 async function run() {
-  chromeProc = spawn(CHROME, [
-    '--headless=new',
-    '--no-first-run',
-    '--no-default-browser-check',
-    `--user-data-dir=${userDataDir}`,
-    '--remote-debugging-port=0',
-    '--window-size=1280,820',
-    '--enable-unsafe-webgpu',
-    '--use-gl=angle',
-    '--use-angle=metal',
-    '--enable-features=Vulkan,WebGPU',
-    '--ignore-gpu-blocklist',
-    url,
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  chromeProc = spawn(CHROME, getChromeWebGPUArgs(userDataDir, url, '1280,820'), { stdio: ['ignore', 'pipe', 'pipe'] });
 
   // Wait for DevTools WebSocket URL on stderr
   const wsUrl = await new Promise((resolve, reject) => {

@@ -112,6 +112,8 @@
     "test": "node test/test-roundtrip.mjs",
     "test:chrome": "node test/test-wgsl-chrome.mjs",
     "test:compress": "node test/test-gpu-compress-chrome.mjs",
+    "bench:cpu": "node tools/bench-cpu.mjs",
+    "typecheck": "tsc --noEmit --target es2022 --module nodenext --moduleResolution nodenext --strict types/index.d.ts types/modules.d.ts",
     "dev": "node tools/dev-server.mjs",
     "racing": "node tools/dev-server.mjs --racing",
     "build:racing": "node examples/open-world-racing/build-assets.mjs",
@@ -124,6 +126,6 @@
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
-    "three": "^0.193.0"
+    "three": "^0.188.0"
   }
 }

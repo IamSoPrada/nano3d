@@ -31,13 +31,14 @@ export class Camera {
     this.updateMatrices();
   }
 
-  syncOrbitPosition() {
+  _sync(dst, src, k) {
     const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
-    const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
-    this.position[0] = this.target[0] + this.distance * cp * sy;
-    this.position[1] = this.target[1] + this.distance * sp;
-    this.position[2] = this.target[2] + this.distance * cp * cy;
+    dst[0] = src[0] + k * cp * Math.sin(this.yaw);
+    dst[1] = src[1] + k * sp;
+    dst[2] = src[2] + k * cp * Math.cos(this.yaw);
   }
+  syncOrbitPosition() { this._sync(this.position, this.target, this.distance); }
+  syncFpsTarget() { this._sync(this.target, this.position, -1); }
 
   orbit(dx, dy) {
     this.yaw -= dx * 0.006;
@@ -59,14 +60,6 @@ export class Camera {
     this.target[0] += (-dx * rightX + dy * fwdX) * scale;
     this.target[2] += (-dx * rightZ + dy * fwdZ) * scale;
     this.syncOrbitPosition();
-  }
-
-  syncFpsTarget() {
-    const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
-    const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
-    this.target[0] = this.position[0] - cp * sy;
-    this.target[1] = this.position[1] - sp;
-    this.target[2] = this.position[2] - cp * cy;
   }
 
   moveWASD(input, dt) {

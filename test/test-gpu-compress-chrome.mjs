@@ -11,8 +11,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { startServer } from '../tools/dev-server.mjs';
+import { findChrome, getChromeWebGPUArgs } from './find-chrome.mjs';
 
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const CHROME = findChrome();
+if (!CHROME) {
+  console.error('Google Chrome / Chromium not found. Set CHROME_PATH=/path/to/chrome to run GPU compression audit.');
+  process.exit(1);
+}
 const server = await startServer(0);
 const port = server.address().port;
 const url = `http://127.0.0.1:${port}/demo/index.html`;
@@ -151,12 +156,7 @@ const IN_PAGE_BENCH = `(async () => {
 })()`;
 
 try {
-  chromeProc = spawn(CHROME, [
-    '--headless=new', '--no-first-run', '--no-default-browser-check',
-    `--user-data-dir=${userDataDir}`, '--remote-debugging-port=0', '--window-size=640,480',
-    '--enable-unsafe-webgpu', '--use-gl=angle', '--use-angle=metal',
-    '--enable-features=Vulkan,WebGPU', '--ignore-gpu-blocklist', url,
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  chromeProc = spawn(CHROME, getChromeWebGPUArgs(userDataDir, url, '640,480'), { stdio: ['ignore', 'pipe', 'pipe'] });
 
   const wsUrl = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Timed out waiting for Chrome DevTools')), 15000);

@@ -20,4 +20,6 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+      - name: TypeScript strict declaration check (no skipLibCheck)
+        run: npx -y -p typescript tsc --noEmit --target es2022 --module nodenext --moduleResolution nodenext --strict types/index.d.ts types/modules.d.ts
       - run: npm pack --dry-run

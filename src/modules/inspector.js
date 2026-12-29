@@ -253,6 +253,7 @@ export class InspectorPlugin {
     const totalMB = +(texMB + mb(geomB + sceneB + fbB + plugB)).toFixed(2);
     this.vramBreakdown = {
       texturesMB: texMB,
+      texturesUsedMB: r.stats.vramTexturesUsedMB || 0,
       savedTexMB: r.stats.vramSavedMB || 0,
       geometryMB: mb(geomB),
       sceneQueuesMB: mb(sceneB),
@@ -473,7 +474,8 @@ export class InspectorPlugin {
     const sc = this.engine.scene;
     const id = Math.max(0, Math.min(Math.max(0, sc.count - 1), this.selectedEntity));
     this.selectedEntity = id;
-    const rig = sc.rigByEntity.get(id);
+    const handle = sc.handleAt ? sc.handleAt(id) : id;
+    const rig = sc.rigByEntity.get(handle);
     this._body.innerHTML = `
       <div class="n3i-grid">
         <div class="n3i-kv"><span class="n3i-k">Объектов всего</span><span class="n3i-v">${sc.count.toLocaleString('ru-RU')}</span></div>
@@ -501,10 +503,10 @@ export class InspectorPlugin {
       const vl = this._body.querySelector(`#${cid}_v`);
       inp?.addEventListener('input', () => { const v = Number(inp.value); vl.textContent = v.toFixed(1); fn(v); });
     };
-    bindE('n3iEx', (v) => sc.setPosition(id, v, sc.py[id], sc.pz[id]));
-    bindE('n3iEy', (v) => sc.setPosition(id, sc.px[id], v, sc.pz[id]));
-    bindE('n3iEz', (v) => sc.setPosition(id, sc.px[id], sc.py[id], v));
-    bindE('n3iEs', (v) => sc.setScale(id, v));
+    bindE('n3iEx', (v) => handle >= 0 && sc.setPosition(handle, v, sc.py[id], sc.pz[id]));
+    bindE('n3iEy', (v) => handle >= 0 && sc.setPosition(handle, sc.px[id], v, sc.pz[id]));
+    bindE('n3iEz', (v) => handle >= 0 && sc.setPosition(handle, sc.px[id], sc.py[id], v));
+    bindE('n3iEs', (v) => handle >= 0 && sc.setScale(handle, v));
   }
 
   _refreshUI() {
@@ -532,7 +534,7 @@ export class InspectorPlugin {
     vramEl.innerHTML = `
       <div class="n3i-sec-h"><span>Видеопамять GPU (VRAM)</span><span>${v.totalMB} МБ</span></div>
       <div class="n3i-grid">
-        <div class="n3i-kv"><span class="n3i-k">Текстуры (${this.r.texFormat.split('-')[0].toUpperCase()})</span><span class="n3i-v">${v.texturesMB} МБ (−${v.savedTexMB})</span></div>
+        <div class="n3i-kv"><span class="n3i-k">Текстуры (${this.r.texFormat.split('-')[0].toUpperCase()} ${this.r.stats.texLayersUsed ?? 0}/${this.r.stats.texLayersAllocated ?? this.r.maxTexLayers})</span><span class="n3i-v">${v.texturesMB} МБ (занято ${v.texturesUsedMB})</span></div>
         <div class="n3i-kv"><span class="n3i-k">Mega-Buffer геом.</span><span class="n3i-v">${v.geometryMB} МБ</span></div>
         <div class="n3i-kv"><span class="n3i-k">Фреймбуферы+FX</span><span class="n3i-v">${v.framebuffersMB} МБ</span></div>
         <div class="n3i-kv"><span class="n3i-k">Очереди/Кости</span><span class="n3i-v">${v.sceneQueuesMB} МБ</span></div>

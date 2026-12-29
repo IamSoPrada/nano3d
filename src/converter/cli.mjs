@@ -251,6 +251,7 @@ export function packN3D(scene, options = {}) {
         kb: +(t.blob.length / 1024).toFixed(2),
         psnr_db: t.psnr,
       })),
+      warnings: scene.warnings || [],
     },
   };
 }
@@ -258,8 +259,11 @@ export function packN3D(scene, options = {}) {
 export function convertFile(inputPath, outputPath, options = {}) {
   const ext = path.extname(inputPath).toLowerCase();
   const inputBytes = fs.statSync(inputPath).size;
+  if (options.quantBits !== undefined && (!Number.isInteger(options.quantBits) || options.quantBits < 8 || options.quantBits > 14)) {
+    throw new RangeError(`Invalid --q ${options.quantBits}: must be an integer between 8 and 14.`);
+  }
   let scene;
-  if (ext === '.glb' || ext === '.gltf') scene = parseGLTF(inputPath);
+  if (ext === '.glb' || ext === '.gltf') scene = parseGLTF(inputPath, options);
   else if (ext === '.obj') scene = parseOBJ(inputPath);
   else throw new Error(`Unsupported 3D model format: ${ext} (supported: .glb, .gltf, .obj)`);
 
@@ -274,7 +278,7 @@ export function convertFile(inputPath, outputPath, options = {}) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   if (args.length < 1 || args.includes('--help')) {
-    console.log('Usage: nano3d-convert <input.glb|gltf|obj> -o <output.n3d> [--tex-size 512] [--q 12] [--quality 40] [--audit]');
+    console.log('Usage: nano3d-convert <input.glb|gltf|obj> -o <output.n3d> [--tex-size 512] [--q 8..14] [--quality 40] [--audit]');
     process.exit(0);
   }
   const inputPath = args[0];

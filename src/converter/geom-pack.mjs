@@ -484,7 +484,12 @@ function encodePosParallelogram(qx, qy, qz, triPhysIndices) {
 }
 
 export function compileMesh(mesh, skin, options = {}) {
-  const quantBits = options.quantBits || 12;
+  const quantBits = options.quantBits ?? 12;
+  if (!Number.isInteger(quantBits) || quantBits < 8 || quantBits > 14) {
+    throw new RangeError(
+      `Invalid quantBits=${quantBits}: .n3d v1 Int16 delta/parallelogram streams require an integer in [8, 14].`
+    );
+  }
   const qMax = (1 << quantBits) - 1;
   const materials = options.materials || [];
   let { positions, normals, uvs, tangents, joints, weights, indices, triMaterials, isSkinned } = mesh;
@@ -758,7 +763,8 @@ export function compileMesh(mesh, skin, options = {}) {
         }
       }
 
-      const activeBones = [...boneBounds.values()].sort((a, b) => b.weightSum - a.weightSum).slice(0, 8);
+      // Keep ALL active bones influencing this cluster (up to u8 format ceiling 255) for exact convex AABB culling!
+      const activeBones = [...boneBounds.values()].sort((a, b) => b.weightSum - a.weightSum).slice(0, 255);
       compiledClusters.push({
         triCount: cl.tris.length,
         materialIdx: cl.materialIdx,
@@ -780,6 +786,7 @@ export function compileMesh(mesh, skin, options = {}) {
 
   // Automatic AOT Cluster-LOD (Nanite-lite Half-Edge QEM: LOD1 ~45% tris, LOD2 ~18% tris, 0 extra vertices!)
   const lodTriCounts = [triCount];
+  const lodErrorsPctDiag = [0];
   if (options.lods !== false && triCount >= 180) {
     const lod0CornerIdx = new Uint32Array(triCount * 3);
     for (let i = 0; i < indices.length; i++) lod0CornerIdx[i] = oldToNewCorner[indices[i]];
@@ -789,6 +796,7 @@ export function compileMesh(mesh, skin, options = {}) {
       const c1 = buildSpatialClusters(lod1.indices, lod1.triMaterials, cornerPhysIdx, physCount);
       compileClusterList(c1, lod1.indices, 1, err1Frac, false);
       lodTriCounts.push(lod1.indices.length / 3);
+      lodErrorsPctDiag.push(+((lod1.geometricError / diag) * 100).toFixed(4));
 
       const lod2 = simplifyHalfEdgeQEM(deqPhys, cornerPhysIdx, uvQ, lod1.indices, lod1.triMaterials, physCount, Math.max(24, Math.round(triCount * 0.18)), diag);
       if (lod2.indices.length / 3 < lod1.indices.length / 3 * 0.8 && lod2.indices.length >= 24) {
@@ -796,6 +804,7 @@ export function compileMesh(mesh, skin, options = {}) {
         const c2 = buildSpatialClusters(lod2.indices, lod2.triMaterials, cornerPhysIdx, physCount);
         compileClusterList(c2, lod2.indices, 2, err2Frac, false);
         lodTriCounts.push(lod2.indices.length / 3);
+        lodErrorsPctDiag.push(+((lod2.geometricError / diag) * 100).toFixed(4));
       }
     }
   }
@@ -824,19 +833,27 @@ export function compileMesh(mesh, skin, options = {}) {
     uvDeltaV[i] = v - prevV; prevV = v;
   }
 
-  // 6. Fidelity audit (Hausdorff, RMS, P99 normal, seam cracks, collapsed tris)
+  // 6. Real fidelity audit (LOD0 quant Hausdorff/RMS, P99 normal, MEASURED seam cracks across shared positions, per-LOD error, collapsed tris)
   let sumSqPos = 0, maxPosErr = 0;
   const normalErrs = [];
+  const seamGroups = new Map();
   for (let nc = 0; nc < cornerCount; nc++) {
     const oc = cornerOrder[nc];
     const np = cornerPhysIdx[nc];
-    const err = Math.hypot(
-      deqPhys[np * 3] - positions[oc * 3],
-      deqPhys[np * 3 + 1] - positions[oc * 3 + 1],
-      deqPhys[np * 3 + 2] - positions[oc * 3 + 2],
-    );
+    const ox = positions[oc * 3], oy = positions[oc * 3 + 1], oz = positions[oc * 3 + 2];
+    const dxp = deqPhys[np * 3], dyp = deqPhys[np * 3 + 1], dzp = deqPhys[np * 3 + 2];
+    const err = Math.hypot(dxp - ox, dyp - oy, dzp - oz);
     sumSqPos += err * err;
     if (err > maxPosErr) maxPosErr = err;
+
+    // Group corners that originally coincided in 3D space (UV/normal/material seams) to measure real post-compile gap
+    const skey = `${ox}_${oy}_${oz}`;
+    const first = seamGroups.get(skey);
+    if (!first) seamGroups.set(skey, [dxp, dyp, dzp, 0]);
+    else {
+      const gap = Math.hypot(dxp - first[0], dyp - first[1], dzp - first[2]);
+      if (gap > first[3]) first[3] = gap;
+    }
 
     const [dnx, dny, dnz] = decodeOct8(octNx[nc], octNy[nc]);
     const dot = Math.max(-1, Math.min(1, dnx * normals[oc * 3] + dny * normals[oc * 3 + 1] + dnz * normals[oc * 3 + 2]));
@@ -844,6 +861,11 @@ export function compileMesh(mesh, skin, options = {}) {
   }
   normalErrs.sort((a, b) => a - b);
   const p99NormalDeg = normalErrs[Math.min(normalErrs.length - 1, Math.floor(normalErrs.length * 0.99))] || 0;
+
+  let maxSeamCrack = 0;
+  for (const g of seamGroups.values()) {
+    if (g[3] > maxSeamCrack) maxSeamCrack = g[3];
+  }
 
   let collapsedTris = 0;
   for (const cl of compiledClusters) {
@@ -854,11 +876,16 @@ export function compileMesh(mesh, skin, options = {}) {
     }
   }
 
+  const lod0QuantPct = +((maxPosErr / diag) * 100).toFixed(5);
+  lodErrorsPctDiag[0] = lod0QuantPct;
+
   const fidelity = {
     rms_pos_pct_diag: +((Math.sqrt(sumSqPos / Math.max(1, cornerCount)) / diag) * 100).toFixed(5),
-    hausdorff_pct_diag: +((maxPosErr / diag) * 100).toFixed(5),
+    hausdorff_pct_diag: lod0QuantPct,
+    lod0_quant_hausdorff_pct_diag: lod0QuantPct,
+    lod_errors_pct_diag: lodErrorsPctDiag,
     p99_normal_deg: +p99NormalDeg.toFixed(3),
-    max_seam_crack_pct_diag: 0.0, // Mathematically zero via deduplicated physical pool!
+    max_seam_crack_pct_diag: +((maxSeamCrack / diag) * 100).toFixed(6),
     collapsed_tri_pct: +((collapsedTris / Math.max(1, triCount)) * 100).toFixed(4),
   };
 

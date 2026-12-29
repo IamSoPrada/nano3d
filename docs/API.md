@@ -26,19 +26,22 @@ Initializes WebGPU device, Visibility Buffer, Reverse-Z Hi-Z pyramid, `SceneSoA`
 
 - `await engine.use(plugin)` — Initializes and attaches any plugin (`GPUBlockCompressor`, `CSMPlugin`, `ImpostorPlugin`, `TransparentPlugin`, `ParticlePlugin`, `GIPlugin`, `PostFXPlugin`, `InspectorPlugin`).
 - `await engine.loadAsset(urlOrArrayBuffer)` — Decodes `.n3d` natively via `DecompressionStream('gzip')` + `createImageBitmap(AVIF)` and uploads meshes, materials, and textures to GPU. Returns `{ meshIds, meshByName, materialIds, texLayers, skins, animations, nodes, meshes }`.
-- `engine.spawn(meshId, opts?) → entityId` — Spawns static or skinned entity (`{ position, rotation, euler, scale, material, visible, castShadow, skin, animation }`).
-- `engine.spawnAssetNodes(asset, rootOffset?) → entityId[]` — Spawns all scene nodes defined inside an `.n3d` asset.
+- `engine.unloadAsset(asset) → boolean` — Despawns entities referencing `asset`, recycles its texture layers and material slots, and compacts GPU Mega-Buffers cleanly.
+- `engine.spawn(meshId, opts?) → entityId` — Spawns static or skinned entity (`{ position, rotation, euler, scale, material, visible, castShadow, skin, animation }`), returning a generational entity handle.
+- `engine.spawnAssetNodes(asset, rootOffset?) → entityId[]` — Spawns all scene nodes defined inside an `.n3d` asset, resolving the full glTF parent-child hierarchy.
 - `engine.addPointLight(position, color, intensity, radius) → lightId` — Adds dynamic point light (up to 64 active lights).
-- `engine.onUpdate(fn: (dt, elapsedSec) => void)` — Registers per-frame gameplay callback (returns unsubscribe function).
+- `engine.onUpdate(fn: (dt, elapsedSec) => void)` — Registers per-frame gameplay callback before animations (returns unsubscribe function).
+- `engine.onPostAnimate(fn: (dt, elapsedSec) => void)` — Registers post-animation callback for CPU IK / look-at / ragdoll overrides (`setBoneRotation` / `setBonePosition`) that automatically re-evaluate dirty rigs before rendering.
+- `engine.onDeviceLost(fn: (info) => void)` — Registers callback invoked if the WebGPU device is lost (the engine stops the render loop automatically).
 - `engine.start()` / `engine.stop()` / `engine.step(dt)` / `engine.resize()` / `engine.getStats()` / `engine.dispose()`.
 
 ### `SceneSoA` — Zero-GC Entities & Skinned Animation
 
-- **Transforms:** `setPosition(id, x, y, z)`, `setRotationEuler(id, rx, ry, rz)`, `setRotationQuat(id, x, y, z, w)`, `setScale(id, x, y?, z?)`, `setVisible(id, vis)`, `despawn(id)` (automatically recycles both entity slot and bone-matrix slice!).
+- **Transforms & Lifecycles:** `setPosition(id, x, y, z)`, `setRotationEuler(id, rx, ry, rz)`, `setRotationQuat(id, x, y, z, w)`, `setScale(id, x, y?, z?)`, `setVisible(id, vis)`, `isAlive(id)`, `despawn(id) → boolean` (generational handles — safe against double-despawn and stale handles; recycles both entity slot and bone-matrix slice!).
 - **Animation Crossfade:** `scene.playAnimation(rig, clip, { fade: 0.25, speed: 1, loop: true })`.
 - **Upper/Lower Body Masking:** `scene.playOverlay(rig, aimClip, new Set([4, 5, 6, 7]), { weight: 0.85 })`.
 - **Frame Events:** `scene.onAnimEvent(rig, 'march', 0.5, (rig) => audio.playSynth('step'))`.
-- **Direct Bone Override (IK / Look-At / Ragdoll):** `scene.setBoneRotation(rig, jointIdx, qx, qy, qz, qw)`.
+- **Direct Bone Override (IK / Look-At / Ragdoll):** `scene.setBoneRotation(rig, jointIdx, qx, qy, qz, qw)`, `scene.setBonePosition(rig, jointIdx, x, y, z)` (call inside `engine.onPostAnimate(...)` to layer over animations).
 
 ### Debug Modes (`engine.renderer.debugMode`)
 

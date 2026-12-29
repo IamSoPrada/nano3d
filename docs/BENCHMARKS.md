@@ -7,7 +7,7 @@ Every number in this report is measured directly by automated test scripts in th
 - **Machine:** macOS Apple Silicon (Metal WebGPU backend)
 - **Browser:** Google Chrome (headless=new, `--enable-unsafe-webgpu --use-angle=metal`, `1280×820` Retina)
 - **Runtime:** Node.js `v26.13.1` (V8), `esbuild 0.28.2`, `libavif 1.0.3` (`avifenc`/`avifdec`)
-- **Baseline:** Installed `three@0.193.0` (`node_modules/three`: `three.module.js`, `three.webgpu.js`, `GLTFLoader.js`, `SkeletonUtils.js`)
+- **Baseline:** Installed `three@0.188.0` (`node_modules/three`: `three.module.js`, `three.webgpu.js`, `GLTFLoader.js`, `SkeletonUtils.js`)
 - **Test Scene (`scene_pack.glb` vs `scene_pack.n3d`):**
   - 6 PBR meshes: `hero_mech` (3,140 tris, 12-bone skeleton, 2 animation clips `march` + `aim`), `citadel_tower` (772 tris), `crystal_beacon` (496 tris, HDR emissive 2.4×), `arena_floor` (512 tris), `foliage_bush` (12 tris, `MASK` + `doubleSided`), `energy_shield` (1,104 tris, `BLEND` + `doubleSided` + HDR emissive 2.0×)
   - 14 × `512²` PBR texture maps (Albedo, Normal, ORM + 2 RGBA Alpha maps)
@@ -72,7 +72,12 @@ All 14 AVIF textures decoded via `createImageBitmap`, mipmapped, and block-compr
 
 ---
 
-## 4. V8 Pure CPU Benchmark & Live Chrome WebGPU Scaling (`npm test` + `npm run test:chrome`)
+## 4. V8 Pure CPU Benchmark & Live Chrome WebGPU Scaling (`npm run bench:cpu` + `npm run test:chrome`)
+
+> **Methodology & Fair Comparison Notes:**
+> - **Instancing vs Heterogeneous Scene Graphs:** In the live Chrome WebGL demo, Three.js uses individual `THREE.Mesh` objects (representing heterogeneous game scenes without manual instancing buckets). For scenes made of identical static copies, Three.js's `THREE.InstancedMesh` drastically reduces draw calls and CPU traversal — `npm run bench:cpu` explicitly benchmarks **both** `THREE.Mesh` and `THREE.InstancedMesh + Skeleton` side-by-side against `Nano3D SceneSoA`. Even with `InstancedMesh`, Three.js lacks per-instance GPU frustum/Hi-Z occlusion culling, automatic Cluster-LOD, and unified multi-mesh draw batching.
+> - **Asset Compression:** The `.glb` baseline (`1,021.5 KB` raw / `808.0 KB` gz) is uncompressed glTF 2.0. Compressing it with Draco/Meshopt + KTX2 brings Three.js's asset size much closer to `.n3d`, at the cost of shipping `+150–450 KB` of WASM decoders (`draco_decoder.wasm` + `basis_transcoder.wasm`), whereas Nano3D stays **0 B WASM**.
+> - **Texture Array VRAM:** `GPUBlockCompressor` reduces GPU VRAM by `4×` (BC3/ETC2) or `8×` (BC1) for both populated layers (`14 × 512²` = `4.67 MB` vs `18.67 MB` raw) and the full pre-allocated `texture_2d_array` (`maxTexLayers: 64` = `21.33 MB` BC3 vs `85.33 MB` raw; set `maxTexLayers` to match your scene budget). `renderer.stats` reports both `vramTexturesMB` (allocated) and `vramTexturesUsedMB` (populated).
 
 ### Pure V8 Scene + Skinning + Culling (5,000 objects, 500 skinned / 6,000 bones, before draw calls)
 - **Nano3D `SceneSoA` median:** **`0.550 ms / frame`**
@@ -109,8 +114,10 @@ All 14 AVIF textures decoded via `createImageBitmap`, mipmapped, and block-compr
 ## Reproducing All Benchmarks
 
 ```bash
-npm run build         # Measures Core, Modern Pack, Inspector, and Three.js r193 sizes
-npm test              # Runs all 6 unit, fidelity, Bone-AABB, physics/anim, and V8 CPU suites
-npm run test:compress # Runs Apple Metal/WebGPU hardware-decoded PSNR audit for BC3, BC1, ETC2
+npm run build         # Measures Core, Modern Pack, Inspector, and Three.js r188 sizes
+npm test              # Runs all 6 deterministic unit, fidelity, Bone-AABB, physics/anim, and regression suites
+npm run typecheck     # Strict TypeScript check on types/*.d.ts (without skipLibCheck)
+npm run bench:cpu     # Runs standalone V8 CPU benchmark (Nano3D vs Three.js OOP Mesh & InstancedMesh)
+npm run test:compress # Runs WebGPU hardware-decoded PSNR audit for BC3, BC1, ETC2
 npm run test:chrome   # Runs live Chrome WebGPU benchmark (2k / 5k / 10k / 50k) & captures screenshots
 ```

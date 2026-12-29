@@ -8,9 +8,114 @@ import path from 'node:path';
 const GLB_MAGIC = 0x46546c67; // "glTF"
 const CHUNK_JSON = 0x4e4f534a; // "JSON"
 const CHUNK_BIN = 0x004e4942; // "BIN\0"
+const SUPPORTED_EXTENSIONS = new Set(['KHR_materials_emissive_strength']);
 
 const COMP_BYTES = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 };
 const TYPE_COUNT = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT2: 4, MAT3: 9, MAT4: 16 };
+
+function isIdentityTRS(trs) {
+  return (
+    Math.abs(trs.pos[0]) < 1e-6 && Math.abs(trs.pos[1]) < 1e-6 && Math.abs(trs.pos[2]) < 1e-6 &&
+    Math.abs(trs.rot[0]) < 1e-6 && Math.abs(trs.rot[1]) < 1e-6 && Math.abs(trs.rot[2]) < 1e-6 &&
+    Math.abs(Math.abs(trs.rot[3]) - 1) < 1e-6 &&
+    Math.abs(trs.scale[0] - 1) < 1e-6 && Math.abs(trs.scale[1] - 1) < 1e-6 && Math.abs(trs.scale[2] - 1) < 1e-6
+  );
+}
+
+function getNodeTRS(nd) {
+  if (!nd) return { pos: [0, 0, 0], rot: [0, 0, 0, 1], scale: [1, 1, 1] };
+  if (nd.matrix) return decomposeMatrix(nd.matrix);
+  return {
+    pos: nd.translation ? [...nd.translation] : [0, 0, 0],
+    rot: nd.rotation ? [...nd.rotation] : [0, 0, 0, 1],
+    scale: nd.scale ? [...nd.scale] : [1, 1, 1],
+  };
+}
+
+function resampleAnimationTrack(rawTimes, rawValues, stride, interpolation) {
+  const n = rawTimes.length;
+  if (n === 0) return { times: rawTimes, values: new Float32Array(0) };
+  const interp = interpolation || 'LINEAR';
+
+  if (interp === 'CUBICSPLINE') {
+    const expected = n * stride * 3;
+    if (rawValues.length !== expected) {
+      throw new Error(`Invalid CUBICSPLINE animation output length: expected ${expected}, got ${rawValues.length}`);
+    }
+    const SUB = 4;
+    const outT = [];
+    const outV = [];
+    const pushQuat = (q0, q1, q2, q3) => {
+      const len = Math.hypot(q0, q1, q2, q3) || 1;
+      outV.push(q0 / len, q1 / len, q2 / len, q3 / len);
+    };
+    for (let k = 0; k < n - 1; k++) {
+      const t0 = rawTimes[k], t1 = rawTimes[k + 1], dt = t1 - t0;
+      const v0Off = (k * 3 + 1) * stride;
+      const b0Off = (k * 3 + 2) * stride;
+      const a1Off = ((k + 1) * 3 + 0) * stride;
+      const v1Off = ((k + 1) * 3 + 1) * stride;
+      const steps = dt > 1e-6 ? SUB : 1;
+      for (let step = 0; step < steps; step++) {
+        const s = step / steps;
+        const s2 = s * s, s3 = s2 * s;
+        const h00 = 2 * s3 - 3 * s2 + 1;
+        const h10 = s3 - 2 * s2 + s;
+        const h01 = -2 * s3 + 3 * s2;
+        const h11 = s3 - s2;
+        outT.push(t0 + dt * s);
+        if (stride === 4) {
+          pushQuat(
+            h00 * rawValues[v0Off] + h10 * dt * rawValues[b0Off] + h01 * rawValues[v1Off] + h11 * dt * rawValues[a1Off],
+            h00 * rawValues[v0Off + 1] + h10 * dt * rawValues[b0Off + 1] + h01 * rawValues[v1Off + 1] + h11 * dt * rawValues[a1Off + 1],
+            h00 * rawValues[v0Off + 2] + h10 * dt * rawValues[b0Off + 2] + h01 * rawValues[v1Off + 2] + h11 * dt * rawValues[a1Off + 2],
+            h00 * rawValues[v0Off + 3] + h10 * dt * rawValues[b0Off + 3] + h01 * rawValues[v1Off + 3] + h11 * dt * rawValues[a1Off + 3],
+          );
+        } else {
+          for (let c = 0; c < stride; c++) {
+            outV.push(
+              h00 * rawValues[v0Off + c] + h10 * dt * rawValues[b0Off + c] +
+              h01 * rawValues[v1Off + c] + h11 * dt * rawValues[a1Off + c],
+            );
+          }
+        }
+      }
+    }
+    // Emit final keyframe value
+    const lastVOff = ((n - 1) * 3 + 1) * stride;
+    outT.push(rawTimes[n - 1]);
+    if (stride === 4) {
+      pushQuat(rawValues[lastVOff], rawValues[lastVOff + 1], rawValues[lastVOff + 2], rawValues[lastVOff + 3]);
+    } else {
+      for (let c = 0; c < stride; c++) outV.push(rawValues[lastVOff + c]);
+    }
+    return { times: new Float32Array(outT), values: new Float32Array(outV) };
+  }
+
+  const expected = n * stride;
+  if (rawValues.length !== expected) {
+    throw new Error(`Invalid ${interp} animation output length: expected ${expected}, got ${rawValues.length}`);
+  }
+
+  if (interp === 'STEP' && n > 1) {
+    const outT = [];
+    const outV = [];
+    for (let k = 0; k < n - 1; k++) {
+      const t0 = rawTimes[k], t1 = rawTimes[k + 1];
+      outT.push(t0);
+      for (let c = 0; c < stride; c++) outV.push(rawValues[k * stride + c]);
+      if (t1 - t0 > 1e-4) {
+        outT.push(t1 - 1e-4);
+        for (let c = 0; c < stride; c++) outV.push(rawValues[k * stride + c]);
+      }
+    }
+    outT.push(rawTimes[n - 1]);
+    for (let c = 0; c < stride; c++) outV.push(rawValues[(n - 1) * stride + c]);
+    return { times: new Float32Array(outT), values: new Float32Array(outV) };
+  }
+
+  return { times: rawTimes, values: rawValues };
+}
 
 function readComponent(dv, offset, compType, normalized) {
   switch (compType) {
@@ -176,9 +281,14 @@ function decomposeMatrix(m) {
   return { pos, rot: [qx, qy, qz, qw], scale: [sx, sy, sz] };
 }
 
-export function parseGLTF(filePath) {
+export function parseGLTF(filePath, opts = {}) {
   const dir = path.dirname(filePath);
   const raw = fs.readFileSync(filePath);
+  const warnings = [];
+  const warn = (msg) => {
+    warnings.push(msg);
+    if (!opts.quiet) console.warn(`[nano3d-convert] WARNING: ${msg}`);
+  };
   let gltf;
   const buffers = [];
 
@@ -207,6 +317,19 @@ export function parseGLTF(filePath) {
       if (b.uri?.startsWith('data:')) buffers.push(Buffer.from(b.uri.split(',')[1], 'base64'));
       else if (b.uri) buffers.push(fs.readFileSync(path.join(dir, decodeURIComponent(b.uri))));
     }
+  }
+
+  // Enforce glTF 2.0 spec §2.10: fail loudly on unsupported required extensions (e.g. Draco, Meshopt, KTX2)
+  const unsupportedReq = (gltf.extensionsRequired || []).filter((e) => !SUPPORTED_EXTENSIONS.has(e));
+  if (unsupportedReq.length > 0) {
+    throw new Error(
+      `Unsupported required glTF extension(s): ${unsupportedReq.join(', ')}. ` +
+      `Decompress/convert the asset (e.g. via gltf-transform copy) before compiling to .n3d.`
+    );
+  }
+  const unsupportedUsed = (gltf.extensionsUsed || []).filter((e) => !SUPPORTED_EXTENSIONS.has(e));
+  if (unsupportedUsed.length > 0) {
+    warn(`Optional glTF extension(s) ignored by .n3d v1: ${unsupportedUsed.join(', ')}`);
   }
 
   // Extract raw image buffers
@@ -244,6 +367,9 @@ export function parseGLTF(filePath) {
     const alphaMap = { OPAQUE: 0, MASK: 1, BLEND: 2 };
     const emStrength = m.extensions?.KHR_materials_emissive_strength?.emissiveStrength ?? 1.0;
     const rawEm = m.emissiveFactor || [0, 0, 0];
+    if (m.emissiveTexture) {
+      warn(`Material "${m.name || `mat_${idx}`}" uses emissiveTexture, which is not yet supported in .n3d v1 (emissiveFactor only).`);
+    }
     return {
       name: m.name || `mat_${idx}`,
       baseColor: pbr.baseColorFactor ? [...pbr.baseColorFactor] : [1, 1, 1, 1],
@@ -268,39 +394,103 @@ export function parseGLTF(filePath) {
     for (const ch of gltfNodes[i].children || []) nodeParent[ch] = i;
   }
 
-  // Skins
+  // Track which nodes are targeted by animation channels (so animated Armature/root ancestors are preserved!)
+  const animatedNodes = new Set();
+  for (const an of gltf.animations || []) {
+    for (const ch of an.channels || []) {
+      if (ch.target?.node !== undefined) animatedNodes.add(ch.target.node);
+    }
+  }
+
+  // Skins: include non-joint ancestor transforms (e.g. Blender/Mixamo Armature scale=0.01) & topological parent-first order!
   const skins = (gltf.skins || []).map((sk, idx) => {
-    const joints = sk.joints || [];
-    const jointToIdx = new Map(joints.map((nodeId, j) => [nodeId, j]));
-    const parents = new Int16Array(joints.length).fill(-1);
-    const restPos = new Float32Array(joints.length * 3);
-    const restRot = new Float32Array(joints.length * 4);
-    const restScale = new Float32Array(joints.length * 3);
-    for (let j = 0; j < joints.length; j++) {
-      const nid = joints[j];
+    const skinName = sk.name || `skin_${idx}`;
+    const rawJoints = sk.joints || [];
+    const rawJointSet = new Set(rawJoints);
+
+    // Walk up from every root joint to find ancestor chain (e.g. Armature node with 0.01 scale or rotation)
+    const ancestorSet = new Set();
+    for (const nid of rawJoints) {
+      const chain = [];
+      let p = nodeParent[nid];
+      while (p >= 0 && !rawJointSet.has(p)) {
+        chain.push(p);
+        p = nodeParent[p];
+      }
+      if (chain.length > 0) {
+        const needsChain = chain.some((a) => animatedNodes.has(a) || !isIdentityTRS(getNodeTRS(gltfNodes[a])));
+        if (needsChain) {
+          for (const a of chain) ancestorSet.add(a);
+        }
+      }
+    }
+
+    // Topological sort so EVERY parent joint strictly precedes its children (parents[j] < j)
+    const allNodeSet = new Set([...ancestorSet, ...rawJoints]);
+    const visited = new Set();
+    const orderedNodes = [];
+    const visit = (nid) => {
+      if (visited.has(nid)) return;
+      visited.add(nid);
+      const p = nodeParent[nid];
+      if (p >= 0 && allNodeSet.has(p)) visit(p);
+      orderedNodes.push(nid);
+    };
+    for (const nid of ancestorSet) visit(nid);
+    for (const nid of rawJoints) visit(nid);
+
+    if (orderedNodes.length > 256) {
+      throw new Error(
+        `Skin "${skinName}" has ${orderedNodes.length} joints (including ancestors); .n3d v1 supports up to 256 joints per skin.`
+      );
+    }
+
+    const jointToIdx = new Map(orderedNodes.map((nid, j) => [nid, j]));
+    const oldJointToNew = new Int32Array(rawJoints.length);
+    for (let oldJ = 0; oldJ < rawJoints.length; oldJ++) {
+      oldJointToNew[oldJ] = jointToIdx.get(rawJoints[oldJ]);
+    }
+
+    const parents = new Int16Array(orderedNodes.length).fill(-1);
+    const restPos = new Float32Array(orderedNodes.length * 3);
+    const restRot = new Float32Array(orderedNodes.length * 4);
+    const restScale = new Float32Array(orderedNodes.length * 3);
+    for (let j = 0; j < orderedNodes.length; j++) {
+      const nid = orderedNodes[j];
       const pNode = nodeParent[nid];
       parents[j] = jointToIdx.has(pNode) ? jointToIdx.get(pNode) : -1;
-      const nd = gltfNodes[nid] || {};
-      let trs;
-      if (nd.matrix) trs = decomposeMatrix(nd.matrix);
-      else trs = { pos: nd.translation || [0, 0, 0], rot: nd.rotation || [0, 0, 0, 1], scale: nd.scale || [1, 1, 1] };
+      const trs = getNodeTRS(gltfNodes[nid]);
       restPos.set(trs.pos, j * 3);
       restRot.set(trs.rot, j * 4);
       restScale.set(trs.scale, j * 3);
     }
-    let invBindMatrices;
+
+    const invBindMatrices = new Float32Array(orderedNodes.length * 16);
+    for (let j = 0; j < orderedNodes.length; j++) {
+      invBindMatrices[j * 16] = invBindMatrices[j * 16 + 5] = invBindMatrices[j * 16 + 10] = invBindMatrices[j * 16 + 15] = 1;
+    }
     if (sk.inverseBindMatrices !== undefined) {
-      invBindMatrices = new Float32Array(readAccessor(gltf, buffers, sk.inverseBindMatrices));
-    } else {
-      invBindMatrices = new Float32Array(joints.length * 16);
-      for (let j = 0; j < joints.length; j++) {
-        invBindMatrices[j * 16] = invBindMatrices[j * 16 + 5] = invBindMatrices[j * 16 + 10] = invBindMatrices[j * 16 + 15] = 1;
+      const rawIbm = new Float32Array(readAccessor(gltf, buffers, sk.inverseBindMatrices));
+      for (let oldJ = 0; oldJ < rawJoints.length; oldJ++) {
+        const newJ = oldJointToNew[oldJ];
+        invBindMatrices.set(rawIbm.subarray(oldJ * 16, oldJ * 16 + 16), newJ * 16);
       }
     }
-    return { name: sk.name || `skin_${idx}`, jointNodes: joints, jointToIdx, parents, invBindMatrices, restPos, restRot, restScale };
+
+    return {
+      name: skinName,
+      jointNodes: orderedNodes,
+      jointToIdx,
+      oldJointToNew,
+      parents,
+      invBindMatrices,
+      restPos,
+      restRot,
+      restScale,
+    };
   });
 
-  // Animations (mapped to skin joint indices when targeting a joint node)
+  // Animations (mapped to topologically sorted skin joint indices + CUBICSPLINE & STEP resampling!)
   const animations = (gltf.animations || []).map((an, idx) => {
     let duration = 0;
     const channels = [];
@@ -315,8 +505,10 @@ export function parseGLTF(filePath) {
       }
       if (jointIdx < 0) continue;
       const samp = an.samplers[ch.sampler];
-      const times = new Float32Array(readAccessor(gltf, buffers, samp.input));
-      const values = new Float32Array(readAccessor(gltf, buffers, samp.output));
+      const rawTimes = new Float32Array(readAccessor(gltf, buffers, samp.input));
+      const rawValues = new Float32Array(readAccessor(gltf, buffers, samp.output));
+      const stride = pathId === 1 ? 4 : 3;
+      const { times, values } = resampleAnimationTrack(rawTimes, rawValues, stride, samp.interpolation);
       if (times.length) duration = Math.max(duration, times[times.length - 1]);
       channels.push({ jointIdx, path: pathId, times, values });
     }
@@ -325,13 +517,40 @@ export function parseGLTF(filePath) {
 
   // Meshes (merge multi-primitive meshes cleanly while preserving per-primitive material indices!)
   const meshes = (gltf.meshes || []).map((m, mIdx) => {
+    const meshName = m.name || `mesh_${mIdx}`;
     const posChunks = [], nrmChunks = [], uvChunks = [], tanChunks = [], jntChunks = [], wgtChunks = [];
     const subPrims = [];
     let vertBase = 0;
     let isSkinned = false;
 
+    // Find skin linked to this mesh via any node so we remap JOINTS_0 through topologically sorted indices!
+    let skinIdx = -1;
+    for (const nd of gltfNodes) {
+      if (nd.mesh === mIdx && nd.skin !== undefined) { skinIdx = nd.skin; break; }
+    }
+    const skin = skinIdx >= 0 ? skins[skinIdx] : null;
+
     for (const prim of m.primitives || []) {
-      if (prim.mode !== undefined && prim.mode !== 4) continue; // TRIANGLES only
+      if (prim.extensions?.KHR_draco_mesh_compression) {
+        throw new Error(`Mesh "${meshName}" uses KHR_draco_mesh_compression, which is not supported. Decompress before converting.`);
+      }
+      if (prim.mode !== undefined && prim.mode !== 4) {
+        warn(`Mesh "${meshName}" contains non-triangle primitive (mode=${prim.mode}), skipped.`);
+        continue; // TRIANGLES only
+      }
+      if (prim.attributes?.POSITION === undefined) {
+        throw new Error(`Mesh "${meshName}" primitive is missing POSITION attribute.`);
+      }
+      if (prim.attributes.COLOR_0 !== undefined) {
+        warn(`Mesh "${meshName}" has vertex colors (COLOR_0), which are not stored in .n3d v1.`);
+      }
+      if (prim.attributes.TEXCOORD_1 !== undefined) {
+        warn(`Mesh "${meshName}" has secondary UVs (TEXCOORD_1), which are ignored in .n3d v1.`);
+      }
+      if (prim.targets?.length > 0) {
+        warn(`Mesh "${meshName}" has morph targets (${prim.targets.length}), which are not supported in .n3d v1.`);
+      }
+
       const pos = new Float32Array(readAccessor(gltf, buffers, prim.attributes.POSITION));
       const vCount = pos.length / 3;
       let indices;
@@ -357,8 +576,24 @@ export function parseGLTF(filePath) {
       let jnt = null, wgt = null;
       if (prim.attributes.JOINTS_0 !== undefined && prim.attributes.WEIGHTS_0 !== undefined) {
         isSkinned = true;
-        jnt = Uint8Array.from(readAccessor(gltf, buffers, prim.attributes.JOINTS_0));
+        const rawJnt = readAccessor(gltf, buffers, prim.attributes.JOINTS_0);
         wgt = new Float32Array(readAccessor(gltf, buffers, prim.attributes.WEIGHTS_0));
+        jnt = new Uint8Array(vCount * 4);
+        for (let i = 0; i < vCount * 4; i++) {
+          if (wgt[i] === 0) { jnt[i] = 0; continue; }
+          const rj = rawJnt[i];
+          let mj = rj;
+          if (skin) {
+            if (rj < 0 || rj >= skin.oldJointToNew.length) {
+              throw new RangeError(`Mesh "${meshName}" references out-of-range joint index ${rj} (skin has ${skin.oldJointToNew.length} joints).`);
+            }
+            mj = skin.oldJointToNew[rj];
+          }
+          if (mj < 0 || mj > 255) {
+            throw new RangeError(`Mesh "${meshName}" references joint index ${rj} (mapped ${mj}) > 255; .n3d v1 supports up to 256 joints per skin.`);
+          }
+          jnt[i] = mj;
+        }
       } else {
         jnt = new Uint8Array(vCount * 4);
         wgt = new Float32Array(vCount * 4);
@@ -398,14 +633,8 @@ export function parseGLTF(filePath) {
       triOff += tc;
     }
 
-    // Find skin linked to this mesh via any node
-    let skinIdx = -1;
-    for (const nd of gltfNodes) {
-      if (nd.mesh === mIdx && nd.skin !== undefined) { skinIdx = nd.skin; break; }
-    }
-
     return {
-      name: m.name || `mesh_${mIdx}`,
+      name: meshName,
       positions: concatF32(posChunks, vertBase * 3),
       normals: concatF32(nrmChunks, vertBase * 3),
       uvs: concatF32(uvChunks, vertBase * 2),
@@ -421,9 +650,7 @@ export function parseGLTF(filePath) {
 
   // Scene nodes (only mesh-bearing or hierarchy nodes)
   const nodes = gltfNodes.map((nd, idx) => {
-    let trs;
-    if (nd.matrix) trs = decomposeMatrix(nd.matrix);
-    else trs = { pos: nd.translation || [0, 0, 0], rot: nd.rotation || [0, 0, 0, 1], scale: nd.scale || [1, 1, 1] };
+    const trs = getNodeTRS(nd);
     return {
       name: nd.name || `node_${idx}`,
       meshIdx: nd.mesh ?? -1,
@@ -435,5 +662,5 @@ export function parseGLTF(filePath) {
     };
   });
 
-  return { meshes, materials, images, skins, animations, nodes };
+  return { meshes, materials, images, skins, animations, nodes, warnings };
 }

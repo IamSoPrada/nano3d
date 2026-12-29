@@ -7,16 +7,16 @@
 import { mat4LookAt, mat4Mul, mat4OrthoWebGPU } from './math.js';
 import { INSTANCE_STRIDE_F32 } from './scene-soa.js';
 import {
-  SHADER_CULL, SHADER_CLUSTER_CULL, SHADER_HIZ_COPY,
-  SHADER_HIZ_REDUCE, SHADER_MIPMAP, SHADER_VIS_AND_SHADOW, SHADER_RESOLVE,
+  SHADER_CULL, SHADER_CLUSTER_CULL, SHADER_UTILS, SHADER_VIS_AND_SHADOW, SHADER_RESOLVE,
 } from './shaders.wgsl.js';
 
 const MAX_MATERIALS = 128;
 const MAX_LIGHTS = 64;
 const SHADOW_SIZE = 2048;
 const FRAME_UBO_BYTES = 592;
-const _f32 = new Float32Array(1);
-const _u32 = new Uint32Array(_f32.buffer);
+const F32 = Float32Array, U32 = Uint32Array;
+const _f32 = new F32(1);
+const _u32 = new U32(_f32.buffer);
 const f2u = (v) => ((_f32[0] = v), _u32[0]);
 
 export class WebGPURenderer {
@@ -35,8 +35,8 @@ export class WebGPURenderer {
     this.texFormat = 'rgba8unorm';
     this.texCompressor = null;
 
-    this.sunDir = new Float32Array([0.55, 0.82, 0.42]);
-    this.sunColor = new Float32Array([1.0, 0.96, 0.88]);
+    this.sunDir = new F32([0.55, 0.82, 0.42]);
+    this.sunColor = new F32([1.0, 0.96, 0.88]);
     this.sunIntensity = 3.2;
     this.ambientIntensity = 0.85;
     this.shadowRadius = opts.shadowRadius ?? 55;
@@ -53,39 +53,39 @@ export class WebGPURenderer {
     this._meshArr = [];
     this._meshInfos = [];
     this._matData = new ArrayBuffer(MAX_MATERIALS * 64);
-    this._matF32 = new Float32Array(this._matData);
+    this._matF32 = new F32(this._matData);
     this._matI32 = new Int32Array(this._matData);
     this._matAlpha = new Uint8Array(MAX_MATERIALS);
     this._matCnt = 0;
+    this._freeMats = [];
     this._texCur = 0;
+    this._usedTexCnt = 0;
+    this._freeTexLayers = [];
     this._megaDirty = false;
     this._matDirty = true;
+    this.isDeviceLost = false;
+    this.onDeviceLost = null;
 
     this.stats = {
       drawCalls: 2, shadowDrawCalls: 1, totalClusters: 0, visibleClusters: 0,
       hizOccluded: 0, frustumCulled: 0, p2Rescued: 0, gpuMs: 0, cpuEncodeMs: 0,
-      texFormat: 'rgba8unorm', vramTexturesMB: 0, vramSavedMB: 0, compressMs: 0,
-      lod0: 0, lod1: 0, lod2: 0, impostors: 0,
+      texFormat: 'rgba8unorm', vramTexturesMB: 0, vramTexturesUsedMB: 0,
+      vramSavedMB: 0, vramSavedUsedMB: 0, texLayersUsed: 0, texLayersAllocated: this.maxTexLayers,
+      compressMs: 0, lod0: 0, lod1: 0, lod2: 0, impostors: 0,
     };
 
     this._frameBuf = new ArrayBuffer(FRAME_UBO_BYTES);
-    this._frameF32 = new Float32Array(this._frameBuf);
-    this._frameU32 = new Uint32Array(this._frameBuf);
-    this._prevViewProj = new Float32Array(16);
+    this._frameF32 = new F32(this._frameBuf);
+    this._frameU32 = new U32(this._frameBuf);
+    this._prevViewProj = new F32(16);
     this._hasPrevVP = false;
-    this._csmMatrices = [new Float32Array(16), new Float32Array(16), new Float32Array(16)];
-    this._csmSplits = new Float32Array([18, 68, 240, 1]);
-    this._lightView = new Float32Array(16);
-    this._lightProj = new Float32Array(16);
+    this._csmMatrices = [new F32(16), new F32(16), new F32(16)];
+    this._csmSplits = new F32([18, 68, 240, 1]);
+    this._lightView = new F32(16);
+    this._lightProj = new F32(16);
 
-    // ctrlArgs (40 u32 = 160B): ALL drawIndirect slots keep firstInstance=0 (zero indirect-first-instance dep!)
-    this._ctrlReset = new Uint32Array(40);
-    this._ctrlReset[0] = 384;
-    this._ctrlReset[4] = 384;
-    this._ctrlReset[8] = 384;
-    this._ctrlReset[28] = 384;
-    this._ctrlReset[32] = 384; // CSM cascade 1 draw args
-    this._ctrlReset[36] = 384; // CSM cascade 2 draw args
+    this._ctrlReset = new U32(40);
+    for (const k of [0, 4, 8, 28, 32, 36]) this._ctrlReset[k] = 384;
     this._readbackPending = false;
     this._frameNum = 0;
   }
@@ -104,6 +104,10 @@ export class WebGPURenderer {
     if (this.supportsETC2) features.push('texture-compression-etc2');
 
     this.device = await adapter.requestDevice({ requiredFeatures: features });
+    this.device.lost.then((info) => {
+      this.isDeviceLost = true;
+      this.onDeviceLost?.(info);
+    });
     this.context = this.canvas.getContext('webgpu');
     this.format = navigator.gpu.getPreferredCanvasFormat();
     this.context.configure({ device: this.device, format: this.format, alphaMode: 'opaque' });
@@ -151,6 +155,7 @@ export class WebGPURenderer {
 
     await this._initPipelines();
     this._ensureDefaultMegaBuffers();
+    this._updateTexVramStats();
     this.resize(this.canvas.width || 1280, this.canvas.height || 720);
   }
 
@@ -163,12 +168,10 @@ export class WebGPURenderer {
       if (errs.length) throw new Error(`WGSL [${label}]: ` + errs.map((e) => `L${e.lineNum}:${e.linePos} ${e.message}`).join(' | '));
       return m;
     };
-    const [modCull, modCluster, modHizC, modHizR, modMip, modVis, modRes] = await Promise.all([
+    const [modCull, modCluster, modUtil, modVis, modRes] = await Promise.all([
       mkMod('cull', SHADER_CULL),
       mkMod('cluster', SHADER_CLUSTER_CULL),
-      mkMod('hizCopy', SHADER_HIZ_COPY),
-      mkMod('hizRed', SHADER_HIZ_REDUCE),
-      mkMod('mip', SHADER_MIPMAP),
+      mkMod('util', SHADER_UTILS),
       mkMod('vis', SHADER_VIS_AND_SHADOW),
       mkMod('resolve', SHADER_RESOLVE),
     ]);
@@ -183,8 +186,8 @@ export class WebGPURenderer {
     });
     const mkRes = (format) => d.createRenderPipelineAsync({
       layout: 'auto',
-      vertex: { module: modRes, entryPoint: 'resolve_vs' },
-      fragment: { module: modRes, entryPoint: 'resolve_fs', targets: [{ format }] },
+      vertex: { module: modRes, entryPoint: 'rv' },
+      fragment: { module: modRes, entryPoint: 'rf', targets: [{ format }] },
       primitive: { topology: 'triangle-list' },
     });
 
@@ -192,13 +195,13 @@ export class WebGPURenderer {
       instCull, prepP1, prepP2, clP1, clP2, shCull, hizCopy, hizRed, mipGen,
       visPipe, visMaskPipe, shPipe, resSdr, resHdr,
     ] = await Promise.all([
-      mkC(modCull, 'instance_cull_cs'), mkC(modCull, 'prepare_p1_cs'), mkC(modCull, 'prepare_p2_cs'),
-      mkC(modCluster, 'cluster_cull_p1_cs'), mkC(modCluster, 'cluster_cull_p2_cs'), mkC(modCluster, 'shadow_cull_cs'),
-      mkC(modHizC, 'hiz_copy_cs'), mkC(modHizR, 'hiz_reduce_cs'), mkC(modMip, 'mipmap_gen_cs'),
-      mkVis('vis_vs', 'vis_fs'), mkVis('vis_mask_vs', 'vis_mask_fs'),
+      mkC(modCull, 'ic'), mkC(modCull, 'p1'), mkC(modCull, 'p2'),
+      mkC(modCluster, 'c1'), mkC(modCluster, 'c2'), mkC(modCluster, 'sc'),
+      mkC(modUtil, 'hc'), mkC(modUtil, 'hr'), mkC(modUtil, 'mg'),
+      mkVis('vv', 'vf'), mkVis('mv', 'mf'),
       d.createRenderPipelineAsync({
         layout: 'auto',
-        vertex: { module: modVis, entryPoint: 'shadow_vs' },
+        vertex: { module: modVis, entryPoint: 'shv' },
         primitive: { topology: 'triangle-list', cullMode: 'back', frontFace: 'ccw' },
         depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 1.5 },
       }),
@@ -216,11 +219,15 @@ export class WebGPURenderer {
     this._bgShCascadeDraw = this._cascadeUbos.map((u) => this._bg(this._pShadow, 1, [[3, u]]));
     this._bgVisP1Param = this._bg(this._pVis, 1, [[3, this._visP1Ubo]]);
     this._bgVisP2Param = this._bg(this._pVis, 1, [[3, this._visP2Ubo]]);
+    this._mkVisMaskBg();
+  }
+
+  _v(t, d) { return t.createView(d); }
+  _v2a(t) { return this._v(t, { dimension: '2d-array' }); }
+
+  _mkVisMaskBg() {
     this._bgVisMaskMat = this._bg(this._pVisMask, 1, [
-      [0, this.matUbo],
-      [1, this.texArray.createView({ dimension: '2d-array' })],
-      [2, this.texSampler],
-      [3, this._visMaskUbo],
+      [0, this.matUbo], [1, this._v2a(this.texArray)], [2, this.texSampler], [3, this._visMaskUbo],
     ]);
   }
 
@@ -249,14 +256,8 @@ export class WebGPURenderer {
     this.texFormat = format;
     this.dxt5nm = !!dxt5nm;
     this.stats.texFormat = format;
-    if (this._pVisMask) {
-      this._bgVisMaskMat = this._bg(this._pVisMask, 1, [
-        [0, this.matUbo],
-        [1, this.texArray.createView({ dimension: '2d-array' })],
-        [2, this.texSampler],
-        [3, this._visMaskUbo],
-      ]);
-    }
+    this._updateTexVramStats();
+    if (this._pVisMask) this._mkVisMaskBg();
     if (this.depthTex) this._rebuildScreenBindGroups();
     for (const p of this.plugins) p.onTextureArrayRebuilt?.();
   }
@@ -291,18 +292,18 @@ export class WebGPURenderer {
     this.hizTex?.destroy();
     this.hdrTex?.destroy();
 
-    const d = this.device;
-  const u = (a, b, c) => d.createTexture({ size: a, format: b, usage: c });
-    this.depthTex = u([rw, rh], 'depth32float', GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING);
-    this.visTex = u([rw, rh], 'r32uint', GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING);
-    this.hdrTex = u([rw, rh], 'rgba16float', GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING);
+    const d = this.device, T = GPUTextureUsage;
+    const u = (a, b, c) => d.createTexture({ size: a, format: b, usage: c });
+    this.depthTex = u([rw, rh], 'depth32float', T.RENDER_ATTACHMENT | T.TEXTURE_BINDING);
+    this.visTex = u([rw, rh], 'r32uint', T.RENDER_ATTACHMENT | T.TEXTURE_BINDING);
+    this.hdrTex = u([rw, rh], 'rgba16float', T.RENDER_ATTACHMENT | T.TEXTURE_BINDING | T.STORAGE_BINDING);
 
     this.hizW = Math.max(2, 1 << Math.floor(Math.log2(Math.max(2, rw >> 1))));
     this.hizH = Math.max(2, 1 << Math.floor(Math.log2(Math.max(2, rh >> 1))));
     this.hizMips = Math.floor(Math.log2(Math.max(this.hizW, this.hizH))) + 1;
     this.hizTex = d.createTexture({
       size: [this.hizW, this.hizH], mipLevelCount: this.hizMips, format: 'r32float',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_DST,
+      usage: T.TEXTURE_BINDING | T.STORAGE_BINDING | T.COPY_DST,
     });
 
     this._rebuildScreenBindGroups();
@@ -319,21 +320,13 @@ export class WebGPURenderer {
 
   _rebuildScreenBindGroups() {
     if (!this.hizTex) return;
-    const hiz0 = this.hizTex.createView({ baseMipLevel: 0, mipLevelCount: 1 });
-    this._bgHizCopy = this._bg(this._pHizCopy, 0, [[0, this.depthTex.createView()], [1, hiz0]]);
+    const hm = (m) => this._v(this.hizTex, { baseMipLevel: m, mipLevelCount: 1 });
+    this._bgHizCopy = this._bg(this._pHizCopy, 0, [[0, this._v(this.depthTex)], [1, hm(0)]]);
     this._bgHizReduce = [];
-    for (let m = 1; m < this.hizMips; m++) {
-      this._bgHizReduce.push(this._bg(this._pHizRed, 0, [
-        [0, this.hizTex.createView({ baseMipLevel: m - 1, mipLevelCount: 1 })],
-        [1, this.hizTex.createView({ baseMipLevel: m, mipLevelCount: 1 })],
-      ]));
-    }
+    for (let m = 1; m < this.hizMips; m++) this._bgHizReduce.push(this._bg(this._pHizRed, 0, [[0, hm(m - 1)], [1, hm(m)]]));
     this._bgResolveTex = this._bg(this._pResolve, 1, [
-      [0, this.visTex.createView()],
-      [1, this.texArray.createView({ dimension: '2d-array' })],
-      [2, this.texSampler],
-      [3, this.shadowTex.createView({ dimension: '2d-array' })],
-      [4, this.shadowSampler],
+      [0, this._v(this.visTex)], [1, this._v2a(this.texArray)], [2, this.texSampler],
+      [3, this._v2a(this.shadowTex)], [4, this.shadowSampler],
     ]);
   }
 
@@ -359,8 +352,13 @@ export class WebGPURenderer {
   }
 
   async uploadTextureBlob(texEntry) {
-    if (this._texCur >= this.maxTexLayers) throw new Error('Max tex');
-    const layer = this._texCur++;
+    let layer;
+    if (this._freeTexLayers.length) layer = this._freeTexLayers.pop();
+    else {
+      if (this._texCur >= this.maxTexLayers) throw new Error('Max tex');
+      layer = this._texCur++;
+    }
+    this._usedTexCnt++;
     const bitmap = await createImageBitmap(new Blob([texEntry.bytes], { type: texEntry.mimeType }), {
       resizeWidth: this.texSize, resizeHeight: this.texSize, resizeQuality: 'high', colorSpaceConversion: 'none',
     });
@@ -385,12 +383,10 @@ export class WebGPURenderer {
     const pass = enc.beginComputePass();
     pass.setPipeline(this._pMipGen);
     let dim = this.texSize;
+    const mv = (m) => this._v(this.texArray, { dimension: '2d', baseMipLevel: m, mipLevelCount: 1, baseArrayLayer: layer, arrayLayerCount: 1 });
     for (let m = 1; m < this.texMips; m++) {
       dim = Math.max(1, dim >> 1);
-      pass.setBindGroup(0, this._bg(this._pMipGen, 0, [
-        [0, this.texArray.createView({ dimension: '2d', baseMipLevel: m - 1, mipLevelCount: 1, baseArrayLayer: layer, arrayLayerCount: 1 })],
-        [1, this.texArray.createView({ dimension: '2d', baseMipLevel: m, mipLevelCount: 1, baseArrayLayer: layer, arrayLayerCount: 1 })],
-      ]));
+      pass.setBindGroup(0, this._bg(this._pMipGen, 0, [[0, mv(m - 1)], [1, mv(m)]]));
       pass.dispatchWorkgroups(Math.ceil(dim / 8), Math.ceil(dim / 8), 1);
     }
     pass.end();
@@ -409,14 +405,22 @@ export class WebGPURenderer {
       const b = Math.max(1, (d + 3) >> 2);
       curLayer += isComp ? b * b * (isBc1 ? 8 : 16) : d * d * 4;
     }
-    const n = this._texCur;
-    this.stats.vramTexturesMB = +((n * curLayer) / 1048576).toFixed(2);
-    this.stats.vramSavedMB = +((n * (rawLayer - curLayer)) / 1048576).toFixed(2);
+    const alloc = this.maxTexLayers, used = this._usedTexCnt;
+    this.stats.texLayersUsed = used;
+    this.stats.texLayersAllocated = alloc;
+    this.stats.vramTexturesMB = +((alloc * curLayer) / 1048576).toFixed(2);
+    this.stats.vramTexturesUsedMB = +((used * curLayer) / 1048576).toFixed(2);
+    this.stats.vramSavedMB = +((alloc * (rawLayer - curLayer)) / 1048576).toFixed(2);
+    this.stats.vramSavedUsedMB = +((used * (rawLayer - curLayer)) / 1048576).toFixed(2);
   }
 
   addMaterial(mat, texLayerMap) {
-    if (this._matCnt >= MAX_MATERIALS) throw new Error('Max mat');
-    const id = this._matCnt++;
+    let id;
+    if (this._freeMats.length) id = this._freeMats.pop();
+    else {
+      if (this._matCnt >= MAX_MATERIALS) throw new Error('Max mat');
+      id = this._matCnt++;
+    }
     const o = id * 16;
     const f = this._matF32, i32 = this._matI32;
     f[o] = mat.baseColor[0]; f[o + 1] = mat.baseColor[1]; f[o + 2] = mat.baseColor[2]; f[o + 3] = mat.baseColor[3];
@@ -431,8 +435,8 @@ export class WebGPURenderer {
     return id;
   }
 
-  registerMesh(mesh, materialIdMap) {
-    const meshId = this._meshArr.length >> 4;
+  registerMesh(mesh, materialIdMap, reuseId = -1) {
+    const meshId = reuseId >= 0 ? reuseId : (this._meshArr.length >> 4);
     const physBase = this._physArr.length / 5, cornerBase = this._cornerArr.length / 4;
     const pp = mesh.physPositions, ps = mesh.physSkinPacked, cu = mesh.cornersU32;
     for (let i = 0; i < mesh.physCount; i++) {
@@ -477,14 +481,33 @@ export class WebGPURenderer {
 
     const e1 = lodCounts[1] ? Math.max(diag * 0.008, lodErrs[1] * diag) : 1e9;
     const e2 = lodCounts[2] ? Math.max(e1 * 1.8, lodErrs[2] * diag) : 1e9;
-    this._meshArr.push(
+    const meta = [
       lodStarts[0] >>> 0, lodStarts[1] >>> 0, lodStarts[2] >>> 0, 0xffffffff,
       lodCounts[0] >>> 0, lodCounts[1] >>> 0, lodCounts[2] >>> 0, lodLevels >>> 0,
       f2u(e1), f2u(e2), f2u(1e9), f2u(radius), f2u(cx), f2u(cy), f2u(cz), mesh.isSkinned ? 1 : 0,
-    );
+    ];
+    const mo = meshId * 16;
+    if (mo + 16 <= this._meshArr.length) for (let k = 0; k < 16; k++) this._meshArr[mo + k] = meta[k];
+    else this._meshArr.push(...meta);
     this._meshInfos[meshId] = { meshId, lod0Start: lodStarts[0], lod0Count: lodCounts[0], center: [cx, cy, cz], radius, isSkinned: mesh.isSkinned };
     this._megaDirty = true;
     return meshId;
+  }
+
+  unloadAsset(asset, remainingAssets = []) {
+    for (const l of asset.texLayers) { this._freeTexLayers.push(l); this._usedTexCnt = Math.max(0, this._usedTexCnt - 1); }
+    for (const m of asset.materialIds) this._freeMats.push(m);
+    for (const mid of asset.meshIds) {
+      const o = mid * 16;
+      if (o + 16 <= this._meshArr.length) for (let k = 0; k < 16; k++) this._meshArr[o + k] = 0;
+      this._meshInfos[mid] = null;
+    }
+    this._physArr = []; this._cornerArr = []; this._indexArr = []; this._clusterArr = []; this._boneBoundArr = [];
+    for (const a of remainingAssets) {
+      for (let i = 0; i < a.meshes.length; i++) this.registerMesh(a.meshes[i], a.materialIds, a.meshIds[i]);
+    }
+    this._megaDirty = true;
+    this._updateTexVramStats();
   }
 
   setMeshImpostor(meshId, slot, switchDist) {
@@ -499,12 +522,12 @@ export class WebGPURenderer {
     if (this._matDirty) { this.device.queue.writeBuffer(this.matUbo, 0, this._matData); this._matDirty = false; }
     if (!this._megaDirty) return;
     this._megaDirty = false;
-    const d = this.device;
+    const d = this.device, U = GPUBufferUsage;
     const upload = (arr, oldBuf) => {
       oldBuf?.destroy();
-      const u32 = new Uint32Array(Math.max(16, arr.length));
+      const u32 = new U32(Math.max(16, arr.length));
       if (arr.length) u32.set(arr);
-      const buf = d.createBuffer({ size: u32.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      const buf = d.createBuffer({ size: u32.byteLength, usage: U.STORAGE | U.COPY_DST });
       d.queue.writeBuffer(buf, 0, u32);
       return buf;
     };
@@ -526,12 +549,13 @@ export class WebGPURenderer {
   }
 
   render(scene, camera, elapsedSec, dt = 0.016) {
+    if (this.isDeviceLost) return;
     const t0 = performance.now();
     this.flushMegaBuffers();
 
     const d = this.device;
     if (this._lightsDirty) {
-      const lb = new Float32Array(MAX_LIGHTS * 8);
+      const lb = new F32(MAX_LIGHTS * 8);
       for (let i = 0; i < Math.min(this.lights.length, MAX_LIGHTS); i++) {
         const l = this.lights[i], o = i * 8;
         lb[o] = l.position[0]; lb[o + 1] = l.position[1]; lb[o + 2] = l.position[2]; lb[o + 3] = l.radius;
@@ -624,11 +648,12 @@ export class WebGPURenderer {
 
     // 2. Shadow Map Passes (1 layer in bare core, 3 texel-snapped cascades with CSMPlugin!)
     const shArgOffsets = [32, 128, 144];
+    const vv = this._v(this.visTex), dv = this._v(this.depthTex);
     for (let c = 0; c < numCascades; c++) {
       const sp = enc.beginRenderPass({
         colorAttachments: [],
         depthStencilAttachment: {
-          view: this.shadowTex.createView({ dimension: '2d', baseArrayLayer: c, arrayLayerCount: 1 }),
+          view: this._v(this.shadowTex, { dimension: '2d', baseArrayLayer: c, arrayLayerCount: 1 }),
           depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'store',
         },
       });
@@ -642,8 +667,8 @@ export class WebGPURenderer {
     // 3. Visibility Buffer Phase 1 (Opaque Early-Z + Alpha-Mask Cutout Foliage!)
     {
       const vp1 = enc.beginRenderPass({
-        colorAttachments: [{ view: this.visTex.createView(), clearValue: { r: 0xffffffff, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }],
-        depthStencilAttachment: { view: this.depthTex.createView(), depthClearValue: 0.0, depthLoadOp: 'clear', depthStoreOp: 'store' },
+        colorAttachments: [{ view: vv, clearValue: { r: 0xffffffff, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }],
+        depthStencilAttachment: { view: dv, depthClearValue: 0.0, depthLoadOp: 'clear', depthStoreOp: 'store' },
       });
       vp1.setPipeline(this._pVis);
       vp1.setBindGroup(0, this._bgVis);
@@ -674,8 +699,8 @@ export class WebGPURenderer {
     // 5. Visibility Buffer Phase 2 (0 pop-in disocclusion fill!)
     {
       const vp2 = enc.beginRenderPass({
-        colorAttachments: [{ view: this.visTex.createView(), loadOp: 'load', storeOp: 'store' }],
-        depthStencilAttachment: { view: this.depthTex.createView(), depthLoadOp: 'load', depthStoreOp: 'store' },
+        colorAttachments: [{ view: vv, loadOp: 'load', storeOp: 'store' }],
+        depthStencilAttachment: { view: dv, depthLoadOp: 'load', depthStoreOp: 'store' },
       });
       vp2.setPipeline(this._pVis);
       vp2.setBindGroup(0, this._bgVis);
@@ -688,8 +713,8 @@ export class WebGPURenderer {
     this._encodeHizBuild(enc);
 
     // 7. Fullscreen Visibility PBR Resolve (to HDR buffer if PostFX active, else directly to swapchain!)
-    const swapView = this.context.getCurrentTexture().createView();
-    const colorTargetView = this.hdrMode ? this.hdrTex.createView() : swapView;
+    const swapView = this._v(this.context.getCurrentTexture());
+    const colorTargetView = this.hdrMode ? this._v(this.hdrTex) : swapView;
     const hasPostFX = this.plugins.some((p) => p.onPostProcess);
     {
       const rp = enc.beginRenderPass({
@@ -733,21 +758,17 @@ export class WebGPURenderer {
       const promises = [this._ctrlReadback.mapAsync(GPUMapMode.READ)];
       if (recordTs) promises.push(this._queryReadBuf.mapAsync(GPUMapMode.READ));
       Promise.all(promises).then(() => {
-        const data = new Uint32Array(this._ctrlReadback.getMappedRange().slice(0));
+        const data = new U32(this._ctrlReadback.getMappedRange().slice(0));
         this._ctrlReadback.unmap();
-        this.stats.totalClusters = data[15];
-        this.stats.visibleClusters = data[1] + data[5] + data[29];
-        this.stats.hizOccluded = data[24];
-        this.stats.frustumCulled = data[25];
-        this.stats.p2Rescued = data[26];
-        this.stats.lod0 = data[20];
-        this.stats.lod1 = data[21];
-        this.stats.lod2 = data[22];
-        this.stats.impostors = data[23];
+        const st = this.stats;
+        st.totalClusters = data[15];
+        st.visibleClusters = data[1] + data[5] + data[29];
+        st.hizOccluded = data[24]; st.frustumCulled = data[25]; st.p2Rescued = data[26];
+        st.lod0 = data[20]; st.lod1 = data[21]; st.lod2 = data[22]; st.impostors = data[23];
         if (recordTs) {
           const ts = new BigInt64Array(this._queryReadBuf.getMappedRange().slice(0));
           this._queryReadBuf.unmap();
-          this.stats.gpuMs = Number(ts[1] - ts[0]) / 1e6;
+          st.gpuMs = Number(ts[1] - ts[0]) / 1e6;
         }
         this._readbackPending = false;
       }).catch(() => { this._readbackPending = false; });

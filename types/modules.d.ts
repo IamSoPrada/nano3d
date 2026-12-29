@@ -1,9 +1,9 @@
 /**
  * TypeScript definitions for all Nano3D tree-shakeable Modern Game Pack & Phase-2 modules.
  */
-import type { Camera, Nano3D, Nano3DPlugin, SceneSoA, Vec3, Vec4 } from './index.d.ts';
+import type { Camera, Nano3D, Nano3DPlugin, SceneSoA, Vec3, Vec4 } from './index.js';
 
-export * from './index.d.ts';
+export * from './index.js';
 
 export interface CSMOptions {
   mapSize?: number;
@@ -136,12 +136,20 @@ export declare function syncRigidBodiesToSoA(
 
 export declare class Audio3D {
   ctx: AudioContext | null;
+  master: GainNode | null;
   masterGain: GainNode | null;
-  unlock(): AudioContext;
+  muted: boolean;
+  unlock(): AudioContext | null;
   setListener(camera: Camera): void;
   loadClip(name: string, url: string): Promise<AudioBuffer>;
-  play(name: string, position?: Vec3, opts?: { volume?: number; loop?: boolean; rate?: number; refDistance?: number; maxDistance?: number }): { src: AudioBufferSourceNode; panner: PannerNode; gain: GainNode } | null;
-  playSynth(kind?: 'laser' | 'step' | 'explosion', position?: Vec3, volume?: number): void;
+  load(name: string, url: string): Promise<AudioBuffer>;
+  play(
+    name: string,
+    position?: Vec3 | null,
+    optsOrVol?: number | { volume?: number; loop?: boolean; rate?: number; refDistance?: number; maxDistance?: number },
+    rate?: number,
+  ): { src: AudioBufferSourceNode; panner: PannerNode | null; gain: GainNode } | null;
+  playSynth(kind?: 'laser' | 'impact' | 'step' | 'explosion', position?: Vec3 | null, volume?: number): void;
   dispose(): void;
 }
 
@@ -206,6 +214,7 @@ export interface InspectorReport {
   passTimings: Record<string, number>;
   vram: {
     texturesMB: number;
+    texturesUsedMB: number;
     savedTexMB: number;
     geometryMB: number;
     sceneQueuesMB: number;

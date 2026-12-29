@@ -31,12 +31,16 @@ struct Emitter {
   physFlags: vec4f, // x=gravity, y=drag, z=spawnProb, w=active
 }
 
+struct Burst {
+  posCount: vec4f, // xyz=pos, w=burstCount
+  colSpeed: vec4f, // rgb=color, w=speed
+}
+
 struct SimParams {
   dtTimeSeed: vec4f, // x=dt, y=time, z=maxParticles, w=emitterCount
-  rightVec: vec4f,
+  rightVec: vec4f,   // xyz=right, w=burstCountInFrame (0..8)
   upVec: vec4f,
-  burstPos: vec4f,   // xyz=pos, w=burstCount
-  burstCol: vec4f,   // rgb=color, w=speed
+  bursts: array<Burst, 8>,
 }
 
 @group(0) @binding(0) var<uniform> sim: SimParams;
@@ -89,21 +93,26 @@ fn particle_step_cs(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
 
-  // Particle is dead -> check one-shot burst first, then continuous emitters
-  if (sim.burstPos.w > 0.5) {
-    let bClaim = atomicAdd(&drawArgs[4], 1u);
-    if (bClaim < u32(sim.burstPos.w)) {
-      let dir = randDir(&seed);
-      let spd = sim.burstCol.w * (0.35 + rand01(&seed) * 0.9);
-      p.posAge = vec4f(sim.burstPos.xyz + dir * 0.15, 0.0);
-      p.velLife = vec4f(dir * spd + vec3f(0.0, spd * 0.35, 0.0), 0.45 + rand01(&seed) * 0.75);
-      p.colStart = vec4f(sim.burstCol.rgb * 3.5, 1.0);
-      p.colEnd = vec4f(sim.burstCol.rgb * 0.4, 0.0);
-      p.sizeGrav = vec4f(0.24, 0.02, 9.5, 1.2);
-      particles[id] = p;
-      let slot = atomicAdd(&drawArgs[1], 1u);
-      if (slot < maxP) { aliveList[slot] = id; }
-      return;
+  // Particle is dead -> check queued one-shot bursts (up to 8 distinct bursts per frame!) first, then continuous emitters
+  let bCnt = min(u32(sim.rightVec.w), 8u);
+  for (var bi = 0u; bi < bCnt; bi++) {
+    let b = sim.bursts[bi];
+    let goal = u32(b.posCount.w);
+    if (goal > 0u && atomicLoad(&drawArgs[4u + bi]) < goal) {
+      let bClaim = atomicAdd(&drawArgs[4u + bi], 1u);
+      if (bClaim < goal) {
+        let dir = randDir(&seed);
+        let spd = b.colSpeed.w * (0.35 + rand01(&seed) * 0.9);
+        p.posAge = vec4f(b.posCount.xyz + dir * 0.15, 0.0);
+        p.velLife = vec4f(dir * spd + vec3f(0.0, spd * 0.35, 0.0), 0.45 + rand01(&seed) * 0.75);
+        p.colStart = vec4f(b.colSpeed.rgb * 3.5, 1.0);
+        p.colEnd = vec4f(b.colSpeed.rgb * 0.4, 0.0);
+        p.sizeGrav = vec4f(0.24, 0.02, 9.5, 1.2);
+        particles[id] = p;
+        let slot = atomicAdd(&drawArgs[1], 1u);
+        if (slot < maxP) { aliveList[slot] = id; }
+        return;
+      }
     }
   }
 
@@ -137,7 +146,8 @@ struct FrameUniforms {
   camPosTime: vec4f, screenParams: vec4f, sunDirInt: vec4f, sunColorAmb: vec4f, counts: vec4u, hizInfo: vec4u,
 }
 struct Particle { posAge: vec4f, velLife: vec4f, colStart: vec4f, colEnd: vec4f, sizeGrav: vec4f }
-struct SimParams { dtTimeSeed: vec4f, rightVec: vec4f, upVec: vec4f, burstPos: vec4f, burstCol: vec4f }
+struct Burst { posCount: vec4f, colSpeed: vec4f }
+struct SimParams { dtTimeSeed: vec4f, rightVec: vec4f, upVec: vec4f, bursts: array<Burst, 8> }
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> sim: SimParams;
@@ -191,20 +201,20 @@ export class ParticlePlugin {
     this.maxParticles = opts.maxParticles ?? 32768;
     this.emitters = [];
     this._emittersDirty = true;
-    this._pendingBurst = null;
-    this._simF32 = new Float32Array(20);
-    this._drawReset = new Uint32Array([6, 0, 0, 0, 0, 0, 0, 0]);
+    this._burstQueue = [];
+    this._simF32 = new Float32Array(76); // 304 bytes: 3 vec4f + 8 * 2 vec4f
+    this._drawReset = new Uint32Array([6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
   }
 
   async init(engine) {
     this.r = engine.renderer;
     const d = this.r.device;
     const U = GPUBufferUsage;
-    this.simUbo = d.createBuffer({ size: 80, usage: U.UNIFORM | U.COPY_DST });
+    this.simUbo = d.createBuffer({ size: 304, usage: U.UNIFORM | U.COPY_DST });
     this.emitterUbo = d.createBuffer({ size: 32 * 96, usage: U.UNIFORM | U.COPY_DST });
     this.particleBuf = d.createBuffer({ size: this.maxParticles * 80, usage: U.STORAGE | U.COPY_DST });
     this.aliveBuf = d.createBuffer({ size: this.maxParticles * 4, usage: U.STORAGE });
-    this.drawArgs = d.createBuffer({ size: 32, usage: U.STORAGE | U.INDIRECT | U.COPY_DST });
+    this.drawArgs = d.createBuffer({ size: 48, usage: U.STORAGE | U.INDIRECT | U.COPY_DST });
 
     // Initialize all particles as dead (age = -1)
     const initData = new Float32Array(this.maxParticles * 20);
@@ -284,10 +294,11 @@ export class ParticlePlugin {
   }
 
   /**
-   * Fires an instant GPU particle burst (explosions, sparks, muzzle flash, impact).
+   * Queues an instant GPU particle burst (explosions, sparks, muzzle flash, impact).
+   * Supports multiple bursts in the same frame (up to 8 per frame; overflow carries to next frame).
    */
   burst(position, count = 250, color = [2.5, 1.2, 0.3], speed = 7.0) {
-    this._pendingBurst = { position, count, color, speed };
+    this._burstQueue.push({ position: [position[0], position[1], position[2]], count, color: [color[0], color[1], color[2]], speed });
   }
 
   onBeforeRender(_scene, camera, elapsedSec, dt) {
@@ -309,16 +320,15 @@ export class ParticlePlugin {
 
     const v = camera.view;
     const f = this._simF32;
+    const burstCount = Math.min(8, this._burstQueue.length);
     f[0] = dt; f[1] = elapsedSec; f[2] = this.maxParticles; f[3] = Math.min(32, this.emitters.length);
-    f[4] = v[0]; f[5] = v[4]; f[6] = v[8]; f[7] = 0; // camera right
-    f[8] = v[1]; f[9] = v[5]; f[10] = v[9]; f[11] = 0; // camera up
-    if (this._pendingBurst) {
-      const b = this._pendingBurst;
-      f[12] = b.position[0]; f[13] = b.position[1]; f[14] = b.position[2]; f[15] = b.count;
-      f[16] = b.color[0]; f[17] = b.color[1]; f[18] = b.color[2]; f[19] = b.speed;
-      this._pendingBurst = null;
-    } else {
-      f[15] = 0;
+    f[4] = v[0]; f[5] = v[4]; f[6] = v[8]; f[7] = burstCount; // camera right + burst count
+    f[8] = v[1]; f[9] = v[5]; f[10] = v[9]; f[11] = 0;        // camera up
+    for (let i = 0; i < burstCount; i++) {
+      const b = this._burstQueue.shift();
+      const o = 12 + i * 8;
+      f[o] = b.position[0]; f[o + 1] = b.position[1]; f[o + 2] = b.position[2]; f[o + 3] = b.count;
+      f[o + 4] = b.color[0]; f[o + 5] = b.color[1]; f[o + 6] = b.color[2]; f[o + 7] = b.speed;
     }
     d.queue.writeBuffer(this.simUbo, 0, f);
     d.queue.writeBuffer(this.drawArgs, 0, this._drawReset);

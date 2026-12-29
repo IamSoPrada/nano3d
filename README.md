@@ -12,19 +12,19 @@ Instead of sending thousands of per-object draw calls from JavaScript, Nano3D pa
 
 ---
 
-## Verified Benchmarks vs Three.js (`r193`)
+## Verified Benchmarks vs Three.js (`r188`)
 
-All numbers below were measured on real **Google Chrome (Apple Silicon Metal WebGPU)** and **Node.js v26 V8**, running the exact same 6 PBR meshes (`14 × 512²` maps, 12-bone skinned characters, alpha-mask foliage, translucent shields) in both engines. See [docs/BENCHMARKS.md](./docs/BENCHMARKS.md) for full reproduction steps.
+All numbers below were measured on real **Google Chrome (Apple Silicon Metal WebGPU)** and **Node.js v26 V8**, running the exact same 6 PBR meshes (`14 × 512²` maps, 12-bone skinned characters, alpha-mask foliage, translucent shields) in both engines. See [docs/BENCHMARKS.md](./docs/BENCHMARKS.md) for full reproduction steps and apples-to-apples notes (`THREE.InstancedMesh`, Draco/Meshopt/KTX2).
 
 ### 1. Bundle & Game Download Size (Zero WASM!)
 
-| Package / Payload | **Nano3D Core** | **Nano3D Full Modern Pack** *(all 9 runtime modules)* | **Three.js WebGL + GLTF** (`r193`) | **Three.js WebGPU + GLTF** (`r193`) |
+| Package / Payload | **Nano3D Core** | **Nano3D Full Modern Pack** *(all 9 runtime modules)* | **Three.js WebGL + GLTF** (`r188`) | **Three.js WebGPU + GLTF** (`r188`) |
 |---|---:|---:|---:|---:|
-| **Engine JS (gzip)** | **21.98 KB** | **45.33 KB** | 203.06 KB *(9.2× larger)* | 322.69 KB *(**14.7× / 7.1× larger**)* |
-| **Engine JS (brotli)** | **19.47 KB** | **36.40 KB** | — | — |
-| **WASM Decoders (Draco/Basis)** | **0 B** | **0 B** | +150–450 KB | +150–450 KB |
-| **Scene Assets** *(6 meshes × 3 LODs + 14 × 512² PBR + 2 anims)* | **116.93 KB** (`.n3d`) | **116.93 KB** (`.n3d`) | 1,021.5 KB raw / 808.0 KB gz (`.glb`) | 1,021.5 KB raw / 808.0 KB gz (`.glb`) |
-| **Total Game Download (gzip)** | **138.9 KB** | **162.3 KB** | **1,011.1 KB** *(6.2×–7.3× larger)* | **1,130.7 KB** *(**7.0×–8.1× larger**)* |
+| **Engine JS (gzip)** | **21.97 KB** | **46.13 KB** | 203.06 KB *(9.2× larger)* | 322.69 KB *(**14.7× / 7.0× larger**)* |
+| **Engine JS (brotli)** | **19.37 KB** | **37.96 KB** | — | — |
+| **WASM Decoders (Draco/Basis)** | **0 B** | **0 B** | +150–450 KB *(when using Draco/KTX2)* | +150–450 KB *(when using Draco/KTX2)* |
+| **Scene Assets** *(6 meshes × 3 LODs + 14 × 512² PBR + 2 anims)* | **116.93 KB** (`.n3d`) | **116.93 KB** (`.n3d`) | 1,021.5 KB raw / 808.0 KB gz (uncompressed `.glb`) | 1,021.5 KB raw / 808.0 KB gz (uncompressed `.glb`) |
+| **Total Game Download (gzip)** | **138.9 KB** | **162.7 KB** | **1,011.1 KB** *(6.2×–7.3× larger)* | **1,130.7 KB** *(**6.9×–8.1× larger**)* |
 
 ### 2. Live Chrome Scaling: 2,000 → 50,044 Objects at 60 FPS
 
@@ -189,7 +189,9 @@ git clone https://github.com/IamSoPrada/nano3d.git
 cd nano3d
 npm install
 npm run build
-npm test              # 6 unit & V8 benchmark suites (bundle sizes, .n3d fidelity, OBJ, skin AABB, anim/physics)
+npm test              # 6 deterministic unit, fidelity, Bone-AABB, physics/anim, and regression suites
+npm run typecheck     # Strict TypeScript check on types/*.d.ts (without skipLibCheck)
+npm run bench:cpu     # Standalone V8 CPU benchmark (Nano3D vs Three.js OOP Mesh & InstancedMesh)
 npm run test:compress # Real Chrome WebGPU hardware-decoded PSNR audit (BC3, BC1, ETC2)
 npm run test:chrome   # Real Chrome WebGPU head-to-head benchmark (2k / 5k / 10k / 50k vs Three.js)
 npm run dev           # Benchmark playground: http://127.0.0.1:4173/demo
@@ -206,4 +208,4 @@ npm run racing        # Open-World 3D Racing Game: http://127.0.0.1:4173/racing
 ## License
 
 **Proprietary Commercial License (All Rights Reserved)** © 2026 [Tarasevich Rustem](https://github.com/IamSoPrada).
-Commercial and production usage requires an active subscription license. See [LICENSE](./LICENSE) for full terms.
+Commercial and production usage requires an active subscription license. See [LICENSE](./LICENSE) for full terms and [THIRD_PARTY.md](./THIRD_PARTY.md) for third-party CC BY 4.0 / CC0 / MIT showcase asset attributions.

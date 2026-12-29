@@ -128,13 +128,13 @@ export function parseOBJ(filePath) {
       if (materials.length === 0) curMatIdx = ensureMat('default');
       const poly = [];
       for (let k = 1; k < parts.length; k++) {
-        const key = parts[k];
+        const [vs, ts, ns] = parts[k].split('/');
+        const vi = resolveIndex(vs, rawPos.length / 3);
+        const ti = resolveIndex(ts, rawUv.length / 2);
+        const ni = resolveIndex(ns, rawNrm.length / 3);
+        const key = `${vi}/${ti}/${ni}`;
         let cid = cornerMap.get(key);
         if (cid === undefined) {
-          const [vs, ts, ns] = key.split('/');
-          const vi = resolveIndex(vs, rawPos.length / 3);
-          const ti = resolveIndex(ts, rawUv.length / 2);
-          const ni = resolveIndex(ns, rawNrm.length / 3);
           cid = outPos.length / 3;
           cornerMap.set(key, cid);
           outPos.push(rawPos[vi * 3] || 0, rawPos[vi * 3 + 1] || 0, rawPos[vi * 3 + 2] || 0);
