@@ -2,17 +2,17 @@
   "glb_bytes": 1046016,
   "glb_kb": 1021.5,
   "glb_gzip_kb": 808.03,
-  "n3d_bytes": 121065,
-  "n3d_kb": 118.23,
-  "ratio_vs_glb_raw": 8.64,
-  "ratio_vs_glb_gzip": 6.83,
+  "n3d_bytes": 121321,
+  "n3d_kb": 118.48,
+  "ratio_vs_glb_raw": 8.62,
+  "ratio_vs_glb_gzip": 6.82,
   "report": {
-    "total_bytes": 121065,
-    "total_kb": 118.23,
-    "body_raw_kb": 205.43,
-    "body_gzip_kb": 48.07,
+    "total_bytes": 121321,
+    "total_kb": 118.48,
+    "body_raw_kb": 205.38,
+    "body_gzip_kb": 48.32,
     "textures_kb": 69.87,
-    "geom_bytes_per_tri": 8.15,
+    "geom_bytes_per_tri": 8.2,
     "meshes": [
       {
         "name": "hero_mech",
@@ -150,8 +150,8 @@
         "tris": 1104,
         "lodTris": [
           1104,
-          496,
-          198
+          494,
+          196
         ],
         "clusters": 15,
         "physVerts": 299,
@@ -165,7 +165,7 @@
           "lod_errors_pct_diag": [
             0.01143,
             0.4,
-            0.8127
+            1.4268
           ],
           "p99_normal_deg": 0.716,
           "max_seam_crack_pct_diag": 0,
@@ -303,6 +303,6 @@
     ],
     "warnings": [],
     "input_kb": 1021.5,
-    "compression_ratio": 8.64
+    "compression_ratio": 8.62
   }
 }

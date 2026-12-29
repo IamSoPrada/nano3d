@@ -45,7 +45,8 @@ fn reconstructNormal(fullP: vec2i, dDim: vec2i, uvC: vec2f, posC: vec3f, zC: f32
   let zD = loadZ(fullP + vec2i(0, 1), dDim);
   let pX = select(worldFromDepth(uvC + vec2f(inv.x, 0.0), zR) - posC, posC - worldFromDepth(uvC - vec2f(inv.x, 0.0), zL), abs(zL - zC) < abs(zR - zC));
   let pY = select(worldFromDepth(uvC + vec2f(0.0, inv.y), zD) - posC, posC - worldFromDepth(uvC - vec2f(0.0, inv.y), zU), abs(zU - zC) < abs(zD - zC));
-  let cr = cross(pY, pX);
+  let dScale = f32(dDim.y);
+  let cr = cross(pY * dScale, pX * dScale);
   let len = length(cr);
   return select(vec3f(0.0, 1.0, 0.0), cr / len, len > 1e-6);
 }
@@ -168,8 +169,15 @@ fn gi_trace_cs(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
 
-  // Normalize across azimuthal rays (pi hemisphere factor -> physically calibrated bounce!)
+  // Normalize across azimuthal rays (pi hemisphere factor) & modulate reflected light by receiver surface albedo!
   var curGi = accum * (3.14159265 / (f32(numSlices) * 2.0));
+  if ((frame.hizInfo.y & 15u) != 5u) {
+    let direct = textureLoad(hdrTex, vec2u(fullP), 0).rgb;
+    let skyAmb = mix(vec3f(0.11, 0.12, 0.14), vec3f(0.32, 0.42, 0.58), N.y * 0.5 + 0.5) * max(frame.sunColorAmb.w, 0.1);
+    let refWhite = max(skyAmb, vec3f(max(direct.r, max(direct.g, direct.b))));
+    let surfAlbedo = clamp(direct / max(refWhite, vec3f(1e-4)), vec3f(0.0), vec3f(1.0));
+    curGi *= surfAlbedo;
+  }
 
   // Temporal reprojection with Reverse-Z depth validation (turns 8 rays into ~40+ noise-free rays!)
   if (gi.extra.x > 0.5 && gi.cfg.w > 0.01) {

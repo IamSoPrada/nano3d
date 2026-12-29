@@ -249,7 +249,9 @@ export function computeTangents(positions, normals, uvs, indices) {
     }
     tx /= len; ty /= len; tz /= len;
     const cx = ny * tz - nz * ty, cy = nz * tx - nx * tz, cz = nx * ty - ny * tx;
-    const handed = (cx * tan2[o3] + cy * tan2[o3 + 1] + cz * tan2[o3 + 2]) < 0 ? -1 : 1;
+    // glTF 2.0 / MikkTSpace: +V points down in texture space while OpenGL normal-map +G points up (-V),
+    // so bitangent = cross(N, T) * w must align with -tan2 (-dP/dv).
+    const handed = (cx * tan2[o3] + cy * tan2[o3 + 1] + cz * tan2[o3 + 2]) < 0 ? 1 : -1;
     out[o4] = tx; out[o4 + 1] = ty; out[o4 + 2] = tz; out[o4 + 3] = handed;
   }
   return out;
@@ -257,9 +259,13 @@ export function computeTangents(positions, normals, uvs, indices) {
 
 function decomposeMatrix(m) {
   const pos = [m[12], m[13], m[14]];
-  const sx = Math.hypot(m[0], m[1], m[2]) || 1;
+  let sx = Math.hypot(m[0], m[1], m[2]) || 1;
   const sy = Math.hypot(m[4], m[5], m[6]) || 1;
   const sz = Math.hypot(m[8], m[9], m[10]) || 1;
+  const det = m[0] * (m[5] * m[10] - m[6] * m[9])
+    - m[4] * (m[1] * m[10] - m[2] * m[9])
+    + m[8] * (m[1] * m[6] - m[2] * m[5]);
+  if (det < 0) sx = -sx;
   const r00 = m[0] / sx, r01 = m[4] / sy, r02 = m[8] / sz;
   const r10 = m[1] / sx, r11 = m[5] / sy, r12 = m[9] / sz;
   const r20 = m[2] / sx, r21 = m[6] / sy, r22 = m[10] / sz;
@@ -278,7 +284,8 @@ function decomposeMatrix(m) {
     const s = 2.0 * Math.sqrt(1.0 + r22 - r00 - r11);
     qw = (r10 - r01) / s; qx = (r02 + r20) / s; qy = (r12 + r21) / s; qz = 0.25 * s;
   }
-  return { pos, rot: [qx, qy, qz, qw], scale: [sx, sy, sz] };
+  const qLen = Math.hypot(qx, qy, qz, qw) || 1;
+  return { pos, rot: [qx / qLen, qy / qLen, qz / qLen, qw / qLen], scale: [sx, sy, sz] };
 }
 
 export function parseGLTF(filePath, opts = {}) {
@@ -363,20 +370,34 @@ export function parseGLTF(filePath, opts = {}) {
 
   // Materials
   const materials = (gltf.materials && gltf.materials.length > 0 ? gltf.materials : [{}]).map((m, idx) => {
+    const matName = m.name || `mat_${idx}`;
     const pbr = m.pbrMetallicRoughness || {};
     const alphaMap = { OPAQUE: 0, MASK: 1, BLEND: 2 };
     const emStrength = m.extensions?.KHR_materials_emissive_strength?.emissiveStrength ?? 1.0;
     const rawEm = m.emissiveFactor || [0, 0, 0];
+    let emissiveImg = texToImage(m.emissiveTexture);
+    let emissive = [rawEm[0] * emStrength, rawEm[1] * emStrength, rawEm[2] * emStrength];
     if (m.emissiveTexture) {
-      warn(`Material "${m.name || `mat_${idx}`}" uses emissiveTexture, which is not yet supported in .n3d v1 (emissiveFactor only).`);
+      const badUv = m.emissiveTexture.texCoord && m.emissiveTexture.texCoord !== 0;
+      const validImg = !badUv && emissiveImg >= 0 && !!images[emissiveImg]?.bytes;
+      if (!validImg) {
+        warn(
+          badUv
+            ? `Material "${matName}" uses emissiveTexture with TEXCOORD_${m.emissiveTexture.texCoord} (unsupported in .n3d v1); zeroing emissiveFactor.`
+            : `Material "${matName}" references missing/unreadable emissiveTexture; zeroing emissiveFactor to prevent solid glow.`
+        );
+        emissiveImg = -1;
+        emissive = [0, 0, 0];
+      }
     }
     return {
-      name: m.name || `mat_${idx}`,
+      name: matName,
       baseColor: pbr.baseColorFactor ? [...pbr.baseColorFactor] : [1, 1, 1, 1],
       metallic: pbr.metallicFactor ?? 1.0,
       roughness: pbr.roughnessFactor ?? 1.0,
-      emissive: [rawEm[0] * emStrength, rawEm[1] * emStrength, rawEm[2] * emStrength],
+      emissive,
       normalScale: m.normalTexture?.scale ?? 1.0,
+      occStrength: m.occlusionTexture?.strength ?? 1.0,
       alphaMode: alphaMap[m.alphaMode || 'OPAQUE'] ?? 0,
       alphaCutoff: m.alphaCutoff ?? 0.5,
       doubleSided: !!m.doubleSided,
@@ -384,6 +405,7 @@ export function parseGLTF(filePath, opts = {}) {
       normalImg: texToImage(m.normalTexture),
       mrImg: texToImage(pbr.metallicRoughnessTexture),
       occImg: texToImage(m.occlusionTexture),
+      emissiveImg,
     };
   });
 
@@ -490,29 +512,41 @@ export function parseGLTF(filePath, opts = {}) {
     };
   });
 
-  // Animations (mapped to topologically sorted skin joint indices + CUBICSPLINE & STEP resampling!)
+  // Animations (multi-skin joint channels + rigid non-skinned node channels + CUBICSPLINE & STEP resampling!)
   const animations = (gltf.animations || []).map((an, idx) => {
+    const animName = an.name || `anim_${idx}`;
     let duration = 0;
     const channels = [];
     for (const ch of an.channels || []) {
       const targetNode = ch.target?.node;
       const pathName = ch.target?.path;
-      const pathId = pathName === 'translation' ? 0 : pathName === 'rotation' ? 1 : pathName === 'scale' ? 2 : -1;
-      if (targetNode === undefined || pathId < 0) continue;
-      let jointIdx = -1;
-      for (const sk of skins) {
-        if (sk.jointToIdx.has(targetNode)) { jointIdx = sk.jointToIdx.get(targetNode); break; }
+      if (pathName === 'weights') {
+        warn(`Animation "${animName}" targets morph weights on node ${targetNode}, which is not supported in .n3d v1.`);
+        continue;
       }
-      if (jointIdx < 0) continue;
+      const pathId = pathName === 'translation' ? 0 : pathName === 'rotation' ? 1 : pathName === 'scale' ? 2 : -1;
+      if (targetNode === undefined || targetNode < 0 || targetNode >= gltfNodes.length || pathId < 0) continue;
+
       const samp = an.samplers[ch.sampler];
       const rawTimes = new Float32Array(readAccessor(gltf, buffers, samp.input));
       const rawValues = new Float32Array(readAccessor(gltf, buffers, samp.output));
       const stride = pathId === 1 ? 4 : 3;
       const { times, values } = resampleAnimationTrack(rawTimes, rawValues, stride, samp.interpolation);
       if (times.length) duration = Math.max(duration, times[times.length - 1]);
-      channels.push({ jointIdx, path: pathId, times, values });
+
+      let matchedSkin = false;
+      for (let s = 0; s < skins.length; s++) {
+        if (skins[s].jointToIdx.has(targetNode)) {
+          channels.push({ skinIdx: s, jointIdx: skins[s].jointToIdx.get(targetNode), path: pathId, times, values });
+          matchedSkin = true;
+        }
+      }
+      // Also emit rigid node channel (skinIdx = -1) when targeting a non-joint scene node (doors, wheels, props)
+      if (!matchedSkin) {
+        channels.push({ skinIdx: -1, jointIdx: targetNode, path: pathId, times, values });
+      }
     }
-    return { name: an.name || `anim_${idx}`, duration, channels };
+    return { name: animName, duration, channels };
   });
 
   // Meshes (merge multi-primitive meshes cleanly while preserving per-primitive material indices!)

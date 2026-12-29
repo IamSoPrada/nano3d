@@ -3,6 +3,9 @@
  */
 import { mat4LookAt, mat4PerspectiveReverseZ, mat4Mul, mat4Invert, extractFrustumPlanesReverseZ } from './math.js';
 
+const F32 = Float32Array;
+const clp = (x, a, b) => Math.max(a, Math.min(b, x));
+
 export class Camera {
   constructor(opts = {}) {
     this.fov = opts.fov ?? 60;
@@ -10,15 +13,15 @@ export class Camera {
     this.far = opts.far ?? 800;
     this.aspect = opts.aspect ?? 16 / 9;
 
-    this.position = new Float32Array(opts.position || [0, 6, 16]);
-    this.target = new Float32Array(opts.target || [0, 1.5, 0]);
-    this.up = new Float32Array([0, 1, 0]);
+    this.position = new F32(opts.position || [0, 6, 16]);
+    this.target = new F32(opts.target || [0, 1.5, 0]);
+    this.up = new F32([0, 1, 0]);
 
-    this.view = new Float32Array(16);
-    this.proj = new Float32Array(16);
-    this.viewProj = new Float32Array(16);
-    this.invViewProj = new Float32Array(16);
-    this.frustumPlanes = new Float32Array(24);
+    this.view = new F32(16);
+    this.proj = new F32(16);
+    this.viewProj = new F32(16);
+    this.invViewProj = new F32(16);
+    this.frustumPlanes = new F32(24);
 
     // Orbit / FPS controller state
     this.mode = opts.mode || 'orbit'; // 'orbit' | 'fps'
@@ -42,13 +45,12 @@ export class Camera {
 
   orbit(dx, dy) {
     this.yaw -= dx * 0.006;
-    this.pitch = Math.max(-1.42, Math.min(1.42, this.pitch + dy * 0.006));
-    if (this.mode === 'orbit') this.syncOrbitPosition();
-    else this.syncFpsTarget();
+    this.pitch = clp(this.pitch + dy * 0.006, -1.42, 1.42);
+    this.mode === 'orbit' ? this.syncOrbitPosition() : this.syncFpsTarget();
   }
 
   zoom(delta) {
-    this.distance = Math.max(2.0, Math.min(240, this.distance * Math.exp(delta * 0.0014)));
+    this.distance = clp(this.distance * Math.exp(delta * 0.0014), 2.0, 240);
     if (this.mode === 'orbit') this.syncOrbitPosition();
   }
 
@@ -63,28 +65,17 @@ export class Camera {
   }
 
   moveWASD(input, dt) {
-    const fwdX = -Math.sin(this.yaw), fwdZ = -Math.cos(this.yaw);
-    const rightX = Math.cos(this.yaw), rightZ = -Math.sin(this.yaw);
-    const boost = input.isDown('ShiftLeft') || input.isDown('ShiftRight') ? 2.5 : 1.0;
-    const step = this.moveSpeed * boost * dt;
-    let mx = 0, my = 0, mz = 0;
-    if (input.isDown('KeyW') || input.isDown('ArrowUp')) { mx += fwdX; mz += fwdZ; }
-    if (input.isDown('KeyS') || input.isDown('ArrowDown')) { mx -= fwdX; mz -= fwdZ; }
-    if (input.isDown('KeyD') || input.isDown('ArrowRight')) { mx += rightX; mz += rightZ; }
-    if (input.isDown('KeyA') || input.isDown('ArrowLeft')) { mx -= rightX; mz -= rightZ; }
-    if (input.isDown('KeyE') || input.isDown('Space')) my += 1;
-    if (input.isDown('KeyQ') || input.isDown('ControlLeft')) my -= 1;
-
+    const fx = -Math.sin(this.yaw), fz = -Math.cos(this.yaw), rx = Math.cos(this.yaw), rz = -Math.sin(this.yaw);
+    const kd = (a, b) => input.isDown(a) || (b && input.isDown(b));
+    const step = this.moveSpeed * (kd('ShiftLeft', 'ShiftRight') ? 2.5 : 1) * dt;
+    const mx = (kd('KeyW', 'ArrowUp') - kd('KeyS', 'ArrowDown')) * fx + (kd('KeyD', 'ArrowRight') - kd('KeyA', 'ArrowLeft')) * rx;
+    const mz = (kd('KeyW', 'ArrowUp') - kd('KeyS', 'ArrowDown')) * fz + (kd('KeyD', 'ArrowRight') - kd('KeyA', 'ArrowLeft')) * rz;
+    const my = kd('KeyE', 'Space') - kd('KeyQ', 'ControlLeft');
     if (mx || my || mz) {
-      const len = Math.hypot(mx, my, mz) || 1;
-      const sx = (mx / len) * step, sy = (my / len) * step, sz = (mz / len) * step;
-      if (this.mode === 'orbit') {
-        this.target[0] += sx; this.target[1] += sy; this.target[2] += sz;
-        this.syncOrbitPosition();
-      } else {
-        this.position[0] += sx; this.position[1] += sy; this.position[2] += sz;
-        this.syncFpsTarget();
-      }
+      const k = step / (Math.hypot(mx, my, mz) || 1);
+      const dst = this.mode === 'orbit' ? this.target : this.position;
+      dst[0] += mx * k; dst[1] += my * k; dst[2] += mz * k;
+      this.mode === 'orbit' ? this.syncOrbitPosition() : this.syncFpsTarget();
     }
   }
 

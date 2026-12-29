@@ -101,7 +101,10 @@ class MinHeap {
  * Half-Edge Garland-Heckbert QEM Mesh Simplifier (zero new vertices! Works on static & skinned meshes!).
  * Collapses edges onto existing vertices so LOD1/LOD2 share 100% of LOD0's physical & corner vertex pools.
  */
-function simplifyHalfEdgeQEM(deqPhys, cornerPhysIdx, cornerUvQ, inIndices, inTriMat, physCount, targetTris, diag) {
+function simplifyHalfEdgeQEM(
+  deqPhys, cornerPhysIdx, cornerUvQ, cornerOctNx, cornerOctNy, frontToBackCorner,
+  inIndices, inTriMat, physCount, targetTris, diag,
+) {
   const triCount = inIndices.length / 3;
   if (triCount <= targetTris) {
     return { indices: inIndices, triMaterials: inTriMat, geometricError: 0 };
@@ -246,17 +249,22 @@ function simplifyHalfEdgeQEM(deqPhys, cornerPhysIdx, cornerUvQ, inIndices, inTri
     }
     if (flipped) continue;
 
-    // Pick best matching destination corner for any src corner (closest UV!)
+    // Pick best matching destination corner for any src corner (normal alignment + UV proximity + doubleSided parity!)
     const dstCorners = physCorners[dst];
     if (dstCorners.length === 0) continue;
     const matchCorner = (cSrc) => {
       if (dstCorners.length === 1) return dstCorners[0];
       const u0 = cornerUvQ[cSrc * 2], v0 = cornerUvQ[cSrc * 2 + 1];
+      const [snx, sny, snz] = decodeOct8(cornerOctNx[cSrc], cornerOctNy[cSrc]);
+      const needBack = frontToBackCorner && frontToBackCorner[cSrc] >= 0;
       let bestC = dstCorners[0], bestD = Infinity;
       for (let i = 0; i < dstCorners.length; i++) {
         const cd = dstCorners[i];
+        const [dnx, dny, dnz] = decodeOct8(cornerOctNx[cd], cornerOctNy[cd]);
+        const ndot = snx * dnx + sny * dny + snz * dnz;
         const du = cornerUvQ[cd * 2] - u0, dv = cornerUvQ[cd * 2 + 1] - v0;
-        const d2 = du * du + dv * dv;
+        const backMiss = (needBack && frontToBackCorner[cd] < 0) ? 67108864 : 0;
+        const d2 = du * du + dv * dv + Math.max(0, 1 - ndot) * 16777216 + backMiss;
         if (d2 < bestD) { bestD = d2; bestC = cd; }
       }
       return bestC;
@@ -496,8 +504,10 @@ export function compileMesh(mesh, skin, options = {}) {
 
   // Automatically emit flipped-winding backfaces for doubleSided materials (foliage cards, flags, glass)
   // so 100% of doubleSided geometry renders with backface culling enabled & ZERO extra pipeline switches!
+  const frontTriCount = triMaterials.length;
+  const flipMap = new Map();
   let hasDoubleSided = false;
-  for (let t = 0; t < triMaterials.length; t++) {
+  for (let t = 0; t < frontTriCount; t++) {
     if (materials[triMaterials[t]]?.doubleSided) { hasDoubleSided = true; break; }
   }
   if (hasDoubleSided) {
@@ -505,7 +515,6 @@ export function compileMesh(mesh, skin, options = {}) {
     const extraVerts = [];
     const extraIdx = [];
     const extraMat = [];
-    const flipMap = new Map();
     const getFlippedVert = (vi) => {
       let fv = flipMap.get(vi);
       if (fv !== undefined) return fv;
@@ -514,7 +523,7 @@ export function compileMesh(mesh, skin, options = {}) {
       extraVerts.push(vi);
       return fv;
     };
-    for (let t = 0; t < triMaterials.length; t++) {
+    for (let t = 0; t < frontTriCount; t++) {
       if (!materials[triMaterials[t]]?.doubleSided) continue;
       const a = getFlippedVert(indices[t * 3]);
       const b = getFlippedVert(indices[t * 3 + 1]);
@@ -784,27 +793,84 @@ export function compileMesh(mesh, skin, options = {}) {
   // LOD 0 (full detail)
   compileClusterList(rawClusters, indices, 0, 0.0, true);
 
-  // Automatic AOT Cluster-LOD (Nanite-lite Half-Edge QEM: LOD1 ~45% tris, LOD2 ~18% tris, 0 extra vertices!)
+  // Map each front corner to its dedicated flipped-normal backface corner (for double-sided LOD preservation)
+  let frontToBackCorner = null;
+  let physBackFallback = null;
+  if (hasDoubleSided) {
+    frontToBackCorner = new Int32Array(cornerCount).fill(-1);
+    physBackFallback = new Int32Array(physCount).fill(-1);
+    for (const [origF, origB] of flipMap) {
+      const nf = oldToNewCorner[origF], nb = oldToNewCorner[origB];
+      if (nf >= 0 && nb >= 0) {
+        frontToBackCorner[nf] = nb;
+        physBackFallback[cornerPhysIdx[nb]] = nb;
+      }
+    }
+  }
+  const expandDoubleSidedLod = (frontIdx, frontMat) => {
+    if (!hasDoubleSided) return { indices: frontIdx, triMaterials: frontMat };
+    const fCount = frontMat.length;
+    let dsCount = 0;
+    for (let t = 0; t < fCount; t++) if (materials[frontMat[t]]?.doubleSided) dsCount++;
+    if (dsCount === 0) return { indices: frontIdx, triMaterials: frontMat };
+    const outIdx = new Uint32Array((fCount + dsCount) * 3);
+    const outMat = new Uint16Array(fCount + dsCount);
+    outIdx.set(frontIdx);
+    outMat.set(frontMat);
+    let cursor = fCount;
+    const toBack = (c) => {
+      const b = frontToBackCorner[c];
+      if (b >= 0) return b;
+      const pb = physBackFallback[cornerPhysIdx[c]];
+      return pb >= 0 ? pb : c;
+    };
+    for (let t = 0; t < fCount; t++) {
+      if (!materials[frontMat[t]]?.doubleSided) continue;
+      const a = toBack(frontIdx[t * 3]);
+      const b = toBack(frontIdx[t * 3 + 1]);
+      const c = toBack(frontIdx[t * 3 + 2]);
+      outIdx[cursor * 3] = a;
+      outIdx[cursor * 3 + 1] = c;
+      outIdx[cursor * 3 + 2] = b;
+      outMat[cursor] = frontMat[t];
+      cursor++;
+    }
+    return { indices: outIdx, triMaterials: outMat };
+  };
+
+  // Automatic AOT Cluster-LOD (Nanite-lite Half-Edge QEM: runs on single-sided front topology so open boundaries
+  // keep their 25x silhouette quadrics, then mirrors exact -N backfaces for doubleSided materials!)
   const lodTriCounts = [triCount];
   const lodErrorsPctDiag = [0];
   if (options.lods !== false && triCount >= 180) {
-    const lod0CornerIdx = new Uint32Array(triCount * 3);
-    for (let i = 0; i < indices.length; i++) lod0CornerIdx[i] = oldToNewCorner[indices[i]];
-    const lod1 = simplifyHalfEdgeQEM(deqPhys, cornerPhysIdx, uvQ, lod0CornerIdx, triMaterials, physCount, Math.max(64, Math.round(triCount * 0.45)), diag);
+    const lod0FrontIdx = new Uint32Array(frontTriCount * 3);
+    for (let i = 0; i < frontTriCount * 3; i++) lod0FrontIdx[i] = oldToNewCorner[indices[i]];
+    const lod0FrontMat = triMaterials.subarray(0, frontTriCount);
+    const minT1 = hasDoubleSided ? 32 : 64;
+    const minT2 = hasDoubleSided ? 12 : 24;
+    const lod1Front = simplifyHalfEdgeQEM(
+      deqPhys, cornerPhysIdx, uvQ, octNx, octNy, frontToBackCorner,
+      lod0FrontIdx, lod0FrontMat, physCount, Math.max(minT1, Math.round(frontTriCount * 0.45)), diag,
+    );
+    const lod1 = expandDoubleSidedLod(lod1Front.indices, lod1Front.triMaterials);
     if (lod1.indices.length / 3 < triCount * 0.85 && lod1.indices.length >= 36) {
-      const err1Frac = Math.min(0.99, Math.max(0.012, lod1.geometricError / diag));
+      const err1Frac = Math.min(0.99, Math.max(0.012, lod1Front.geometricError / diag));
       const c1 = buildSpatialClusters(lod1.indices, lod1.triMaterials, cornerPhysIdx, physCount);
       compileClusterList(c1, lod1.indices, 1, err1Frac, false);
       lodTriCounts.push(lod1.indices.length / 3);
-      lodErrorsPctDiag.push(+((lod1.geometricError / diag) * 100).toFixed(4));
+      lodErrorsPctDiag.push(+((lod1Front.geometricError / diag) * 100).toFixed(4));
 
-      const lod2 = simplifyHalfEdgeQEM(deqPhys, cornerPhysIdx, uvQ, lod1.indices, lod1.triMaterials, physCount, Math.max(24, Math.round(triCount * 0.18)), diag);
+      const lod2Front = simplifyHalfEdgeQEM(
+        deqPhys, cornerPhysIdx, uvQ, octNx, octNy, frontToBackCorner,
+        lod1Front.indices, lod1Front.triMaterials, physCount, Math.max(minT2, Math.round(frontTriCount * 0.18)), diag,
+      );
+      const lod2 = expandDoubleSidedLod(lod2Front.indices, lod2Front.triMaterials);
       if (lod2.indices.length / 3 < lod1.indices.length / 3 * 0.8 && lod2.indices.length >= 24) {
-        const err2Frac = Math.min(0.99, Math.max(err1Frac * 2.2, lod2.geometricError / diag));
+        const err2Frac = Math.min(0.99, Math.max(err1Frac * 2.2, lod2Front.geometricError / diag));
         const c2 = buildSpatialClusters(lod2.indices, lod2.triMaterials, cornerPhysIdx, physCount);
         compileClusterList(c2, lod2.indices, 2, err2Frac, false);
         lodTriCounts.push(lod2.indices.length / 3);
-        lodErrorsPctDiag.push(+((lod2.geometricError / diag) * 100).toFixed(4));
+        lodErrorsPctDiag.push(+((lod2Front.geometricError / diag) * 100).toFixed(4));
       }
     }
   }

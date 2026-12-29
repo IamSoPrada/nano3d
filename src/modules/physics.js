@@ -50,36 +50,54 @@ export class CapsuleController {
       this._coyote = 0;
     }
 
-    v[1] -= this.gravity * dt;
-
-    // Axis-separated horizontal move with automatic step-up & smooth wall sliding
+    // Adaptive sub-stepping + swept vertical CCD prevents tunneling through thin slabs (e.g. 0.2m at 20..60 FPS)
     const halfH = this.height * 0.5;
-    p[0] += v[0] * dt;
-    this._resolveHorizontal(0, halfH);
-    p[2] += v[2] * dt;
-    this._resolveHorizontal(2, halfH);
+    const estDisp = Math.hypot(v[0], v[1] - this.gravity * dt, v[2]) * dt;
+    const steps = Math.max(1, Math.min(16, Math.ceil(estDisp / 0.2)));
+    const sdt = dt / steps;
 
-    // Vertical move + floor/ceiling AABB & terrain support
-    p[1] += v[1] * dt;
-    this.grounded = false;
-    const floorY = this.groundHeightFn(p[0], p[2]);
-    if (p[1] <= floorY) {
-      p[1] = floorY;
-      if (v[1] < 0) v[1] = 0;
-      this.grounded = true;
-    }
+    for (let s = 0; s < steps; s++) {
+      v[1] -= this.gravity * sdt;
 
-    const hits = this.world.queryOverlaps(p[0], p[1] + halfH, p[2], this.radius, halfH, this.radius, this.layerMask);
-    for (const id of hits) {
-      const b = this.world.bodies.get(id);
-      if (!b) continue;
-      const top = b.cy + b.ry, bot = b.cy - b.ry;
-      if (v[1] <= 0 && p[1] >= top - this.stepHeight - 0.15) {
-        p[1] = top;
+      p[0] += v[0] * sdt;
+      this._resolveHorizontal(0, halfH);
+      p[2] += v[2] * sdt;
+      this._resolveHorizontal(2, halfH);
+
+      const prevY = p[1];
+      p[1] += v[1] * sdt;
+      this.grounded = false;
+      const floorY = this.groundHeightFn(p[0], p[2]);
+      if (p[1] <= floorY) {
+        p[1] = floorY;
+        if (v[1] < 0) v[1] = 0;
+        this.grounded = true;
+      }
+
+      const minY = Math.min(prevY, p[1]);
+      const maxY = Math.max(prevY, p[1]) + this.height;
+      const hits = this.world.queryOverlaps(
+        p[0], (minY + maxY) * 0.5, p[2],
+        this.radius, (maxY - minY) * 0.5, this.radius, this.layerMask,
+      );
+      let landY = -Infinity;
+      let ceilY = Infinity;
+      for (const id of hits) {
+        const b = this.world.bodies.get(id);
+        if (!b) continue;
+        const top = b.cy + b.ry, bot = b.cy - b.ry;
+        if (v[1] <= 0 && prevY >= top - this.stepHeight - 0.05 && p[1] <= top) {
+          if (top > landY) landY = top;
+        } else if (v[1] > 0 && prevY + this.height <= bot + 0.05 && p[1] + this.height > bot) {
+          if (bot - this.height < ceilY) ceilY = bot - this.height;
+        }
+      }
+      if (landY > -Infinity) {
+        p[1] = Math.max(p[1], landY);
         v[1] = 0;
         this.grounded = true;
-      } else if (v[1] > 0 && p[1] + this.height > bot && p[1] < bot) {
-        p[1] = bot - this.height;
+      } else if (ceilY < Infinity) {
+        p[1] = ceilY;
         v[1] = 0;
       }
     }

@@ -58,7 +58,10 @@ fn gtao_cs(@builtin(global_invocation_id) gid: vec3u) {
   let zD = loadZ(fullP + vec2i(0, 1), dDim);
   let pX = select(worldFromDepth(uvC + vec2f(invFull.x, 0.0), zR) - posC, posC - worldFromDepth(uvC - vec2f(invFull.x, 0.0), zL), abs(zL - zC) < abs(zR - zC));
   let pY = select(worldFromDepth(uvC + vec2f(0.0, invFull.y), zD) - posC, posC - worldFromDepth(uvC - vec2f(0.0, invFull.y), zU), abs(zU - zC) < abs(zD - zC));
-  let N = normalize(cross(pY, pX));
+  let dScale = f32(dDim.y);
+  let cr = cross(pY * dScale, pX * dScale);
+  let cLen = length(cr);
+  let N = select(vec3f(0.0, 1.0, 0.0), cr / cLen, cLen > 1e-6);
 
   var ao = 1.0;
   let fastPost = post.misc.w > 0.5;
@@ -245,19 +248,22 @@ fn agxTonemap(colIn: vec3f) -> vec3f {
 }
 
 fn acesTonemap(x: vec3f) -> vec3f {
-  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
+  let a = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
+  return select(1.055 * pow(a, vec3f(1.0 / 2.4)) - 0.055, a * 12.92, a <= vec3f(0.0031308));
 }
 
 fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.299, 0.587, 0.114)); }
 
 fn sampleTone(uv: vec2f) -> vec3f {
   var hdr = textureSampleLevel(hdrTex, linSamp, uv, 0.0).rgb;
-  let aoVal = textureSampleLevel(aoTex, linSamp, uv, 0.0);
-  if (post.aoParams.w > 0.5) {
-    // Apply GTAO + Contact Shadow smoothly (never darkens glowing HDR emissive!)
+  if (post.aoParams.w > 0.5 || post.aoParams.z > 0.01) {
+    let aoVal = textureSampleLevel(aoTex, linSamp, uv, 0.0);
+    // Apply GTAO + Contact Shadow smoothly (works even when gtao: false & contactShadows: true!)
     let lum = max(hdr.r, max(hdr.g, hdr.b));
     let emissiveProtect = clamp(1.0 - max(0.0, lum - 1.2) * 0.5, 0.0, 1.0);
-    let factor = mix(1.0, aoVal.r * mix(1.0, aoVal.g, 0.55), emissiveProtect);
+    let aoTerm = select(1.0, aoVal.r, post.aoParams.w > 0.5);
+    let csTerm = select(1.0, mix(1.0, aoVal.g, 0.55), post.aoParams.z > 0.01);
+    let factor = mix(1.0, aoTerm * csTerm, emissiveProtect);
     hdr *= factor;
   }
   if (post.misc.z > 0.5) {

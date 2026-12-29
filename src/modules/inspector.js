@@ -300,12 +300,12 @@ export class InspectorPlugin {
     el.innerHTML = `
       <div class="n3i-head">
         <div class="n3i-title">Nano3D DevTools <span class="n3i-pill" id="n3iTotal">—</span></div>
-        <button type="button" class="n3i-btn" id="n3iClose">Закрыть (F1)</button>
+        <button type="button" class="n3i-btn" id="n3iClose">Close (F1)</button>
       </div>
       <div class="n3i-tabs" role="tablist">
         <button type="button" class="n3i-tab" role="tab" data-tab="gpu" aria-selected="true">GPU Profiler</button>
-        <button type="button" class="n3i-tab" role="tab" data-tab="fx" aria-selected="false">Свет и FX</button>
-        <button type="button" class="n3i-tab" role="tab" data-tab="scene" aria-selected="false">Сцена</button>
+        <button type="button" class="n3i-tab" role="tab" data-tab="fx" aria-selected="false">Lighting &amp; FX</button>
+        <button type="button" class="n3i-tab" role="tab" data-tab="scene" aria-selected="false">Scene</button>
       </div>
       <div class="n3i-body" id="n3iBody"></div>
     `;
@@ -418,27 +418,27 @@ export class InspectorPlugin {
         <label class="n3i-ctrl"><span>${label}</span><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${val}" /><span class="n3i-mono" id="${id}_v">${Number(val).toFixed(2)}</span></label>`;
       this._body.innerHTML = `
         <div class="n3i-sec">
-          <div class="n3i-sec-h"><span>Освещение и рендер</span></div>
-          ${sl('n3iSunInt', 'Солнце (яркоcть)', 0.2, 6.0, 0.1, r.sunIntensity)}
-          ${sl('n3iSunY', 'Высота солнца', 0.15, 1.8, 0.05, r.sunDir[1])}
-          ${sl('n3iAmb', 'Фоновый свет', 0.1, 2.0, 0.05, r.ambientIntensity)}
-          ${sl('n3iLod', 'LOD ошибка (px)', 0.5, 8.0, 0.2, r.lodErrorPx)}
-          ${sl('n3iDrs', 'Рендер-масштаб', 0.5, 1.0, 0.05, r.renderScale)}
+          <div class="n3i-sec-h"><span>Lighting &amp; Renderer</span></div>
+          ${sl('n3iSunInt', 'Sun Intensity', 0.2, 6.0, 0.1, r.sunIntensity)}
+          ${sl('n3iSunY', 'Sun Elevation', 0.15, 1.8, 0.05, r.sunDir[1])}
+          ${sl('n3iAmb', 'Ambient Light', 0.1, 2.0, 0.05, r.ambientIntensity)}
+          ${sl('n3iLod', 'LOD Error (px)', 0.5, 8.0, 0.2, r.lodErrorPx)}
+          ${sl('n3iDrs', 'Render Scale', 0.5, 1.0, 0.05, r.renderScale)}
         </div>
         ${gi ? `<div class="n3i-sec">
           <div class="n3i-sec-h"><span>Real-Time GI</span></div>
-          ${sl('n3iGiInt', 'GI яркость', 0, 2.5, 0.05, gi.intensity)}
-          ${sl('n3iGiRad', 'GI радиус (м)', 3, 24, 0.5, gi.radius)}
+          ${sl('n3iGiInt', 'GI Intensity', 0, 2.5, 0.05, gi.intensity)}
+          ${sl('n3iGiRad', 'GI Radius (m)', 3, 24, 0.5, gi.radius)}
           ${sl('n3iGiMb', 'Multi-Bounce', 0, 0.9, 0.05, gi.multiBounce)}
         </div>` : ''}
         ${fx ? `<div class="n3i-sec">
           <div class="n3i-sec-h"><span>PostFX (AgX / Bloom / GTAO)</span></div>
-          ${sl('n3iExp', 'Экспозиция', 0.4, 2.0, 0.05, fx.exposure)}
+          ${sl('n3iExp', 'Exposure', 0.4, 2.0, 0.05, fx.exposure)}
           ${sl('n3iBlm', 'HDR Bloom', 0, 1.2, 0.04, fx.bloomIntensity)}
-          ${sl('n3iAo', 'Сила GTAO', 0, 2.5, 0.05, fx.aoPower)}
+          ${sl('n3iAo', 'GTAO Power', 0, 2.5, 0.05, fx.aoPower)}
         </div>` : ''}
         <div class="n3i-row">
-          <button type="button" class="n3i-btn n3i-btn-pri" id="n3iCopyCfg">Копировать конфиг в код</button>
+          <button type="button" class="n3i-btn n3i-btn-pri" id="n3iCopyCfg">Copy Config Snippet</button>
           <span class="n3i-note" id="n3iCopyMsg"></span>
         </div>
       `;
@@ -465,7 +465,7 @@ export class InspectorPlugin {
       this._body.querySelector('#n3iCopyCfg')?.addEventListener('click', async () => {
         const txt = this._exportConfigSnippet();
         try { await navigator.clipboard?.writeText(txt); } catch {}
-        this._body.querySelector('#n3iCopyMsg').textContent = 'Скопировано!';
+        this._body.querySelector('#n3iCopyMsg').textContent = 'Copied!';
       });
       return;
     }
@@ -476,24 +476,25 @@ export class InspectorPlugin {
     this.selectedEntity = id;
     const handle = sc.handleAt ? sc.handleAt(id) : id;
     const rig = sc.rigByEntity.get(handle);
+    const activeLights = this.r.lights.filter(Boolean).length;
     this._body.innerHTML = `
       <div class="n3i-grid">
-        <div class="n3i-kv"><span class="n3i-k">Объектов всего</span><span class="n3i-v">${sc.count.toLocaleString('ru-RU')}</span></div>
-        <div class="n3i-kv"><span class="n3i-k">Скин-ригов / Костей</span><span class="n3i-v">${sc.skinnedRigs.length} / ${sc.boneCursor}</span></div>
-        <div class="n3i-kv"><span class="n3i-k">Point Lights</span><span class="n3i-v">${this.r.lights.length}</span></div>
-        <div class="n3i-kv"><span class="n3i-k">Плагинов активно</span><span class="n3i-v">${this.r.plugins.length}</span></div>
+        <div class="n3i-kv"><span class="n3i-k">Total Entities</span><span class="n3i-v">${sc.count.toLocaleString('en-US')}</span></div>
+        <div class="n3i-kv"><span class="n3i-k">Skinned Rigs / Bones</span><span class="n3i-v">${sc.skinnedRigs.length} / ${sc.boneCursor}</span></div>
+        <div class="n3i-kv"><span class="n3i-k">Point Lights</span><span class="n3i-v">${activeLights}</span></div>
+        <div class="n3i-kv"><span class="n3i-k">Active Plugins</span><span class="n3i-v">${this.r.plugins.length}</span></div>
       </div>
       <div class="n3i-sec">
-        <div class="n3i-sec-h"><span>Объект #${id} (Alt+клик по сцене)</span><span>mesh #${sc.meshId[id] ?? 0}</span></div>
+        <div class="n3i-sec-h"><span>Entity #${id} (Alt+Click in scene)</span><span>mesh #${sc.meshId[id] ?? 0}</span></div>
         <div class="n3i-row">
-          <button type="button" class="n3i-btn" id="n3iPrev">← Пред.</button>
-          <span class="n3i-note">${rig ? `Skinned (${rig.skin.jointCount} костей, anim: ${rig.anim?.name || '—'})` : 'Static mesh'}</span>
-          <button type="button" class="n3i-btn" id="n3iNext">След. →</button>
+          <button type="button" class="n3i-btn" id="n3iPrev">← Prev</button>
+          <span class="n3i-note">${rig ? (rig.skin ? `Skinned (${rig.skin.jointCount} bones, anim: ${rig.anim?.name || '—'})` : `Animated node (anim: ${rig.anim?.name || '—'})`) : 'Static mesh'}</span>
+          <button type="button" class="n3i-btn" id="n3iNext">Next →</button>
         </div>
-        <label class="n3i-ctrl"><span>Позиция X</span><input type="range" id="n3iEx" min="-60" max="60" step="0.2" value="${sc.px[id] || 0}" /><span class="n3i-mono" id="n3iEx_v">${(sc.px[id] || 0).toFixed(1)}</span></label>
-        <label class="n3i-ctrl"><span>Позиция Y</span><input type="range" id="n3iEy" min="0" max="20" step="0.1" value="${sc.py[id] || 0}" /><span class="n3i-mono" id="n3iEy_v">${(sc.py[id] || 0).toFixed(1)}</span></label>
-        <label class="n3i-ctrl"><span>Позиция Z</span><input type="range" id="n3iEz" min="-60" max="60" step="0.2" value="${sc.pz[id] || 0}" /><span class="n3i-mono" id="n3iEz_v">${(sc.pz[id] || 0).toFixed(1)}</span></label>
-        <label class="n3i-ctrl"><span>Масштаб</span><input type="range" id="n3iEs" min="0.2" max="4.0" step="0.05" value="${sc.sx[id] || 1}" /><span class="n3i-mono" id="n3iEs_v">${(sc.sx[id] || 1).toFixed(2)}</span></label>
+        <label class="n3i-ctrl"><span>Position X</span><input type="range" id="n3iEx" min="-60" max="60" step="0.2" value="${sc.px[id] || 0}" /><span class="n3i-mono" id="n3iEx_v">${(sc.px[id] || 0).toFixed(1)}</span></label>
+        <label class="n3i-ctrl"><span>Position Y</span><input type="range" id="n3iEy" min="0" max="20" step="0.1" value="${sc.py[id] || 0}" /><span class="n3i-mono" id="n3iEy_v">${(sc.py[id] || 0).toFixed(1)}</span></label>
+        <label class="n3i-ctrl"><span>Position Z</span><input type="range" id="n3iEz" min="-60" max="60" step="0.2" value="${sc.pz[id] || 0}" /><span class="n3i-mono" id="n3iEz_v">${(sc.pz[id] || 0).toFixed(1)}</span></label>
+        <label class="n3i-ctrl"><span>Scale</span><input type="range" id="n3iEs" min="0.2" max="4.0" step="0.05" value="${sc.sx[id] || 1}" /><span class="n3i-mono" id="n3iEs_v">${(sc.sx[id] || 1).toFixed(2)}</span></label>
       </div>
     `;
     this._body.querySelector('#n3iPrev')?.addEventListener('click', () => { this.selectedEntity = Math.max(0, id - 1); this._renderTab(); });
@@ -512,7 +513,7 @@ export class InspectorPlugin {
   _refreshUI() {
     if (!this._panel || !this.open) return;
     const total = this.totalProfiledGpuMs || this.r.stats.gpuMs || 0;
-    if (this._totalEl) this._totalEl.textContent = `${total.toFixed(2)} мс GPU`;
+    if (this._totalEl) this._totalEl.textContent = `${total.toFixed(2)} ms GPU`;
     if (this._tab !== 'gpu') return;
 
     const barsEl = this._body.querySelector('#n3iGpuBars');
@@ -521,23 +522,23 @@ export class InspectorPlugin {
 
     const entries = Object.entries(this.passTimings).sort((a, b) => b[1] - a[1]);
     const budget = Math.max(16.6, total);
-    barsEl.innerHTML = `<div class="n3i-sec-h"><span>Пошаговое GPU время (бюджет 16.6 мс)</span><span>${total.toFixed(2)} мс</span></div>` +
+    barsEl.innerHTML = `<div class="n3i-sec-h"><span>Per-Pass GPU Time (16.6 ms budget)</span><span>${total.toFixed(2)} ms</span></div>` +
       (entries.length
         ? entries.map(([name, ms]) => {
             const pct = Math.min(100, (ms / budget) * 100).toFixed(1);
             const col = PASS_COLORS[name] || '#94a3b8';
-            return `<div class="n3i-bar-row"><span>${name}</span><div class="n3i-bar-track"><div class="n3i-bar-fill" style="width:${pct}%;background:${col}"></div></div><span class="n3i-mono">${ms.toFixed(2)} мс</span></div>`;
+            return `<div class="n3i-bar-row"><span>${name}</span><div class="n3i-bar-track"><div class="n3i-bar-fill" style="width:${pct}%;background:${col}"></div></div><span class="n3i-mono">${ms.toFixed(2)} ms</span></div>`;
           }).join('')
-        : '<div class="n3i-note">Сбор аппаратных WebGPU таймеров…</div>');
+        : '<div class="n3i-note">Collecting hardware WebGPU timestamps…</div>');
 
     const v = this.computeVramBreakdown();
     vramEl.innerHTML = `
-      <div class="n3i-sec-h"><span>Видеопамять GPU (VRAM)</span><span>${v.totalMB} МБ</span></div>
+      <div class="n3i-sec-h"><span>GPU Video Memory (VRAM)</span><span>${v.totalMB} MB</span></div>
       <div class="n3i-grid">
-        <div class="n3i-kv"><span class="n3i-k">Текстуры (${this.r.texFormat.split('-')[0].toUpperCase()} ${this.r.stats.texLayersUsed ?? 0}/${this.r.stats.texLayersAllocated ?? this.r.maxTexLayers})</span><span class="n3i-v">${v.texturesMB} МБ (занято ${v.texturesUsedMB})</span></div>
-        <div class="n3i-kv"><span class="n3i-k">Mega-Buffer геом.</span><span class="n3i-v">${v.geometryMB} МБ</span></div>
-        <div class="n3i-kv"><span class="n3i-k">Фреймбуферы+FX</span><span class="n3i-v">${v.framebuffersMB} МБ</span></div>
-        <div class="n3i-kv"><span class="n3i-k">Очереди/Кости</span><span class="n3i-v">${v.sceneQueuesMB} МБ</span></div>
+        <div class="n3i-kv"><span class="n3i-k">Textures (${this.r.texFormat.split('-')[0].toUpperCase()} ${this.r.stats.texLayersUsed ?? 0}/${this.r.stats.texLayersAllocated ?? this.r.maxTexLayers})</span><span class="n3i-v">${v.texturesMB} MB (${v.texturesUsedMB} used)</span></div>
+        <div class="n3i-kv"><span class="n3i-k">Mega-Buffer Geom</span><span class="n3i-v">${v.geometryMB} MB</span></div>
+        <div class="n3i-kv"><span class="n3i-k">Framebuffers + FX</span><span class="n3i-v">${v.framebuffersMB} MB</span></div>
+        <div class="n3i-kv"><span class="n3i-k">Queues &amp; Bones</span><span class="n3i-v">${v.sceneQueuesMB} MB</span></div>
       </div>`;
   }
 

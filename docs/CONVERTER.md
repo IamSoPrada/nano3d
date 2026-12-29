@@ -41,10 +41,9 @@ npx nano3d-convert ui_prop.glb -o public/ui_prop.n3d --no-lod
 2. **Half-Edge Garland–Heckbert QEM Cluster-LODs:** Automatically builds **LOD 0 (100%) → LOD 1 (~45%) → LOD 2 (~18%)** with boundary/material-seam preservation and **0 extra vertices** — works identically on both static meshes and skinned animated characters.
 3. **Exact Full-Active-Bone Convex AABBs:** Computes bind-pose local AABBs for every active bone per 128-triangle skinned cluster so GPU culling has **0.00% pop-out** at any FK/IK/ragdoll angle.
 4. **PBR Texture Optimization:**
-   - Packs `Occlusion (R) + Roughness (G) + Metallic (B)` into one ORM map.
-   - Packs `Normal XY` with constant `B = 128` (WGSL reconstructs exact `Nz`).
-   - Preserves crisp RGBA alpha for `MASK` (cutout foliage) and `BLEND` (glass/shields) materials via `--yuv 444 --qalpha`.
-   - Reads `KHR_materials_emissive_strength` for HDR emissive bloom (> 1.0) and emits flipped backfaces for `doubleSided: true` materials with zero extra render pipelines.
+   - Packs `Occlusion (R) + Roughness (G) + Metallic (B)` into one ORM map (defaulting `R = 255` when no `occlusionTexture` is bound, per glTF 2.0 spec).
+   - Packs `Normal XY` with constant `B = 128` (WGSL reconstructs exact `Nz`) and computes MikkTSpace-compatible `+Y`-up tangents when `TANGENT` is absent.
+   - Encodes sRGB `emissiveTexture` maps (`map_Ke` in MTL) alongside `KHR_materials_emissive_strength` HDR multipliers, preserves crisp RGBA alpha for `MASK` (cutout foliage) and `BLEND` (glass/shields) materials via `--yuv 444 --qalpha`, and emits boundary-protected flipped backfaces across LOD 0/1/2 for `doubleSided: true` materials.
 
 ## Blender Export Checklist
 

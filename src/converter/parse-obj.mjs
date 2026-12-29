@@ -48,6 +48,7 @@ function parseMTL(mtlPath, images, imgCache) {
         normalImg: -1,
         mrImg: -1,
         occImg: -1,
+        emissiveImg: -1,
       };
       mats.set(cur.name, cur);
     } else if (!cur) continue;
@@ -58,6 +59,7 @@ function parseMTL(mtlPath, images, imgCache) {
     else if (cmd === 'Pm') cur.metallic = Number(parts[1]);
     else if (cmd === 'Ns') cur.roughness = Math.max(0.04, Math.min(1, Math.sqrt(2 / (Number(parts[1]) + 2))));
     else if (cmd === 'map_Kd') cur.albedoImg = loadImg(parts.slice(1).join(' '));
+    else if (cmd === 'map_Ke') cur.emissiveImg = loadImg(parts.slice(1).join(' '));
     else if (cmd === 'map_Bump' || cmd === 'bump' || cmd === 'norm') cur.normalImg = loadImg(parts[parts.length - 1]);
     else if (cmd === 'map_Pm' || cmd === 'map_Pr') cur.mrImg = loadImg(parts[parts.length - 1]);
   }
@@ -85,7 +87,7 @@ export function parseOBJ(filePath) {
     materials.push(matDefs.get(key) || {
       name: key, baseColor: [0.85, 0.85, 0.85, 1], metallic: 0.0, roughness: 0.6,
       emissive: [0, 0, 0], normalScale: 1.0, alphaMode: 0, alphaCutoff: 0.5, doubleSided: false,
-      albedoImg: -1, normalImg: -1, mrImg: -1, occImg: -1,
+      albedoImg: -1, normalImg: -1, mrImg: -1, occImg: -1, emissiveImg: -1,
     });
     matNameToIdx.set(key, idx);
     return idx;

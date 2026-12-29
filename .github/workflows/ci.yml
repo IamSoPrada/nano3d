@@ -15,11 +15,13 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - name: Install media tools (ffmpeg + libavif-bin)
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg libavif-bin
+      - name: Install media & Vulkan SwiftShader tools (ffmpeg + libavif-bin + mesa-vulkan-drivers)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg libavif-bin libvulkan1 mesa-vulkan-drivers
       - run: npm ci
       - run: npm run build
       - run: npm test
+      - name: Headless Chrome WebGPU WGSL shader & pipeline compilation audit
+        run: npm run test:wgsl
       - name: TypeScript strict declaration check (no skipLibCheck)
         run: npx -y -p typescript tsc --noEmit --target es2022 --module nodenext --moduleResolution nodenext --strict types/index.d.ts types/modules.d.ts
       - run: npm pack --dry-run

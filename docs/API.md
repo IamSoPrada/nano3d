@@ -26,14 +26,15 @@ Initializes WebGPU device, Visibility Buffer, Reverse-Z Hi-Z pyramid, `SceneSoA`
 
 - `await engine.use(plugin)` — Initializes and attaches any plugin (`GPUBlockCompressor`, `CSMPlugin`, `ImpostorPlugin`, `TransparentPlugin`, `ParticlePlugin`, `GIPlugin`, `PostFXPlugin`, `InspectorPlugin`).
 - `await engine.loadAsset(urlOrArrayBuffer)` — Decodes `.n3d` natively via `DecompressionStream('gzip')` + `createImageBitmap(AVIF)` and uploads meshes, materials, and textures to GPU. Returns `{ meshIds, meshByName, materialIds, texLayers, skins, animations, nodes, meshes }`.
-- `engine.unloadAsset(asset) → boolean` — Despawns entities referencing `asset`, recycles its texture layers and material slots, and compacts GPU Mega-Buffers cleanly.
+- `engine.unloadAsset(asset) → boolean` — Despawns entities referencing `asset`, recycles its texture layers, material slots, and baked impostor slots (preserving custom `registerMesh` meshes and remaining assets' impostors), and compacts GPU Mega-Buffers cleanly.
 - `engine.spawn(meshId, opts?) → entityId` — Spawns static or skinned entity (`{ position, rotation, euler, scale, material, visible, castShadow, skin, animation }`), returning a generational entity handle.
-- `engine.spawnAssetNodes(asset, rootOffset?) → entityId[]` — Spawns all scene nodes defined inside an `.n3d` asset, resolving the full glTF parent-child hierarchy.
-- `engine.addPointLight(position, color, intensity, radius) → lightId` — Adds dynamic point light (up to 64 active lights).
+- `engine.spawnAssetNodes(asset, rootOffset?) → entityId[]` — Spawns all scene nodes defined inside an `.n3d` asset, resolving the full glTF parent-child hierarchy (including multi-skin characters and rigid node animations).
+- `engine.addPointLight(position, color, intensity, radius) → lightId` — Adds dynamic point light (up to 64 active lights, recycling freed handles).
+- `engine.removePointLight(lightId) → boolean` / `engine.clearPointLights()` — Removes one or all point lights and recycles their slots.
 - `engine.onUpdate(fn: (dt, elapsedSec) => void)` — Registers per-frame gameplay callback before animations (returns unsubscribe function).
 - `engine.onPostAnimate(fn: (dt, elapsedSec) => void)` — Registers post-animation callback for CPU IK / look-at / ragdoll overrides (`setBoneRotation` / `setBonePosition`) that automatically re-evaluate dirty rigs before rendering.
-- `engine.onDeviceLost(fn: (info) => void)` — Registers callback invoked if the WebGPU device is lost (the engine stops the render loop automatically).
-- `engine.start()` / `engine.stop()` / `engine.step(dt)` / `engine.resize()` / `engine.getStats()` / `engine.dispose()`.
+- `engine.onDeviceLost(fn: (info) => void)` — Registers callback invoked if the WebGPU device is lost unexpectedly (not triggered by intentional `engine.dispose()`).
+- `engine.start()` / `engine.stop()` / `engine.step(dt)` / `engine.resize(cssWidth?, cssHeight?)` / `engine.getStats()` / `engine.dispose()`.
 
 ### `SceneSoA` — Zero-GC Entities & Skinned Animation
 
@@ -77,6 +78,7 @@ import { ImpostorPlugin } from '@iamsopradayou/nano3d/impostor';
 const impostors = await engine.use(new ImpostorPlugin({ grid: 8, atlasSize: 1024, maxSlots: 8 }));
 const pack = await engine.loadAsset('/world.n3d');
 impostors.bakeMesh(pack.meshByName.pine_tree, { switchDist: 85 });
+// impostors.freeMesh(pack.meshByName.pine_tree) recycles the atlas slot (also called automatically by engine.unloadAsset)
 ```
 
 ### `TransparentPlugin` (`@iamsopradayou/nano3d/transparent`)
@@ -87,12 +89,13 @@ await engine.use(new TransparentPlugin({ maxClusters: 32768 }));
 ```
 
 ### `ParticlePlugin` (`@iamsopradayou/nano3d/particles`)
-100% GPU Compute particle simulation & soft Reverse-Z depth-faded HDR billboards:
+100% GPU Compute FPS-independent particle simulation & linear view-space soft Reverse-Z depth-faded HDR billboards:
 ```js
 import { ParticlePlugin } from '@iamsopradayou/nano3d/particles';
-const particles = await engine.use(new ParticlePlugin({ maxParticles: 65536 }));
-particles.addEmitter({ position: [0, 1, 0], velocity: [0, 3, 0], colorStart: [3, 1.4, 0.3, 0.9], colorEnd: [1, 0.2, 0, 0] });
+const particles = await engine.use(new ParticlePlugin({ maxParticles: 65536, floorY: null, softDistance: 0.4 }));
+const em = particles.addEmitter({ position: [0, 1, 0], velocity: [0, 3, 0], colorStart: [3, 1.4, 0.3, 0.9], colorEnd: [1, 0.2, 0, 0] });
 particles.burst([4, 1.5, -2], 1500, [3.2, 1.2, 0.3], 8.5);
+// particles.removeEmitter(em) / particles.clearEmitters()
 ```
 
 ### `GIPlugin` (`@iamsopradayou/nano3d/gi`)

@@ -40,8 +40,9 @@ fn trans_cull_cs(@builtin(global_invocation_id) gid: vec3u) {
     let p = vec3f(select(bMin.x, bMax.x, pl.x >= 0.0), select(bMin.y, bMax.y, pl.y >= 0.0), select(bMin.z, bMax.z, pl.z >= 0.0));
     if (dot(pl.xyz, p) + pl.w < 0.0) { return; }
   }
+  let cap = arrayLength(&transQueue);
   let slot = atomicAdd(&transArgs[1], 1u);
-  if (slot < 32768u) { transQueue[slot] = pair; }
+  if (slot < cap) { transQueue[slot] = pair; } else { atomicMin(&transArgs[1], cap); }
 }
 `;
 
@@ -113,7 +114,9 @@ fn oit_vs(@builtin(vertex_index) vIdx: u32, @builtin(instance_index) slot: u32) 
   let pv = megaPhys[c.x];
   let skinOff = inst.info.y;
   let wp = (inst.model * vec4f(skinVec(vec4f(pv.x, pv.y, pv.z, 1.0), pv, skinOff), 1.0)).xyz;
-  let wn = normalize((inst.model * vec4f(skinVec(vec4f(decodeOct(c.y), 0.0), pv, skinOff), 0.0)).xyz);
+  let m0 = inst.model[0].xyz; let m1 = inst.model[1].xyz; let m2 = inst.model[2].xyz;
+  let cf0 = cross(m1, m2); let sg = select(1.0, -1.0, dot(m0, cf0) < 0.0);
+  let wn = normalize(mat3x3f(cf0 * sg, cross(m2, m0) * sg, cross(m0, m1) * sg) * skinVec(vec4f(decodeOct(c.y), 0.0), pv, skinOff));
   let matIdx = select(inst.info.z, bitcast<u32>(cl.aabbMaxMat.w), inst.info.z == 0xffffffffu);
   return TransOut(frame.viewProj * vec4f(wp, 1.0), wp, wn, vec2f(bitcast<f32>(c.z), bitcast<f32>(c.w)), matIdx);
 }
@@ -135,13 +138,18 @@ fn oit_fs(inp: TransOut) -> OitFragOut {
     col *= pow(max(ts.rgb, vec3f(0.0)), vec3f(2.2));
     alpha *= ts.a;
   }
+  var em = mat.emissiveRough.rgb;
+  let emTex = (mat.texLayers.w >> 3) - 1;
+  if (emTex >= 0) {
+    em *= pow(max(textureSampleGrad(texArray, texSampler, inp.uv, emTex, duvDx, duvDy).rgb, vec3f(0.0)), vec3f(2.2));
+  }
   let N = normalize(inp.normal);
   let V = normalize(frame.camPosTime.xyz - inp.worldPos);
   let L = normalize(frame.sunDirInt.xyz);
   let fresnel = pow(1.0 - abs(dot(N, V)), 3.0);
   let spec = pow(max(dot(N, normalize(V + L)), 0.0), 48.0) * 1.4;
   // Energy-shield / glass Fresnel rim + HDR emissive radiance
-  let lit = col * (0.35 + 0.65 * max(dot(N, L), 0.0)) + mat.emissiveRough.rgb * (0.65 + fresnel * 1.4) + vec3f(spec);
+  let lit = col * (0.35 + 0.65 * max(dot(N, L), 0.0)) + em * (0.65 + fresnel * 1.4) + vec3f(spec);
   let a = clamp(alpha + fresnel * 0.42, 0.02, 0.96);
 
   // McGuire-Bavoil depth weight adapted for Reverse-Z linear view distance
@@ -168,6 +176,18 @@ fn comp_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
   let accum = textureLoad(accumTex, p, 0);
   let avg = accum.rgb / max(accum.a, 1e-4);
   return vec4f(avg, 1.0 - reveal);
+}
+
+@fragment
+fn comp_sdr_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
+  let p = vec2u(fragCoord.xy);
+  let reveal = textureLoad(revealTex, p, 0).r;
+  if (reveal > 0.999) { discard; }
+  let accum = textureLoad(accumTex, p, 0);
+  let x = accum.rgb / max(accum.a, 1e-4);
+  let a = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
+  let srgb = select(1.055 * pow(a, vec3f(1.0 / 2.4)) - 0.055, a * 12.92, a <= vec3f(0.0031308));
+  return vec4f(srgb, 1.0 - reveal);
 }
 `;
 
@@ -215,8 +235,8 @@ export class TransparentPlugin {
         primitive: { topology: 'triangle-list', cullMode: 'none' },
         depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'greater' },
       }),
-      this._mkCompPipe(d, mComp, this.r.format),
-      this._mkCompPipe(d, mComp, 'rgba16float'),
+      this._mkCompPipe(d, mComp, this.r.format, 'comp_sdr_fs'),
+      this._mkCompPipe(d, mComp, 'rgba16float', 'comp_fs'),
     ]);
 
     this.onTextureArrayRebuilt();
@@ -233,12 +253,12 @@ export class TransparentPlugin {
     ]);
   }
 
-  _mkCompPipe(d, mod, format) {
+  _mkCompPipe(d, mod, format, entryPoint = 'comp_fs') {
     return d.createRenderPipelineAsync({
       layout: 'auto',
       vertex: { module: mod, entryPoint: 'comp_vs' },
       fragment: {
-        module: mod, entryPoint: 'comp_fs',
+        module: mod, entryPoint,
         targets: [{
           format,
           blend: {

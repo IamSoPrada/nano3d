@@ -10,6 +10,29 @@ import { mat4FromTRS, mat4Mul, quatFromEulerYXZ, quatSlerp } from './math.js';
 
 export const INSTANCE_STRIDE_F32 = 20; // 80 bytes: mat4x4f (16) + meta vec4u (4)
 const F32 = Float32Array, U32 = Uint32Array;
+const clp = (x, a, b) => Math.max(a, Math.min(b, x));
+
+function composeTRS(p, c) {
+  const [qx, qy, qz, qw] = p.rot, [bx, by, bz, bw] = c.rot;
+  const lx = c.pos[0] * p.scale[0], ly = c.pos[1] * p.scale[1], lz = c.pos[2] * p.scale[2];
+  const tx = 2 * (qy * lz - qz * ly), ty = 2 * (qz * lx - qx * lz), tz = 2 * (qx * ly - qy * lx);
+  return {
+    pos: [p.pos[0] + lx + qw * tx + qy * tz - qz * ty, p.pos[1] + ly + qw * ty + qz * tx - qx * tz, p.pos[2] + lz + qw * tz + qx * ty - qy * tx],
+    rot: [qw * bx + qx * bw + qy * bz - qz * by, qw * by - qx * bz + qy * bw + qz * bx, qw * bz + qx * by - qy * bx + qz * bw, qw * bw - qx * bx - qy * by - qz * bz],
+    scale: [p.scale[0] * c.scale[0], p.scale[1] * c.scale[1], p.scale[2] * c.scale[2]],
+  };
+}
+
+function evalHierarchy(nodes, getLocal) {
+  const n = nodes.length, world = new Array(n);
+  const res = (i) => {
+    if (world[i]) return world[i];
+    const pi = nodes[i].parentIdx, cur = getLocal(i);
+    return (world[i] = (pi < 0 || pi >= n || pi === i) ? cur : composeTRS(res(pi), cur));
+  };
+  for (let i = 0; i < n; i++) res(i);
+  return world;
+}
 
 export class SceneSoA {
   constructor(maxEntities = 16384, maxBones = 32768) {
@@ -19,43 +42,32 @@ export class SceneSoA {
     this._free = [];
 
     // Flat SoA transform arrays
-    const F = F32, U = U32;
-    this.px = new F(maxEntities);
-    this.py = new F(maxEntities);
-    this.pz = new F(maxEntities);
-    this.rx = new F(maxEntities);
-    this.ry = new F(maxEntities);
-    this.rz = new F(maxEntities);
-    this.rw = new F(maxEntities);
-    this.sx = new F(maxEntities);
-    this.sy = new F(maxEntities);
-    this.sz = new F(maxEntities);
-
-    this.meshId = new U(maxEntities);
-    this.matOverride = new U(maxEntities).fill(0xffffffff);
-    this.skinBoneOffset = new U(maxEntities).fill(0xffffffff);
-    this.flags = new U(maxEntities); // bit0=visible, bit1=castShadow
+    for (const k of ['px', 'py', 'pz', 'rx', 'ry', 'rz', 'rw', 'sx', 'sy', 'sz']) this[k] = new F32(maxEntities);
+    this.meshId = new U32(maxEntities);
+    this.matOverride = new U32(maxEntities).fill(~0);
+    this.skinBoneOffset = new U32(maxEntities).fill(~0);
+    this.flags = new U32(maxEntities);
     this._alive = new Uint8Array(maxEntities);
     this._gen = new Uint16Array(maxEntities);
     this._dirty = new Uint8Array(maxEntities);
-    this._dirtyIdx = new U(maxEntities);
+    this._dirtyIdx = new U32(maxEntities);
     this._dirtyCnt = 0;
     this._allDirty = true;
 
     // GPU-ready contiguous InstanceData mirror (80 bytes/entity)
     this.gpuInstanceBuf = new ArrayBuffer(maxEntities * INSTANCE_STRIDE_F32 * 4);
-    this._gpuF32 = new F(this.gpuInstanceBuf);
-    this._gpuU32 = new U(this.gpuInstanceBuf);
+    this._gpuF32 = new F32(this.gpuInstanceBuf);
+    this._gpuU32 = new U32(this.gpuInstanceBuf);
 
     // Flat GPU Bone Matrix Pool (64 bytes/bone = mat4x4f) with free-list recycling
     this.boneCursor = 0;
     this._boneFree = [];
-    this.boneMatrices = new F(maxBones * 16);
+    this.boneMatrices = new F32(maxBones * 16);
     this.skinnedRigs = [];
     this.rigByEntity = new Map();
     this.bonesDirty = false;
-    this._tmpMat = new F(16);
-    this._tmpRot = new F(4);
+    this._tmpMat = new F32(16);
+    this._tmpRot = new F32(4);
   }
 
   _slot(id) {
@@ -78,25 +90,16 @@ export class SceneSoA {
     this._alive[s] = 1;
     const id = ((this._gen[s] << 20) | s) >>> 0;
 
-    const pos = opts.position || [0, 0, 0];
-    const rot = opts.rotation || [0, 0, 0, 1];
-    const scl = opts.scale !== undefined
-      ? (typeof opts.scale === 'number' ? [opts.scale, opts.scale, opts.scale] : opts.scale)
-      : [1, 1, 1];
-
-    this.px[s] = pos[0]; this.py[s] = pos[1]; this.pz[s] = pos[2];
-    if (opts.euler) {
-      quatFromEulerYXZ(this._tmpMat, 0, opts.euler[0], opts.euler[1], opts.euler[2]);
-      this.rx[s] = this._tmpMat[0]; this.ry[s] = this._tmpMat[1];
-      this.rz[s] = this._tmpMat[2]; this.rw[s] = this._tmpMat[3];
-    } else {
-      this.rx[s] = rot[0]; this.ry[s] = rot[1]; this.rz[s] = rot[2]; this.rw[s] = rot[3];
-    }
-    this.sx[s] = scl[0]; this.sy[s] = scl[1]; this.sz[s] = scl[2];
+    [this.px[s], this.py[s], this.pz[s]] = opts.position || [0, 0, 0];
+    [this.rx[s], this.ry[s], this.rz[s], this.rw[s]] = opts.euler
+      ? (quatFromEulerYXZ(this._tmpRot, 0, ...opts.euler), this._tmpRot)
+      : (opts.rotation || [0, 0, 0, 1]);
+    const sc = opts.scale;
+    [this.sx[s], this.sy[s], this.sz[s]] = sc != null ? (typeof sc === 'number' ? [sc, sc, sc] : sc) : [1, 1, 1];
     this.meshId[s] = meshId >>> 0;
-    this.matOverride[s] = opts.material !== undefined ? (opts.material >>> 0) : 0xffffffff;
+    this.matOverride[s] = opts.material !== undefined ? (opts.material >>> 0) : ~0;
     this.flags[s] = (opts.visible === false ? 0 : 1) | (opts.castShadow === false ? 0 : 2);
-    this.skinBoneOffset[s] = 0xffffffff;
+    this.skinBoneOffset[s] = ~0;
 
     if (opts.skin) {
       this.attachSkin(id, opts.skin, opts.animation || null);
@@ -106,16 +109,25 @@ export class SceneSoA {
     return id;
   }
 
+  _mkRig(entityId, skin, _skinIdx, boneOffset, _isNode, anim, localPos, localRot, localScale, extra) {
+    const rig = {
+      entityId, skin, _skinIdx, boneOffset, _isNode,
+      anim, time: 0, speed: 1, loop: true, playing: !!anim,
+      _prevAnim: null, _prevTime: 0, _prevLoop: true, _prevSpeed: 1, _fadeTime: 0, _fadeDur: 0,
+      _ovAnim: null, _ovTime: 0, _ovSpeed: 1, _ovLoop: true, _ovWeight: 0, _ovMask: null,
+      _events: [], localPos, localRot, localScale, dirty: true, ...extra,
+    };
+    this.skinnedRigs.push(rig);
+    return rig;
+  }
+
   attachSkin(entityId, skin, animation = null) {
     const s = this._slot(entityId);
     if (s < 0) return null;
     const jc = skin.jointCount;
     let boneOffset = -1;
     for (let i = 0; i < this._boneFree.length; i++) {
-      if (this._boneFree[i].count === jc) {
-        boneOffset = this._boneFree.splice(i, 1)[0].offset;
-        break;
-      }
+      if (this._boneFree[i].count === jc) { boneOffset = this._boneFree.splice(i, 1)[0].offset; break; }
     }
     if (boneOffset < 0) {
       if (this.boneCursor + jc > this.maxBones) throw new Error('Max bones');
@@ -123,23 +135,45 @@ export class SceneSoA {
       this.boneCursor += jc;
     }
     this.skinBoneOffset[s] = boneOffset;
-    const rig = {
-      entityId, skin, boneOffset,
-      anim: animation, time: 0, speed: 1, loop: true, playing: !!animation,
-      prevAnim: null, prevTime: 0, fadeTime: 0, fadeDur: 0,
-      overlayAnim: null, overlayTime: 0, overlaySpeed: 1, overlayLoop: true, overlayWeight: 0, overlayMask: null,
-      events: [],
-      localPos: new F32(skin.restPos),
-      localRot: new F32(skin.restRot),
-      localScale: new F32(skin.restScale),
-      worldMats: new F32(jc * 16),
-      dirty: true,
-    };
-    this.skinnedRigs.push(rig);
+    const rig = this._mkRig(
+      entityId, skin, skin.skinIndex ?? 0, boneOffset, false, animation,
+      new F32(skin.restPos), new F32(skin.restRot), new F32(skin.restScale),
+      { worldMats: new F32(jc * 16) },
+    );
     this.rigByEntity.set(entityId, rig);
     this.evaluateRig(rig);
     this._mark(s);
     return rig;
+  }
+
+  _spawnNodes(asset, rootOffset = [0, 0, 0]) {
+    const nodes = asset.nodes, n = nodes.length, world = evalHierarchy(nodes, (i) => nodes[i]);
+    const ids = [], nodeEnts = new Array(n).fill(-1), anim0 = asset.animations?.[0] || null;
+    const hasNodeAnim = !!asset.animations?.some((a) => a.channels.some((c) => (c.skinIdx ?? 0) < 0));
+    for (let i = 0; i < n; i++) {
+      const nd = nodes[i];
+      if (nd.meshIdx < 0) continue;
+      const skin = nd.skinIdx >= 0 ? asset.skins[nd.skinIdx] : null;
+      const skinAnim = skin && anim0?.channels.some((c) => (c.skinIdx ?? 0) === (skin.skinIndex ?? nd.skinIdx)) ? anim0 : null;
+      const trs = skin ? { pos: [0, 0, 0], rot: [0, 0, 0, 1], scale: [1, 1, 1] } : world[i];
+      const eid = this.spawn(asset.meshIds[nd.meshIdx], {
+        position: [trs.pos[0] + rootOffset[0], trs.pos[1] + rootOffset[1], trs.pos[2] + rootOffset[2]],
+        rotation: trs.rot, scale: trs.scale, skin, animation: skinAnim,
+      });
+      ids.push(eid);
+      if (!skin) nodeEnts[i] = eid;
+    }
+    if (hasNodeAnim && nodeEnts.some((e) => e >= 0)) {
+      const lp = new F32(n * 3), lr = new F32(n * 4), ls = new F32(n * 3);
+      for (let i = 0; i < n; i++) { lp.set(nodes[i].pos, i * 3); lr.set(nodes[i].rot, i * 4); ls.set(nodes[i].scale, i * 3); }
+      const nodeAnim = anim0?.channels.some((c) => (c.skinIdx ?? 0) < 0) ? anim0 : null;
+      const rig = this._mkRig(nodeEnts.find((e) => e >= 0), null, -1, -1, true, nodeAnim, lp, lr, ls, {
+        _nodes: nodes, _nodeEnts: nodeEnts, _rootOff: [...rootOffset],
+      });
+      for (const eid of nodeEnts) if (eid >= 0) this.rigByEntity.set(eid, rig);
+      this.evaluateRig(rig);
+    }
+    return ids;
   }
 
   despawn(id) {
@@ -151,29 +185,37 @@ export class SceneSoA {
     const rig = this.rigByEntity.get(id);
     if (rig) {
       this.rigByEntity.delete(id);
-      const idx = this.skinnedRigs.indexOf(rig);
-      if (idx >= 0) this.skinnedRigs.splice(idx, 1);
-      this._boneFree.push({ offset: rig.boneOffset, count: rig.skin.jointCount });
-      this.skinBoneOffset[s] = 0xffffffff;
+      if (rig._isNode) {
+        const ni = rig._nodeEnts.indexOf(id);
+        if (ni >= 0) rig._nodeEnts[ni] = -1;
+        if (rig._nodeEnts.every((e) => e < 0)) {
+          const idx = this.skinnedRigs.indexOf(rig);
+          if (idx >= 0) this.skinnedRigs.splice(idx, 1);
+        }
+      } else {
+        const idx = this.skinnedRigs.indexOf(rig);
+        if (idx >= 0) this.skinnedRigs.splice(idx, 1);
+        this._boneFree.push({ offset: rig.boneOffset, count: rig.skin.jointCount });
+        this.skinBoneOffset[s] = ~0;
+      }
     }
     this._mark(s);
     this._free.push(s);
     return true;
   }
 
-  /**
-   * Smoothly crossfades a skinned character to a new animation clip.
-   */
   playAnimation(rig, anim, opts = {}) {
     if (!rig || !anim) return;
     if (opts.fade > 0 && rig.anim && rig.anim !== anim) {
-      rig.prevAnim = rig.anim;
-      rig.prevTime = rig.time;
-      rig.fadeDur = opts.fade;
-      rig.fadeTime = 0;
+      rig._prevAnim = rig.anim;
+      rig._prevTime = rig.time;
+      rig._prevLoop = rig.loop;
+      rig._prevSpeed = rig.playing ? rig.speed : 0;
+      rig._fadeDur = opts.fade;
+      rig._fadeTime = 0;
     } else {
-      rig.prevAnim = null;
-      rig.fadeDur = 0;
+      rig._prevAnim = null;
+      rig._fadeDur = 0;
     }
     rig.anim = anim;
     rig.time = opts.startTime ?? 0;
@@ -183,106 +225,81 @@ export class SceneSoA {
     rig.dirty = true;
   }
 
-  /**
-   * Plays an upper/lower body masked overlay animation (e.g. aim/shoot while running).
-   * jointMask: Set<number> or Uint8Array(jointCount) where 1 = affected joint.
-   */
   playOverlay(rig, anim, jointMask, opts = {}) {
     if (!rig) return;
-    rig.overlayAnim = anim;
-    rig.overlayMask = jointMask;
-    rig.overlayTime = opts.startTime ?? 0;
-    rig.overlaySpeed = opts.speed ?? 1;
-    rig.overlayLoop = opts.loop !== false;
-    rig.overlayWeight = anim ? (opts.weight ?? 1.0) : 0;
+    rig._ovAnim = anim;
+    rig._ovMask = jointMask;
+    rig._ovTime = opts.startTime ?? 0;
+    rig._ovSpeed = opts.speed ?? 1;
+    rig._ovLoop = opts.loop !== false;
+    rig._ovWeight = anim ? (opts.weight ?? 1.0) : 0;
     rig.dirty = true;
   }
 
   onAnimEvent(rig, animName, normTime, cb) {
-    rig.events.push({ animName, normTime, cb });
+    rig._events.push({ animName, normTime, cb });
   }
 
   _mark(id) {
-    if (!this._dirty[id]) {
-      this._dirty[id] = 1;
-      this._dirtyIdx[this._dirtyCnt++] = id;
-    }
+    if (!this._dirty[id]) { this._dirty[id] = 1; this._dirtyIdx[this._dirtyCnt++] = id; }
   }
-
-  setPosition(id, x, y, z) {
-    const s = this._slot(id); if (s < 0) return;
-    this.px[s] = x; this.py[s] = y; this.pz[s] = z;
-    this._mark(s);
+  _up(id, fn) {
+    const s = this._slot(id);
+    if (s >= 0) { fn(s); this._mark(s); }
   }
-
-  setRotationQuat(id, x, y, z, w) {
-    const s = this._slot(id); if (s < 0) return;
-    this.rx[s] = x; this.ry[s] = y; this.rz[s] = z; this.rw[s] = w;
-    this._mark(s);
-  }
-
+  setPosition(id, x, y, z) { this._up(id, (s) => { this.px[s] = x; this.py[s] = y; this.pz[s] = z; }); }
+  setRotationQuat(id, x, y, z, w) { this._up(id, (s) => { this.rx[s] = x; this.ry[s] = y; this.rz[s] = z; this.rw[s] = w; }); }
   setRotationEuler(id, rx, ry, rz) {
-    const s = this._slot(id); if (s < 0) return;
-    quatFromEulerYXZ(this._tmpMat, 0, rx, ry, rz);
-    this.rx[s] = this._tmpMat[0]; this.ry[s] = this._tmpMat[1];
-    this.rz[s] = this._tmpMat[2]; this.rw[s] = this._tmpMat[3];
-    this._mark(s);
+    this._up(id, (s) => {
+      quatFromEulerYXZ(this._tmpMat, 0, rx, ry, rz);
+      [this.rx[s], this.ry[s], this.rz[s], this.rw[s]] = this._tmpMat;
+    });
   }
-
-  setScale(id, x, y = x, z = x) {
-    const s = this._slot(id); if (s < 0) return;
-    this.sx[s] = x; this.sy[s] = y; this.sz[s] = z;
-    this._mark(s);
-  }
-
-  setVisible(id, vis) {
-    const s = this._slot(id); if (s < 0) return;
-    if (vis) this.flags[s] |= 1; else this.flags[s] &= ~1;
-    this._mark(s);
-  }
+  setScale(id, x, y = x, z = x) { this._up(id, (s) => { this.sx[s] = x; this.sy[s] = y; this.sz[s] = z; }); }
+  setVisible(id, vis) { this._up(id, (s) => { vis ? (this.flags[s] |= 1) : (this.flags[s] &= ~1); }); }
 
   /**
    * Direct bone pose override for real-time CPU IK, ragdoll, look-at, or procedural motion.
    */
   setBoneRotation(rig, jointIdx, qx, qy, qz, qw) {
-    const o = jointIdx * 4;
-    rig.localRot[o] = qx; rig.localRot[o + 1] = qy; rig.localRot[o + 2] = qz; rig.localRot[o + 3] = qw;
+    rig.localRot.set([qx, qy, qz, qw], jointIdx * 4);
     rig.dirty = true;
   }
 
   setBonePosition(rig, jointIdx, x, y, z) {
-    const o = jointIdx * 3;
-    rig.localPos[o] = x; rig.localPos[o + 1] = y; rig.localPos[o + 2] = z;
+    rig.localPos.set([x, y, z], jointIdx * 3);
     rig.dirty = true;
   }
 
   evaluateRig(rig) {
-    const { skin, localPos, localRot, localScale, worldMats, boneOffset } = rig;
-    const jc = skin.jointCount;
-    const parents = skin.parents;
-    const invBind = skin.invBindMatrices;
-    const outBones = this.boneMatrices;
-    const tmp = this._tmpMat;
-
-    for (let j = 0; j < jc; j++) {
-      const p3 = j * 3, r4 = j * 4, m16 = j * 16;
-      const p = parents[j];
-      if (p >= 0 && p < j) {
-        mat4FromTRS(
-          tmp, 0,
-          localPos[p3], localPos[p3 + 1], localPos[p3 + 2],
-          localRot[r4], localRot[r4 + 1], localRot[r4 + 2], localRot[r4 + 3],
-          localScale[p3], localScale[p3 + 1], localScale[p3 + 2],
-        );
-        mat4Mul(worldMats, m16, worldMats, p * 16, tmp, 0);
-      } else {
-        mat4FromTRS(
-          worldMats, m16,
-          localPos[p3], localPos[p3 + 1], localPos[p3 + 2],
-          localRot[r4], localRot[r4 + 1], localRot[r4 + 2], localRot[r4 + 3],
-          localScale[p3], localScale[p3 + 1], localScale[p3 + 2],
-        );
+    const { localPos, localRot, localScale } = rig;
+    if (rig._isNode) {
+      const nodes = rig._nodes, ro = rig._rootOff;
+      const world = evalHierarchy(nodes, (i) => ({
+        pos: [localPos[i * 3], localPos[i * 3 + 1], localPos[i * 3 + 2]],
+        rot: [localRot[i * 4], localRot[i * 4 + 1], localRot[i * 4 + 2], localRot[i * 4 + 3]],
+        scale: [localScale[i * 3], localScale[i * 3 + 1], localScale[i * 3 + 2]],
+      }));
+      for (let i = 0; i < nodes.length; i++) {
+        const s = rig._nodeEnts[i] >= 0 ? this._slot(rig._nodeEnts[i]) : -1;
+        if (s < 0) continue;
+        const w = world[i];
+        [this.px[s], this.py[s], this.pz[s]] = [w.pos[0] + ro[0], w.pos[1] + ro[1], w.pos[2] + ro[2]];
+        [this.rx[s], this.ry[s], this.rz[s], this.rw[s]] = w.rot;
+        [this.sx[s], this.sy[s], this.sz[s]] = w.scale;
+        this._mark(s);
       }
+      rig.dirty = false;
+      return;
+    }
+
+    const { skin, worldMats, boneOffset } = rig;
+    const jc = skin.jointCount, parents = skin.parents, invBind = skin.invBindMatrices, outBones = this.boneMatrices, tmp = this._tmpMat;
+    for (let j = 0; j < jc; j++) {
+      const p3 = j * 3, r4 = j * 4, m16 = j * 16, p = parents[j];
+      mat4FromTRS(tmp, 0, localPos[p3], localPos[p3 + 1], localPos[p3 + 2], localRot[r4], localRot[r4 + 1], localRot[r4 + 2], localRot[r4 + 3], localScale[p3], localScale[p3 + 1], localScale[p3 + 2]);
+      if (p >= 0 && p < j) mat4Mul(worldMats, m16, worldMats, p * 16, tmp, 0);
+      else worldMats.set(tmp, m16);
       mat4Mul(outBones, (boneOffset + j) * 16, worldMats, m16, invBind, m16);
     }
     rig.dirty = false;
@@ -290,39 +307,33 @@ export class SceneSoA {
   }
 
   _sampleClip(rig, anim, t, blendW, mask) {
-    const chs = anim.channels;
-    const tr = this._tmpRot;
+    const chs = anim.channels, tr = this._tmpRot, wantSkin = rig._skinIdx;
+    const maxJ = rig._isNode ? rig._nodes.length : rig.skin.jointCount;
     for (let c = 0; c < chs.length; c++) {
       const ch = chs[c];
+      if ((ch.skinIdx ?? 0) !== wantSkin) continue;
       const j = ch.jointIdx;
-      if (mask && !(mask instanceof Set ? mask.has(j) : mask[j])) continue;
+      if (j < 0 || j >= maxJ || (mask && !(mask instanceof Set ? mask.has(j) : mask[j]))) continue;
       const times = ch.times, vals = ch.values, n = times.length;
       if (n === 0) continue;
       let k1 = 0;
       while (k1 < n - 1 && times[k1 + 1] <= t) k1++;
       const k2 = Math.min(n - 1, k1 + 1);
       const span = times[k2] - times[k1];
-      const alpha = span > 1e-6 ? (t - times[k1]) / span : 0;
+      const alpha = span > 1e-6 ? clp((t - times[k1]) / span, 0, 1) : 0;
 
       if (ch.path === 1) {
-        if (blendW >= 0.999) {
-          quatSlerp(rig.localRot, j * 4, vals, k1 * 4, vals, k2 * 4, alpha);
-        } else {
+        if (blendW >= 0.999) quatSlerp(rig.localRot, j * 4, vals, k1 * 4, vals, k2 * 4, alpha);
+        else {
           quatSlerp(tr, 0, vals, k1 * 4, vals, k2 * 4, alpha);
           quatSlerp(rig.localRot, j * 4, rig.localRot, j * 4, tr, 0, blendW);
         }
       } else {
         const dst = ch.path === 0 ? rig.localPos : rig.localScale;
         const o = j * 3, a = k1 * 3, b = k2 * 3;
-        const vx = vals[a] + (vals[b] - vals[a]) * alpha;
-        const vy = vals[a + 1] + (vals[b + 1] - vals[a + 1]) * alpha;
-        const vz = vals[a + 2] + (vals[b + 2] - vals[a + 2]) * alpha;
-        if (blendW >= 0.999) {
-          dst[o] = vx; dst[o + 1] = vy; dst[o + 2] = vz;
-        } else {
-          dst[o] += (vx - dst[o]) * blendW;
-          dst[o + 1] += (vy - dst[o + 1]) * blendW;
-          dst[o + 2] += (vz - dst[o + 2]) * blendW;
+        for (let k = 0; k < 3; k++) {
+          const v = vals[a + k] + (vals[b + k] - vals[a + k]) * alpha;
+          dst[o + k] = blendW >= 0.999 ? v : dst[o + k] + (v - dst[o + k]) * blendW;
         }
       }
     }
@@ -333,22 +344,18 @@ export class SceneSoA {
       const rig = this.skinnedRigs[r];
       if (rig.playing && rig.anim && rig.anim.duration > 0) {
         const dur = rig.anim.duration;
-        const prevT = rig.loop ? ((rig.time % dur) + dur) % dur : Math.max(0, Math.min(dur, rig.time));
-        const prevNorm = prevT / dur;
-        const atStart = !rig.loop && rig.time <= 0;
+        const prevT = rig.loop ? ((rig.time % dur) + dur) % dur : clp(rig.time, 0, dur);
+        const prevNorm = prevT / dur, atStart = !rig.loop && rig.time <= 0;
         rig.time += dt * rig.speed;
         let ended = false, t;
-        if (rig.loop) {
-          t = ((rig.time % dur) + dur) % dur;
-        } else {
+        if (rig.loop) t = ((rig.time % dur) + dur) % dur;
+        else {
           if ((rig.speed >= 0 && rig.time >= dur) || (rig.speed < 0 && rig.time <= 0)) ended = true;
-          rig.time = t = Math.max(0, Math.min(dur, rig.time));
+          rig.time = t = clp(rig.time, 0, dur);
         }
         const curNorm = t / dur;
-
         if (curNorm !== prevNorm || atStart) {
-          for (let e = 0; e < rig.events.length; e++) {
-            const ev = rig.events[e];
+          for (const ev of rig._events) {
             if (ev.animName !== rig.anim.name) continue;
             const crossed = !rig.loop
               ? (rig.speed >= 0 ? ((atStart && ev.normTime === 0) || (ev.normTime > prevNorm && ev.normTime <= curNorm)) : (ev.normTime < prevNorm && ev.normTime >= curNorm))
@@ -356,28 +363,29 @@ export class SceneSoA {
             if (crossed) ev.cb(rig, ev);
           }
         }
-
-        if (rig.prevAnim && rig.fadeDur > 0) {
-          rig.fadeTime += dt;
-          const w = Math.min(1, rig.fadeTime / rig.fadeDur);
-          const pd = rig.prevAnim.duration || 1;
-          rig.prevTime += dt * rig.speed;
-          this._sampleClip(rig, rig.prevAnim, ((rig.prevTime % pd) + pd) % pd, 1.0, null);
+        if (rig._prevAnim && rig._fadeDur > 0) {
+          rig._fadeTime += dt;
+          const w = Math.min(1, rig._fadeTime / rig._fadeDur), pd = rig._prevAnim.duration || 1;
+          rig._prevTime += dt * rig._prevSpeed;
+          const pt = rig._prevLoop ? ((rig._prevTime % pd) + pd) % pd : clp(rig._prevTime, 0, pd);
+          this._sampleClip(rig, rig._prevAnim, pt, 1, null);
           this._sampleClip(rig, rig.anim, t, w, null);
-          if (w >= 1) { rig.prevAnim = null; rig.fadeDur = 0; }
+          if (w >= 1) { rig._prevAnim = null; rig._fadeDur = 0; }
         } else {
-          this._sampleClip(rig, rig.anim, t, 1.0, null);
-        }
-
-        if (rig.overlayAnim && rig.overlayWeight > 0 && rig.overlayAnim.duration > 0) {
-          const od = rig.overlayAnim.duration;
-          rig.overlayTime += dt * rig.overlaySpeed;
-          const ot = rig.overlayLoop ? ((rig.overlayTime % od) + od) % od : Math.min(od, rig.overlayTime);
-          this._sampleClip(rig, rig.overlayAnim, ot, rig.overlayWeight, rig.overlayMask);
+          this._sampleClip(rig, rig.anim, t, 1, null);
         }
         if (ended) rig.playing = false;
         rig.dirty = true;
       }
+
+      if (rig._ovAnim && rig._ovWeight > 0 && rig._ovAnim.duration > 0) {
+        const od = rig._ovAnim.duration;
+        rig._ovTime += dt * rig._ovSpeed;
+        const ot = rig._ovLoop ? ((rig._ovTime % od) + od) % od : (rig._ovTime = clp(rig._ovTime, 0, od));
+        this._sampleClip(rig, rig._ovAnim, ot, rig._ovWeight, rig._ovMask);
+        rig.dirty = true;
+      }
+
       if (rig.dirty) this.evaluateRig(rig);
     }
   }

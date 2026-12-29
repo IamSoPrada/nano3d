@@ -55,6 +55,7 @@ export interface DecodedMaterial {
   albedoTex: number;
   normalTex: number;
   ormTex: number;
+  emissiveTex: number;
   alphaMode: 0 | 1 | 2;
   doubleSided: boolean;
 }
@@ -94,6 +95,7 @@ export interface DecodedMesh {
 }
 
 export interface DecodedSkin {
+  skinIndex?: number;
   jointCount: number;
   parents: Int16Array;
   invBindMatrices: Float32Array;
@@ -103,6 +105,7 @@ export interface DecodedSkin {
 }
 
 export interface DecodedAnimChannel {
+  skinIdx?: number;
   jointIdx: number;
   path: 0 | 1 | 2;
   times: Float32Array;
@@ -194,7 +197,7 @@ export interface PlayOverlayOptions {
 
 export interface SkinnedRig {
   entityId: number;
-  skin: DecodedSkin;
+  skin: DecodedSkin | null;
   boneOffset: number;
   anim: DecodedAnimation | null;
   time: number;
@@ -204,7 +207,7 @@ export interface SkinnedRig {
   localPos: Float32Array;
   localRot: Float32Array;
   localScale: Float32Array;
-  worldMats: Float32Array;
+  worldMats?: Float32Array;
   dirty: boolean;
 }
 
@@ -245,6 +248,7 @@ export interface Nano3DPlugin {
   onResize?(renderW: number, renderH: number, width: number, height: number): void;
   onMegaRebuilt?(): void;
   onTextureArrayRebuilt?(): void;
+  onMeshUnloaded?(meshId: number): void;
   onBeforeRender?(scene: SceneSoA, camera: Camera, elapsedSec: number, dt: number): void;
   updateCascades?(camera: Camera, sx: number, sy: number, sz: number, matrices: Float32Array[], splits: Float32Array): void;
   onAfterOpaque?(enc: GPUCommandEncoder, targetView: GPUTextureView, depthTex: GPUTexture, scene: SceneSoA, camera: Camera, dt: number): void;
@@ -358,7 +362,7 @@ export declare class WebGPURenderer {
   sunIntensity: number;
   ambientIntensity: number;
   shadowRadius: number;
-  lights: Array<{ position: number[]; color: number[]; intensity: number; radius: number }>;
+  lights: Array<{ position: number[]; color: number[]; intensity: number; radius: number } | null>;
   plugins: Nano3DPlugin[];
   stats: RendererStats;
   width: number;
@@ -376,11 +380,13 @@ export declare class WebGPURenderer {
   resize(width: number, height: number): void;
   uploadTextureBlob(texEntry: DecodedTexture): Promise<number>;
   addMaterial(mat: DecodedMaterial, texLayerMap: number[]): number;
-  registerMesh(mesh: DecodedMesh, materialIdMap: number[], reuseId?: number): number;
-  unloadAsset(asset: AssetHandle, remainingAssets?: AssetHandle[]): void;
+  registerMesh(mesh: DecodedMesh, materialIdMap?: number[], reuseId?: number): number;
+  unloadAsset(asset: AssetHandle): void;
   setMeshImpostor(meshId: number, slot: number, switchDist: number): void;
   flushMegaBuffers(): void;
   addPointLight(position: Vec3, color?: Vec3, intensity?: number, radius?: number): number;
+  removePointLight(index: number): boolean;
+  clearPointLights(): void;
   render(scene: SceneSoA, camera: Camera, elapsedSec: number, dt?: number): void;
   dispose(): void;
 }
@@ -398,12 +404,14 @@ export declare class Nano3D {
   constructor(canvas: HTMLCanvasElement, opts?: EngineOptions);
   init(): Promise<this>;
   use<T extends Nano3DPlugin>(plugin: T): Promise<T>;
-  resize(): void;
+  resize(cssWidth?: number, cssHeight?: number): void;
   loadAsset(urlOrBuffer: string | ArrayBuffer | Uint8Array): Promise<AssetHandle>;
   unloadAsset(asset: AssetHandle): boolean;
   spawn(meshId: number, opts?: SpawnOptions): number;
   spawnAssetNodes(asset: AssetHandle, rootOffset?: Vec3): number[];
   addPointLight(position: Vec3, color?: Vec3, intensity?: number, radius?: number): number;
+  removePointLight(index: number): boolean;
+  clearPointLights(): void;
   onUpdate(fn: (dt: number, elapsedSec: number) => void): () => void;
   onPostAnimate(fn: (dt: number, elapsedSec: number) => void): () => void;
   onDeviceLost(fn: (info: GPUDeviceLostInfo) => void): () => void;

@@ -270,14 +270,24 @@ const ETC_MOD = array<vec2i, 8>(
   vec2i(18, 60), vec2i(24, 80), vec2i(33, 106), vec2i(47, 183)
 );
 
-// 5 exact Khronos OpenGL ES 3.0 Table C.12 EAC modifier tables (0, 2, 5, 11, 15)
-const EAC_TID = array<u32, 5>(0u, 2u, 5u, 11u, 15u);
-const EAC_TBL = array<array<i32, 8>, 5>(
+// All 16 exact Khronos OpenGL ES 3.0 Table C.12 EAC modifier tables (silicon-verified against Metal/SwiftShader)
+const EAC_TBL = array<array<i32, 8>, 16>(
   array<i32, 8>(-3, -6, -9, -15, 2, 5, 8, 14),
+  array<i32, 8>(-3, -7, -10, -13, 2, 6, 9, 12),
   array<i32, 8>(-2, -5, -8, -13, 1, 4, 7, 12),
-  array<i32, 8>(-2, -4, -5, -7, 1, 3, 4, 6),
-  array<i32, 8>(-1, -2, -6, -8, 0, 1, 5, 7),
-  array<i32, 8>(-2, -6, -8, -10, 1, 5, 7, 9)
+  array<i32, 8>(-2, -4, -6, -13, 1, 3, 5, 12),
+  array<i32, 8>(-3, -6, -8, -12, 2, 5, 7, 11),
+  array<i32, 8>(-3, -7, -9, -11, 2, 6, 8, 10),
+  array<i32, 8>(-4, -7, -8, -11, 3, 6, 7, 10),
+  array<i32, 8>(-3, -5, -8, -11, 2, 4, 7, 10),
+  array<i32, 8>(-2, -6, -8, -10, 1, 5, 7, 9),
+  array<i32, 8>(-2, -5, -8, -10, 1, 4, 7, 9),
+  array<i32, 8>(-2, -4, -8, -10, 1, 3, 7, 9),
+  array<i32, 8>(-2, -5, -7, -10, 1, 4, 6, 9),
+  array<i32, 8>(-3, -4, -7, -10, 2, 3, 6, 9),
+  array<i32, 8>(-1, -2, -3, -10, 0, 1, 2, 9),
+  array<i32, 8>(-4, -6, -8, -9, 3, 5, 7, 8),
+  array<i32, 8>(-3, -5, -7, -9, 2, 4, 6, 8)
 );
 const ETC_TDIST = array<i32, 8>(3, 6, 11, 16, 23, 32, 41, 64);
 
@@ -290,8 +300,8 @@ fn encodeEACAlpha(alCol: array<i32, 16>) -> vec2u {
   for (var i = 0u; i < 16u; i++) { mn = min(mn, alCol[i]); mx = max(mx, alCol[i]); }
   let base = u32((mn + mx + 1) / 2);
   if (mx == mn) {
-    // mult=0, tbl=11 (index 4 has exact offset 0!)
-    let hi = (base << 24u) | (11u << 16u) | 0x9249u;
+    // mult=0, tbl=13 (Table C.12 row 13 index 4 has exact offset 0!)
+    let hi = (base << 24u) | (13u << 16u) | 0x9249u;
     let lo = 0x24924924u;
     return vec2u(bswap32(hi), bswap32(lo));
   }
@@ -299,12 +309,12 @@ fn encodeEACAlpha(alCol: array<i32, 16>) -> vec2u {
   var bestErr = 1e12;
   var bestHi = 0u;
   var bestLo = 0u;
-  for (var t = 0u; t < 5u; t++) {
+  for (var t = 0u; t < 16u; t++) {
     let tbl = EAC_TBL[t];
     let maxOff = f32(-tbl[3]);
     let mult = u32(clamp(round(halfSpan / maxOff), 1.0, 15.0));
     var err = 0.0;
-    var hi = (base << 24u) | (mult << 20u) | (EAC_TID[t] << 16u);
+    var hi = (base << 24u) | (mult << 20u) | (t << 16u);
     var lo = 0u;
     for (var i = 0u; i < 16u; i++) {
       let tgt = alCol[i];

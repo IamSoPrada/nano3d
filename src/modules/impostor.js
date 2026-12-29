@@ -79,21 +79,26 @@ fn bake_fs(inp: BakeOut) -> BakeFrag {
   var alpha = mat.baseColor.a;
   if (mat.texLayers.x >= 0) {
     let ts = textureSampleGrad(texArray, texSampler, inp.uv, mat.texLayers.x, duvDx, duvDy);
-    col *= ts.rgb;
+    col *= pow(max(ts.rgb, vec3f(0.0)), vec3f(2.2));
     alpha *= ts.a;
   }
   let aMode = mat.texLayers.w & 3;
   if (aMode == 1 && alpha < mat.pbrParams.z) { discard; }
 
-  let em = mat.emissiveRough.rgb;
+  var em = mat.emissiveRough.rgb;
+  let emTex = (mat.texLayers.w >> 3) - 1;
+  if (emTex >= 0) {
+    em *= pow(max(textureSampleGrad(texArray, texSampler, inp.uv, emTex, duvDx, duvDy).rgb, vec3f(0.0)), vec3f(2.2));
+  }
   let emMax = max(em.r, max(em.g, em.b));
   let emStrength = clamp(emMax * 0.25, 0.0, 1.0);
   if (emMax > 0.15) {
-    // Blend emissive hue into baked albedo so HDR bloom matches the exact crystal/beacon color!
-    col = clamp(mix(col, pow(clamp(em / max(emMax, 1e-4), vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2)), 0.72), vec3f(0.0), vec3f(1.0));
+    // Blend linear emissive hue into linear albedo before encoding sRGB into rgba8unorm atlas
+    col = clamp(mix(col, clamp(em / max(emMax, 1e-4), vec3f(0.0), vec3f(1.0)), 0.72), vec3f(0.0), vec3f(1.0));
   }
+  let colSrgb = pow(clamp(col, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
   let n = normalize(inp.normal) * 0.5 + 0.5;
-  return BakeFrag(vec4f(col, 1.0), vec4f(n, emStrength));
+  return BakeFrag(vec4f(colSrgb, 1.0), vec4f(n, emStrength));
 }
 `;
 
@@ -131,8 +136,9 @@ fn imp_cull_cs(@builtin(global_invocation_id) gid: vec3u) {
     let pl = frame.frustumPlanes[i];
     if (dot(pl.xyz, wc) + pl.w < -rad) { return; }
   }
+  let cap = arrayLength(&impQueue);
   let slot = atomicAdd(&impArgs[1], 1u);
-  if (slot < 131072u) { impQueue[slot] = instId; }
+  if (slot < cap) { impQueue[slot] = instId; } else { atomicMin(&impArgs[1], cap); }
 }
 `;
 
@@ -233,7 +239,8 @@ fn evalSky(dir: vec3f) -> vec3f {
 }
 
 fn acesFilm(x: vec3f) -> vec3f {
-  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
+  let a = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
+  return select(1.055 * pow(a, vec3f(1.0 / 2.4)) - 0.055, a * 12.92, a <= vec3f(0.0031308));
 }
 
 @fragment
@@ -271,7 +278,9 @@ fn imp_fs(inp: ImpOut) -> @location(0) vec4f {
   let hdrLinear = (flags & 16u) != 0u;
 
   let inst = instances[inp.instAndSlot.x];
-  let N = normalize((inst.model * vec4f(objN, 0.0)).xyz);
+  let m0 = inst.model[0].xyz; let m1 = inst.model[1].xyz; let m2 = inst.model[2].xyz;
+  let cf0 = cross(m1, m2); let sg = select(1.0, -1.0, dot(m0, cf0) < 0.0);
+  let N = normalize(mat3x3f(cf0 * sg, cross(m2, m0) * sg, cross(m0, m1) * sg) * objN);
   if (dbg == 4u) {
     // LOD Heatmap: Electric Magenta for GPU Octahedral Impostors!
     return vec4f(mix(albLin, vec3f(0.95, 0.16, 0.92), 0.72), 1.0);
@@ -306,6 +315,8 @@ export class ImpostorPlugin {
     this.maxSlots = opts.maxSlots ?? 8;
     this.maxInstances = opts.maxInstances ?? 131072;
     this._slotCursor = 0;
+    this._freeSlots = [];
+    this._meshSlots = new Map();
     this._resetArgs = new Uint32Array([6, 0, 0, 0]);
   }
 
@@ -401,8 +412,16 @@ export class ImpostorPlugin {
   bakeMesh(meshId, opts = {}) {
     const info = this.r._meshInfos[meshId];
     if (!info || info.isSkinned) return -1;
-    if (this._slotCursor >= this.maxSlots) throw new Error(`Max impostor slots (${this.maxSlots}) exceeded`);
-    const slot = this._slotCursor++;
+    let slot;
+    if (this._meshSlots.has(meshId)) {
+      slot = this._meshSlots.get(meshId);
+    } else if (this._freeSlots.length > 0) {
+      slot = this._freeSlots.pop();
+    } else {
+      if (this._slotCursor >= this.maxSlots) throw new Error(`Max impostor slots (${this.maxSlots}) exceeded`);
+      slot = this._slotCursor++;
+    }
+    this._meshSlots.set(meshId, slot);
     const switchDist = opts.switchDist ?? Math.max(45, info.radius * 18);
 
     // Ensure Mega-Buffer & Materials are uploaded to GPU before baking!
@@ -467,13 +486,26 @@ export class ImpostorPlugin {
     return slot;
   }
 
+  freeMesh(meshId) {
+    const slot = this._meshSlots.get(meshId);
+    if (slot === undefined) return false;
+    this._meshSlots.delete(meshId);
+    this._freeSlots.push(slot);
+    this.r?.setMeshImpostor(meshId, 0xffffffff, 1e9);
+    return true;
+  }
+
+  onMeshUnloaded(meshId) {
+    this.freeMesh(meshId);
+  }
+
   onBeforeRender() {
-    if (this._slotCursor === 0) return;
+    if (this._meshSlots.size === 0) return;
     this.r.device.queue.writeBuffer(this.impArgs, 0, this._resetArgs);
   }
 
   onAfterOpaque(enc, targetView, depthTex, scene) {
-    if (this._slotCursor === 0 || !this.bgCull || scene.count === 0) return;
+    if (this._meshSlots.size === 0 || !this.bgCull || scene.count === 0) return;
     // 1. GPU cull all distant impostor instances in 1 compute pass
     const cp = enc.beginComputePass();
     cp.setPipeline(this.pCull);

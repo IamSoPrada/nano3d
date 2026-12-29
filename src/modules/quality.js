@@ -36,6 +36,8 @@ export class QualityPlugin {
     this._frames = 0;
     this._sinceDrop = 0;
     this._presetMaxScale = this.maxScale;
+    this._probe = null;
+    this._capFps = 0;
   }
 
   async init(engine) {
@@ -76,6 +78,8 @@ export class QualityPlugin {
     this.adaptiveDRS = !!enabled;
     this._accDt = 0;
     this._frames = 0;
+    this._probe = null;
+    this._capFps = 0;
   }
 
   setPreset(preset) {
@@ -111,6 +115,8 @@ export class QualityPlugin {
     this._accDt = 0;
     this._frames = 0;
     this._sinceDrop = 0;
+    this._probe = null;
+    this._capFps = 0;
     this.onChange?.(this.getState());
     return this.getState();
   }
@@ -153,13 +159,35 @@ export class QualityPlugin {
 
     const targetMs = 1000 / Math.max(15, this.targetFps);
     const gpuMs = this._r.stats?.gpuMs || 0;
+    const cpuMs = this._engine?.lastFrameCpuMs || 0;
     const curScale = this._r.renderScale;
 
-    // Step down promptly if FPS falls below 90% of target or hardware GPU frame time exceeds 92% of budget
-    if (avgFps < this.targetFps * 0.90 || (gpuMs > 0 && gpuMs > targetMs * 0.92)) {
+    if (this._capFps > 0 && avgFps > this._capFps * 1.12) this._capFps = 0;
+
+    // Verify whether a previous probe drop (when gpuMs unavailable) actually improved FPS; if not (e.g. 30 Hz VSync cap), roll back!
+    if (this._probe) {
+      const pr = this._probe;
+      this._probe = null;
+      if (gpuMs === 0 && avgFps < pr.prevFps + 1.5 && avgFps < this.targetFps * 0.90) {
+        this._capFps = Math.max(this._capFps, avgFps);
+        if (pr.prevScale > curScale + 0.005) {
+          this._r.setRenderScale(pr.prevScale);
+          this.onChange?.(this.getState());
+        }
+        return;
+      }
+    }
+
+    // Do not drop GPU resolution when CPU-bound, when hardware GPU time has >=20% headroom, or when locked at a 30 Hz VSync cap
+    const gpuClearlyIdle = gpuMs > 0 && gpuMs < targetMs * 0.80;
+    const cpuBottleneck = gpuMs === 0 && cpuMs > targetMs * 0.85;
+    const vsyncCapped = gpuMs === 0 && this._capFps > 0 && avgFps >= this._capFps * 0.88;
+
+    if ((avgFps < this.targetFps * 0.90 && !gpuClearlyIdle && !cpuBottleneck && !vsyncCapped) || (gpuMs > 0 && gpuMs > targetMs * 0.92)) {
       const next = Math.max(this.minScale, +(curScale - this.stepDown).toFixed(2));
       this._sinceDrop = 0;
       if (next < curScale - 0.005) {
+        if (gpuMs === 0) this._probe = { prevScale: curScale, prevFps: avgFps };
         this._r.setRenderScale(next);
         this.onChange?.(this.getState());
       }

@@ -114,6 +114,7 @@
     "gen-assets": "node tools/gen-test-assets.mjs",
     "convert": "node src/converter/cli.mjs",
     "test": "node test/test-roundtrip.mjs",
+    "test:wgsl": "node test/test-wgsl-ci.mjs",
     "test:chrome": "node test/test-wgsl-chrome.mjs",
     "test:compress": "node test/test-gpu-compress-chrome.mjs",
     "bench:cpu": "node tools/bench-cpu.mjs",

@@ -22,7 +22,7 @@
 ### 2. Materials (`materialCount × 48 bytes`)
 - `baseColor[4]` (`f32×4`), `emissive[3]` (`f32×3`, HDR pre-multiplied by `KHR_materials_emissive_strength` when present)
 - `metallic` (`f32`), `roughness` (`f32`), `normalScale` (`f32`), `alphaCutoff` (`f32`)
-- `albedoTex` (`i16`), `normalTex` (`i16`), `ormTex` (`i16`), `flags` (`u16`: `bits 0..1` alphaMode `0=opaque,1=mask,2=blend`, `bit2` doubleSided — AOT compiler emits flipped backface geometry automatically when `doubleSided` is set)
+- `albedoTex` (`i16`), `normalTex` (`i16`), `ormTex` (`i16`), `flags` (`u16`: `bits 0..1` alphaMode `0=opaque,1=mask,2=blend`, `bit2` doubleSided — AOT compiler emits flipped backface geometry across all LOD levels when `doubleSided` is set; `bits 3..15` `emissiveTex + 1` where `0` = none)
 
 ### 3. Meshes (`meshCount`)
 Per mesh header:
@@ -40,7 +40,7 @@ Streams (all SoA planar for maximum gzip efficiency and zero-GC TypedArray decod
    - `tanAngleSign` (`u8[cornerCount]` — 7-bit tangent angle in ONB + 1-bit bitangent sign)
    - `uvDeltaU`, `uvDeltaV` (`i16[cornerCount]` × 2 — 12-bit quantized UVs, 1D delta)
 4. **Clusters** (`clusterCount`, each `<= 128` tris):
-   - Per cluster: `triCount` (`u16`), `materialIdx` (`u16`), `aabbMin[3]` (`f32×3`), `aabbMax[3]` (`f32×3`), `coneAxis[3]` (`i8×3`), `coneCutoff` (`i8`), `activeBoneCount` (`u8`, `0..8`)
+   - Per cluster: `triCount` (`u16`), `materialIdx` (`u16`), `aabbMin[3]` (`f32×3`), `aabbMax[3]` (`f32×3`), `coneAxis[3]` (`i8×3`), `coneCutoff` (`i8`), `activeBoneCount` (`u8`, `0..255`), `lodLevel` (`u8`), `lodErrU16` (`u16`)
    - If `activeBoneCount > 0`: `activeBoneCount` entries of `{ boneIdx(u16), pad(u16), localMin(f32×3), localMax(f32×3) }` for **Exact Full-Active-Bone Convex AABB** GPU culling (`0.00%` false-negative culling under arbitrary FK/IK/ragdoll).
    - **Indices** (`triCount × 3`): High-Water-Mark (`HWM`) zigzag `i32` stream (each index encoded as `hwm - idx`, updating `hwm = max(hwm, idx + 1)`).
 
@@ -49,8 +49,8 @@ Streams (all SoA planar for maximum gzip efficiency and zero-GC TypedArray decod
 - `parents` (`i16[jointCount]`), `invBindMatrices` (`f32[16 * jointCount]`), `restPos` (`f32[3 * jointCount]`), `restRot` (`f32[4 * jointCount]`), `restScale` (`f32[3 * jointCount]`)
 
 ### 5. Animations (`animCount`)
-- `nameLen` (`u16`), `duration` (`f32`), `channelCount` (`u16`), UTF-8 name
-- Per channel: `jointIdx` (`u16`), `path` (`u8: 0=pos,1=rot,2=scale`), `keyCount` (`u16`), `times` (`f32[keyCount]`), `values` (`f32[keyCount * stride]`)
+- `nameLen` (`u16`), `channelCount` (`u16`), `duration` (`f32`), UTF-8 name (4-byte aligned)
+- Per channel: `jointIdx` (`u16`), `path` (`u8: 0=pos,1=rot,2=scale`), `skinIdx` (`i8: 0..127` skin index, `-1` rigid scene node; `0` in legacy v1 files), `keyCount` (`u32`), `times` (`f32[keyCount]`), `values` (`f32[keyCount * stride]`)
 
 ### 6. Scene Nodes (`nodeCount`)
 - `meshIdx` (`i16`), `skinIdx` (`i16`), `parentIdx` (`i16`), `pad` (`u16`), `pos[3]`, `rot[4]`, `scale[3]` (`f32×10`)

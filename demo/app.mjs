@@ -161,7 +161,7 @@ async function initNano3D(count) {
   await nanoEngine.use(new CSMPlugin({ mapSize: 1536, splits: [20, 72, 220] }));
   const nanoImpostors = await nanoEngine.use(new ImpostorPlugin({ grid: 8, atlasSize: 1024 }));
   await nanoEngine.use(new TransparentPlugin());
-  nanoParticles = await nanoEngine.use(new ParticlePlugin({ maxParticles: 32768 }));
+  nanoParticles = await nanoEngine.use(new ParticlePlugin({ maxParticles: 32768, floorY: 0.04 }));
   nanoGI = await nanoEngine.use(new GIPlugin({ radius: 11.5, intensity: 0.95, multiBounce: 0.5 }));
   nanoPostFX = await nanoEngine.use(new PostFXPlugin({ gtao: true, contactShadows: true, bloom: true, fxaa: true, bloomIntensity: 0.30 }));
   nanoInspector = await nanoEngine.use(new InspectorPlugin({ open: false }));

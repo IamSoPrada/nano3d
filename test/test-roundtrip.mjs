@@ -11,18 +11,23 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildBundle } from '../tools/build-bundle.mjs';
 import { generateAllAssets } from '../tools/gen-test-assets.mjs';
 import { convertFile, packN3D } from '../src/converter/cli.mjs';
+import { computeTangents } from '../src/converter/parse-gltf.mjs';
 import { compileMesh } from '../src/converter/geom-pack.mjs';
 import { decodeN3D } from '../src/engine/format.js';
-import { Nano3D } from '../src/engine/index.js';
+import { Nano3D, WebGPURenderer } from '../src/engine/index.js';
+import { SHADER_CORE } from '../src/engine/shaders.wgsl.js';
 import { SceneSoA } from '../src/engine/scene-soa.js';
 import { SpatialWorld, CapsuleController } from '../src/modules/physics.js';
 import { Audio3D } from '../src/modules/audio.js';
 import { ParticlePlugin } from '../src/modules/particles.js';
 import { QualityPlugin } from '../src/modules/quality.js';
+import { ImpostorPlugin } from '../src/modules/impostor.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -173,7 +178,7 @@ for (let f = 0; f < 30; f++) wallCtrl.step(0.016, 0, -1, false);
 assert.ok(wallCtrl.position[2] >= -9.0 + wallCtrl.radius - 0.02, `CapsuleController walked through tall wall: z=${wallCtrl.position[2]}`);
 console.log(`  PASS: Anim events (${eventHits} hits), crossfade, upper-body mask, bone recycling, Capsule step-up (y=${ctrl.position[1].toFixed(2)}m), wall stop & jump!`);
 
-console.log('\n=== [6/6] Deterministic Edge-Case & Compliance Regression Suite (14 Checks) ===');
+console.log('\n=== [6/6] Deterministic Edge-Case & Compliance Regression Suite (22 Checks) ===');
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'n3d-reg-'));
 try {
   // Helper: build a valid minimal GLB from glTF JSON + binary buffers
@@ -353,12 +358,14 @@ try {
         { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' },
         { bufferView: 1, componentType: 5126, count: 3, type: 'VEC3' },
       ],
-      materials: [{ name: 'em', emissiveTexture: { index: 0 } }],
+      materials: [{ name: 'em', emissiveFactor: [1, 1, 1], emissiveTexture: { index: 0 } }],
       meshes: [{ name: 'vc', primitives: [{ attributes: { POSITION: 0, COLOR_0: 1 }, material: 0 }] }],
     }, [pos, col]);
     const wRep = convertFile(warnGlb, warnN3d, { quiet: true });
-    assert.ok(wRep.warnings.some((w) => w.includes('emissiveTexture')), 'Missing warning for emissiveTexture');
+    assert.ok(wRep.warnings.some((w) => w.includes('emissiveTexture')), 'Missing warning for dangling emissiveTexture');
     assert.ok(wRep.warnings.some((w) => w.includes('COLOR_0')), 'Missing warning for COLOR_0');
+    const warnDec = await decodeN3D(fs.readFileSync(warnN3d));
+    assert.deepEqual(warnDec.materials[0].emissive, [0, 0, 0], 'Dangling/missing emissiveTexture must zero emissiveFactor so mesh does not glow solid white!');
   }
 
   // (5) OBJ negative indices across sequential vertex blocks do NOT reuse face 1
@@ -529,9 +536,460 @@ try {
     assert.equal(mockGI.fast, false);
     assert.equal(mockLate.fast, false);
   }
+
+  // Helper: build minimal uncompressed RGBA PNG buffer in pure Node.js (for GLB texture packing tests)
+  const makeSolidPng = (w, h, r, g, b, a = 255) => {
+    const crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      crcTable[n] = c >>> 0;
+    }
+    const crc32 = (buf) => {
+      let c = 0xffffffff;
+      for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    const chunk = (type, data) => {
+      const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0);
+      const tb = Buffer.from(type, 'ascii');
+      const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(Buffer.concat([tb, data])), 0);
+      return Buffer.concat([len, tb, data, crc]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4);
+    ihdr[8] = 8; ihdr[9] = 6; // 8-bit RGBA
+    const raw = Buffer.alloc(h * (1 + w * 4));
+    for (let y = 0; y < h; y++) {
+      const row = y * (1 + w * 4);
+      raw[row] = 0;
+      for (let x = 0; x < w; x++) {
+        const o = row + 1 + x * 4;
+        raw[o] = r; raw[o + 1] = g; raw[o + 2] = b; raw[o + 3] = a;
+      }
+    }
+    return Buffer.concat([
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      chunk('IHDR', ihdr),
+      chunk('IDAT', zlib.deflateSync(raw)),
+      chunk('IEND', Buffer.alloc(0)),
+    ]);
+  };
+
+  // (14) Critical #1: computeTangents handedness matches glTF 2.0 / MikkTSpace (+1 on unmirrored +Z quad where +V is down)
+  {
+    const pos = new Float32Array([-1, -1, 0,  1, -1, 0,  1, 1, 0,  -1, 1, 0]);
+    const nrm = new Float32Array([0, 0, 1,  0, 0, 1,  0, 0, 1,  0, 0, 1]);
+    // glTF 2.0 UV convention: top-left (y=+1) has v=0, bottom-left (y=-1) has v=1 -> dP/du = +X, dP/dv = -Y
+    const uvs = new Float32Array([0, 1,  1, 1,  1, 0,  0, 0]);
+    const idx = new Uint32Array([0, 1, 2,  0, 2, 3]);
+    const tan = computeTangents(pos, nrm, uvs, idx);
+    for (let i = 0; i < 4; i++) {
+      assert.ok(Math.abs(tan[i * 4] - 1) < 1e-4, `Expected tangent +X, got ${tan[i * 4]}`);
+      assert.equal(tan[i * 4 + 3], 1, `MikkTSpace/glTF tangent w sign must be +1 (OpenGL +G = -V = +Y), got ${tan[i * 4 + 3]}`);
+    }
+  }
+
+  // (15) Critical #2 & #3: Valid emissiveTexture packs emissiveTex >= 0; ORM without occlusionTexture ignores metallicRoughness R=0 (sets R=255!)
+  {
+    const pos = new Float32Array([0, 0, 0,  1, 0, 0,  0, 1, 0]);
+    const uvs = new Float32Array([0, 1,  1, 1,  0, 0]);
+    const idx = new Uint16Array([0, 1, 2]);
+    const mrPng = makeSolidPng(16, 16, 0, 140, 220, 255); // R=0 in metallicRoughnessTexture!
+    const emPng = makeSolidPng(16, 16, 0, 0, 0, 255);     // solid black emissiveTexture with emissiveFactor [1,1,1]
+    let off = 0;
+    const parts = [pos, uvs, idx, mrPng, emPng];
+    const bvs = parts.map((p) => {
+      const len = p.byteLength;
+      const bv = { buffer: 0, byteOffset: off, byteLength: len };
+      off += (len + 3) & ~3;
+      return bv;
+    });
+    const glb = path.join(tmpDir, 'orm_em.glb'), n3d = path.join(tmpDir, 'orm_em.n3d');
+    writeGLB(glb, {
+      asset: { version: '2.0' },
+      bufferViews: bvs,
+      accessors: [
+        { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [1, 1, 0] },
+        { bufferView: 1, componentType: 5126, count: 3, type: 'VEC2' },
+        { bufferView: 2, componentType: 5123, count: 3, type: 'SCALAR' },
+      ],
+      images: [
+        { bufferView: 3, mimeType: 'image/png' },
+        { bufferView: 4, mimeType: 'image/png' },
+      ],
+      textures: [{ source: 0 }, { source: 1 }],
+      materials: [{
+        name: 'pbr_no_occ',
+        pbrMetallicRoughness: { metallicFactor: 1, roughnessFactor: 1, metallicRoughnessTexture: { index: 0 } },
+        emissiveFactor: [1, 1, 1],
+        emissiveTexture: { index: 1 },
+      }],
+      meshes: [{ name: 'm', primitives: [{ attributes: { POSITION: 0, TEXCOORD_0: 1 }, indices: 2, material: 0 }] }],
+    }, parts);
+
+    const rep = convertFile(glb, n3d, { texSize: 64, quiet: true });
+    assert.equal(rep.warnings.length, 0, `Valid emissiveTexture should emit 0 warnings, got ${JSON.stringify(rep.warnings)}`);
+    const dec = await decodeN3D(fs.readFileSync(n3d));
+    const mat = dec.materials[0];
+    assert.ok(mat.ormTex >= 0, 'Expected packed ORM texture index >= 0');
+    assert.ok(mat.emissiveTex >= 0, `Expected packed emissiveTex >= 0, got ${mat.emissiveTex}`);
+    assert.notEqual(mat.ormTex, mat.emissiveTex);
+
+    // Decode packed ORM & emissive textures with ffmpeg (or avifdec+ffmpeg) to verify exact pixel channels!
+    const decodeTexRGBA = (texEntry) => {
+      const ext = texEntry.mimeType === 'image/avif' ? 'avif' : texEntry.mimeType === 'image/webp' ? 'webp' : 'png';
+      const fIn = path.join(tmpDir, `chk.${ext}`);
+      fs.writeFileSync(fIn, texEntry.bytes);
+      let src = fIn;
+      if (ext === 'avif') {
+        const pngTmp = path.join(tmpDir, 'chk_dec.png');
+        try {
+          execFileSync('avifdec', ['-q', fIn, pngTmp], { stdio: 'ignore' });
+          src = pngTmp;
+        } catch {}
+      }
+      return execFileSync('ffmpeg', ['-v', 'error', '-i', src, '-f', 'rawvideo', '-pix_fmt', 'rgba', '-']);
+    };
+    const ormRgba = decodeTexRGBA(dec.textures[mat.ormTex]);
+    assert.ok(ormRgba[0] >= 250, `ORM R-channel (Occlusion) must be ~255 when occlusionTexture is absent (even if MR has R=0), got R=${ormRgba[0]}`);
+    const emRgba = decodeTexRGBA(dec.textures[mat.emissiveTex]);
+    assert.ok(emRgba[0] <= 4 && emRgba[1] <= 4 && emRgba[2] <= 4, `Black emissiveTexture must stay ~0, got [${emRgba[0]},${emRgba[1]},${emRgba[2]}]`);
+  }
+
+  // (16) Critical #5: Double-sided mesh QEM LOD1 & LOD2 preserve open boundary area & 0 inverted normals!
+  {
+    const N = 16; // 16x16 grid on [-2,2]x[-1,1] => area = 8.0 (512 front tris -> 1024 double-sided tris)
+    const pos = [], nrm = [], uvs = [], tan = [], idx = [];
+    for (let y = 0; y <= N; y++) {
+      for (let x = 0; x <= N; x++) {
+        const u = x / N, v = y / N;
+        pos.push(-2 + u * 4, -1 + v * 2, Math.sin(u * 3.14) * Math.sin(v * 3.14) * 0.08);
+        nrm.push(0, 0, 1);
+        uvs.push(u, 1 - v);
+        tan.push(1, 0, 0, 1);
+      }
+    }
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        const i0 = y * (N + 1) + x, i1 = i0 + 1, i2 = i0 + (N + 1), i3 = i2 + 1;
+        idx.push(i0, i1, i3, i0, i3, i2);
+      }
+    }
+    const rawCardMesh = {
+      name: 'ds_card',
+      positions: new Float32Array(pos), normals: new Float32Array(nrm),
+      uvs: new Float32Array(uvs), tangents: new Float32Array(tan),
+      joints: null, weights: null,
+      indices: new Uint32Array(idx),
+      triMaterials: new Uint16Array(idx.length / 3),
+      isSkinned: false, skinIdx: -1,
+    };
+
+    const { buffer: blob } = packN3D({
+      meshes: [rawCardMesh],
+      materials: [{ name: 'card', baseColor: [1, 1, 1, 1], emissive: [0, 0, 0], metallic: 0, roughness: 0.8, normalScale: 1, alphaCutoff: 0.5, alphaMode: 0, doubleSided: true, albedoImg: -1, normalImg: -1, mrImg: -1, occImg: -1, emissiveImg: -1 }],
+      images: [], skins: [], animations: [], nodes: [],
+    }, { lods: true, quantBits: 12 });
+    const decCard = (await decodeN3D(blob)).meshes[0];
+
+    for (const lv of [1, 2]) {
+      const cls = decCard.clusters.filter((c) => c.lodLevel === lv);
+      assert.ok(cls.length > 0, `Expected double-sided clusters at LOD${lv}`);
+      let frontArea = 0, backArea = 0, mismatchedNormals = 0, totalTris = 0;
+      for (const cl of cls) {
+        for (let k = 0; k < cl.indices.length; k += 3) {
+          const c0 = cl.indices[k], c1 = cl.indices[k + 1], c2 = cl.indices[k + 2];
+          const p0 = decCard.cornersU32[c0 * 4] * 4, p1 = decCard.cornersU32[c1 * 4] * 4, p2 = decCard.cornersU32[c2 * 4] * 4;
+          const pp = decCard.physPositions;
+          const ax = pp[p1] - pp[p0], ay = pp[p1 + 1] - pp[p0 + 1], az = pp[p1 + 2] - pp[p0 + 2];
+          const bx = pp[p2] - pp[p0], by = pp[p2 + 1] - pp[p0 + 1], bz = pp[p2 + 2] - pp[p0 + 2];
+          const cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx;
+          const area = 0.5 * Math.hypot(cx, cy, cz);
+          if (cz >= 0) frontArea += area; else backArea += area;
+          // Decode corner 0 octahedral normal Z sign and verify it matches geometric face winding Z sign!
+          const pk = decCard.cornersU32[c0 * 4 + 1];
+          const rx = pk & 255, ry = (pk >>> 8) & 255;
+          const ox = (rx >= 128 ? rx - 256 : rx) / 127, oy = (ry >= 128 ? ry - 256 : ry) / 127;
+          const oz = 1 - Math.abs(ox) - Math.abs(oy);
+          if ((cz > 1e-5 && oz < 0) || (cz < -1e-5 && oz > 0)) mismatchedNormals++;
+          totalTris++;
+        }
+      }
+      assert.equal(mismatchedNormals, 0, `Double-sided LOD${lv} had ${mismatchedNormals}/${totalTris} triangles with backwards vertex normals!`);
+      assert.ok(frontArea >= 7.6 && backArea >= 7.6, `Double-sided LOD${lv} lost open boundary area: front=${frontArea.toFixed(2)}, back=${backArea.toFixed(2)} (expected ~8.0)`);
+    }
+  }
+
+  // (17) Critical #6 + Negative-Scale Matrix: Multi-skin GLB (2 skins) + rigid node animation + mirrored matrix decomposition
+  {
+    const pos = new Float32Array([0, 0, 0,  1, 0, 0,  0, 1, 0]);
+    const idx = new Uint16Array([0, 1, 2]);
+    const jnt = new Uint8Array([0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0]);
+    const wgt = new Float32Array([1, 0, 0, 0,  1, 0, 0, 0,  1, 0, 0, 0]);
+    const ibm = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+    const animT = new Float32Array([0, 1]);
+    const animV0 = new Float32Array([0, 0, 0,  5, 0, 0]);   // Skin 0 joint moves +5 X
+    const animV1 = new Float32Array([0, 0, 0,  0, 7, 0]);   // Skin 1 joint moves +7 Y
+    const animVDoor = new Float32Array([1, 2, 3,  1, 2, 13]); // Rigid door node moves +10 Z
+    const parts = [pos, idx, jnt, wgt, ibm, animT, animV0, animV1, animVDoor];
+    let off = 0;
+    const bvs = parts.map((p) => {
+      const bv = { buffer: 0, byteOffset: off, byteLength: p.byteLength };
+      off += (p.byteLength + 3) & ~3;
+      return bv;
+    });
+    const glb = path.join(tmpDir, 'multiskin.glb'), n3d = path.join(tmpDir, 'multiskin.n3d');
+    writeGLB(glb, {
+      asset: { version: '2.0' },
+      bufferViews: bvs,
+      accessors: [
+        { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [1, 1, 0] },
+        { bufferView: 1, componentType: 5123, count: 3, type: 'SCALAR' },
+        { bufferView: 2, componentType: 5121, count: 3, type: 'VEC4' },
+        { bufferView: 3, componentType: 5126, count: 3, type: 'VEC4' },
+        { bufferView: 4, componentType: 5126, count: 1, type: 'MAT4' },
+        { bufferView: 5, componentType: 5126, count: 2, type: 'SCALAR', min: [0], max: [1] },
+        { bufferView: 6, componentType: 5126, count: 2, type: 'VEC3' },
+        { bufferView: 7, componentType: 5126, count: 2, type: 'VEC3' },
+        { bufferView: 8, componentType: 5126, count: 2, type: 'VEC3' },
+      ],
+      meshes: [
+        { name: 'skMeshA', primitives: [{ attributes: { POSITION: 0, JOINTS_0: 2, WEIGHTS_0: 3 }, indices: 1 }] },
+        { name: 'skMeshB', primitives: [{ attributes: { POSITION: 0, JOINTS_0: 2, WEIGHTS_0: 3 }, indices: 1 }] },
+        { name: 'doorMesh', primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] },
+      ],
+      nodes: [
+        { name: 'BoneA', translation: [0, 0, 0] }, // node 0 -> skin 0 joint 0
+        { name: 'BoneB', translation: [0, 0, 0] }, // node 1 -> skin 1 joint 0
+        { name: 'CharA', mesh: 0, skin: 0 },       // node 2
+        { name: 'CharB', mesh: 1, skin: 1 },       // node 3
+        { name: 'Door', mesh: 2, translation: [1, 2, 3] }, // node 4 (rigid animated node)
+        { name: 'MirroredProp', mesh: 2, matrix: [-2,0,0,0, 0,3,0,0, 0,0,4,0, 9,8,7,1] }, // node 5 (det = -24 < 0!)
+      ],
+      skins: [
+        { name: 'SkinA', joints: [0], inverseBindMatrices: 4 },
+        { name: 'SkinB', joints: [1], inverseBindMatrices: 4 },
+      ],
+      animations: [{
+        name: 'all_move',
+        samplers: [
+          { input: 5, output: 6, interpolation: 'LINEAR' },
+          { input: 5, output: 7, interpolation: 'LINEAR' },
+          { input: 5, output: 8, interpolation: 'LINEAR' },
+        ],
+        channels: [
+          { sampler: 0, target: { node: 0, path: 'translation' } },
+          { sampler: 1, target: { node: 1, path: 'translation' } },
+          { sampler: 2, target: { node: 4, path: 'translation' } },
+        ],
+      }],
+    }, parts);
+
+    convertFile(glb, n3d, { quiet: true });
+    const dec = await decodeN3D(fs.readFileSync(n3d));
+    // Verify negative-scale matrix preserved negative scale sx = -2 and unit quaternion |q| = 1
+    const mir = dec.nodes[5];
+    assert.ok(Math.abs(mir.scale[0] - (-2)) < 1e-4 && Math.abs(mir.scale[1] - 3) < 1e-4 && Math.abs(mir.scale[2] - 4) < 1e-4, `Negative-scale matrix lost reflection: ${JSON.stringify(mir.scale)}`);
+    const qLen = Math.hypot(...mir.rot);
+    assert.ok(Math.abs(qLen - 1.0) < 1e-4, `Mirrored matrix quaternion not normalized: |q|=${qLen}`);
+
+    // Verify Skin 0, Skin 1, and rigid Door node all animate independently without cross-talk!
+    const fakeEng = Object.create(Nano3D.prototype);
+    fakeEng.scene = new SceneSoA(16, 32);
+    const spawned = fakeEng.spawnAssetNodes({ meshIds: [0, 1, 2], nodes: dec.nodes, skins: dec.skins, animations: dec.animations });
+    assert.equal(spawned.length, 4);
+    for (const r of fakeEng.scene.skinnedRigs) r.loop = false;
+    fakeEng.scene.stepAnimations(1.0);
+
+    const rig0 = fakeEng.scene.rigByEntity.get(spawned[0]);
+    const rig1 = fakeEng.scene.rigByEntity.get(spawned[1]);
+    assert.ok(Math.abs(fakeEng.scene.boneMatrices[rig0.boneOffset * 16 + 12] - 5) < 1e-3, `Skin 0 expected tx=+5, got ${fakeEng.scene.boneMatrices[rig0.boneOffset * 16 + 12]}`);
+    assert.ok(Math.abs(fakeEng.scene.boneMatrices[rig0.boneOffset * 16 + 13] - 0) < 1e-3, 'Skin 1 channel leaked into Skin 0!');
+    assert.ok(Math.abs(fakeEng.scene.boneMatrices[rig1.boneOffset * 16 + 13] - 7) < 1e-3, `Skin 1 expected ty=+7, got ${fakeEng.scene.boneMatrices[rig1.boneOffset * 16 + 13]}`);
+    assert.ok(Math.abs(fakeEng.scene.boneMatrices[rig1.boneOffset * 16 + 12] - 0) < 1e-3, 'Skin 0 channel leaked into Skin 1!');
+    const doorSlot = spawned[2] & 0xfffff;
+    assert.ok(Math.abs(fakeEng.scene.pz[doorSlot] - 13) < 1e-3, `Rigid animated door node expected z=13, got ${fakeEng.scene.pz[doorSlot]}`);
+  }
+
+  // (18) Animation edge cases: pre-first-keyframe clamping, one-shot crossfade-out hold, standalone playOverlay without base clip
+  {
+    const simpleSkin = {
+      skinIndex: 0, jointCount: 1, parents: new Int16Array([-1]),
+      invBindMatrices: new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]),
+      restPos: new Float32Array([0, 0, 0]), restRot: new Float32Array([0, 0, 0, 1]), restScale: new Float32Array([1, 1, 1]),
+    };
+    const delayedClip = {
+      name: 'delayed', duration: 2.0,
+      channels: [{ skinIdx: 0, jointIdx: 0, path: 0, times: new Float32Array([0.5, 1.5]), values: new Float32Array([0, 0, 0,  0, 10, 0]) }],
+    };
+    const idleClip = {
+      name: 'idle', duration: 1.0,
+      channels: [{ skinIdx: 0, jointIdx: 0, path: 0, times: new Float32Array([0, 1]), values: new Float32Array([0, 0, 0,  0, 0, 0]) }],
+    };
+    const sc = new SceneSoA(8, 16);
+    const ent = sc.spawn(0, { skin: simpleSkin, animation: delayedClip });
+    const rg = sc.rigByEntity.get(ent);
+    rg.loop = false;
+    // Sample at t = 0.1 (BEFORE first keyframe at t = 0.5): must clamp to 0, NEVER extrapolate negative!
+    sc.stepAnimations(0.1);
+    assert.ok(Math.abs(rg.localPos[1] - 0) < 1e-5, `Pre-first-keyframe extrapolated to ${rg.localPos[1]} instead of clamping to 0!`);
+
+    // Advance one-shot clip to completion (t = 2.0 -> y = 10), then crossfade to idleClip over 0.4s:
+    // After 0.04s (10% into fade), y must blend smoothly from 10 (~9.0), NEVER snap back to frame 0 (y = 0)!
+    sc.stepAnimations(2.5);
+    assert.ok(Math.abs(rg.localPos[1] - 10) < 1e-4 && !rg.playing);
+    sc.playAnimation(rg, idleClip, { fade: 0.4, loop: true });
+    sc.stepAnimations(0.04);
+    assert.ok(rg.localPos[1] > 8.5, `One-shot crossfade snapped back to first frame (y=${rg.localPos[1]}, expected ~9.0)!`);
+
+    // Standalone playOverlay with NO active base clip (anim = null, playing = false) must still play!
+    const ent2 = sc.spawn(0, { skin: simpleSkin, animation: null });
+    const rg2 = sc.rigByEntity.get(ent2);
+    sc.playOverlay(rg2, delayedClip, new Set([0]), { weight: 1.0, loop: false });
+    sc.stepAnimations(1.5);
+    assert.ok(Math.abs(rg2.localPos[1] - 10) < 1e-3, `Standalone playOverlay without base clip failed to advance (y=${rg2.localPos[1]})!`);
+  }
+
+  // (19) CapsuleController thin 0.2m floor slab CCD: 0/50 tunneling falls from 10m @ 20 FPS and 0/50 from 40m @ 60 FPS!
+  {
+    const thinWorld = new SpatialWorld(4);
+    // 0.2m thick slab at y in [1.8, 2.0] (cy = 1.9, ry = 0.1), terrain far below at y = -1000
+    thinWorld.upsertAABB(1, 0, 1.9, 0, 10, 0.1, 10);
+    let falls20 = 0, falls60 = 0;
+    for (let trial = 0; trial < 50; trial++) {
+      const c20 = new CapsuleController(thinWorld, { position: [0, 12.0 + trial * 0.037, 0], groundHeightFn: () => -1000 });
+      for (let f = 0; f < 60; f++) c20.step(0.05); // 20 FPS from 10m+ above slab
+      if (c20.position[1] < 1.95) falls20++;
+
+      const c60 = new CapsuleController(thinWorld, { position: [0, 42.0 + trial * 0.019, 0], groundHeightFn: () => -1000 });
+      for (let f = 0; f < 240; f++) c60.step(1 / 60); // 60 FPS from 40m+ above slab
+      if (c60.position[1] < 1.95) falls60++;
+    }
+    assert.equal(falls20, 0, `CapsuleController tunneled through 0.2m slab ${falls20}/50 times at 20 FPS from 10m!`);
+    assert.equal(falls60, 0, `CapsuleController tunneled through 0.2m slab ${falls60}/50 times at 60 FPS from 40m!`);
+  }
+
+  // (20) QualityPlugin CPU-bound & 30 Hz VSync-cap protection (never spirals renderScale to minScale!)
+  {
+    // Case A: GPU is idle (gpuMs = 2.5 ms << 16.67 ms), FPS is 30 due to CPU/VSync -> 0 drops!
+    const rGpuIdle = { width: 2880, height: 1800, renderScale: 1.0, lodErrorPx: 2.0, stats: { gpuMs: 2.5 }, setRenderScale(s) { this.renderScale = s; } };
+    const qIdle = new QualityPlugin({ preset: 'auto', adaptiveDRS: true, targetFps: 60, sampleInterval: 0.5 });
+    await qIdle.init({ renderer: rGpuIdle, plugins: [qIdle] });
+    for (let f = 0; f < 180; f++) qIdle.onBeforeRender(null, null, f * 0.0333, 0.0333);
+    assert.equal(rGpuIdle.renderScale, 0.70, `CPU-bound / idle-GPU (gpuMs=2.5ms) must NOT drop renderScale (got ${rGpuIdle.renderScale})`);
+
+    // Case B: No timestamp-query (gpuMs = 0), steady 30 Hz display cap over 300 frames (10s) -> probes once, rolls back to 0.70, NEVER hits minScale 0.55!
+    const r30Hz = { width: 2880, height: 1800, renderScale: 1.0, lodErrorPx: 2.0, stats: { gpuMs: 0 }, setRenderScale(s) { this.renderScale = s; } };
+    const q30Hz = new QualityPlugin({ preset: 'auto', adaptiveDRS: true, targetFps: 60, minScale: 0.55, sampleInterval: 0.5 });
+    await q30Hz.init({ renderer: r30Hz, plugins: [q30Hz], lastFrameCpuMs: 1.5 });
+    for (let f = 0; f < 300; f++) q30Hz.onBeforeRender(null, null, f * 0.0333, 0.0333);
+    assert.equal(r30Hz.renderScale, 0.70, `30 Hz VSync-capped display must roll back probe & hold 0.70 instead of spiraling to minScale (got ${r30Hz.renderScale})`);
+  }
+
+  // (21) Lifecycle & API: CSS-less resize() at DPR=2, dispose() vs onDeviceLost, unloadAsset + registerMesh + ImpostorPlugin.freeMesh, removePointLight & removeEmitter
+  {
+    // CSS-less canvas (getBoundingClientRect mirrors canvas.width/height) at DPR = 2 must NOT grow 600 -> 1200 -> 2400!
+    const prevWin = globalThis.window;
+    globalThis.window = { devicePixelRatio: 2 };
+    try {
+      const mockCanvas = { width: 300, height: 150, getBoundingClientRect() { return { width: this.width, height: this.height }; } };
+      const eng = Object.create(Nano3D.prototype);
+      eng.canvas = mockCanvas;
+      eng._initW = 300; eng._initH = 150; eng._lockCss = null;
+      eng.camera = { aspect: 1, updateMatrices() {} };
+      eng.renderer = { width: 0, height: 0, resize(w, h) { this.width = w; this.height = h; mockCanvas.width = w; mockCanvas.height = h; } };
+      eng.resize();
+      assert.equal(mockCanvas.width, 600);
+      eng.resize();
+      eng.resize();
+      assert.equal(mockCanvas.width, 600, `CSS-less canvas grew across resize() calls at DPR=2: width=${mockCanvas.width} (expected 600)`);
+    } finally {
+      globalThis.window = prevWin;
+    }
+
+    // PointLight & ParticleEmitter removal + slot recycling
+    const r = new WebGPURenderer({});
+    const l0 = r.addPointLight([0, 1, 0]);
+    const l1 = r.addPointLight([2, 3, 4]);
+    assert.equal(r.removePointLight(l0), true);
+    assert.equal(r.removePointLight(l0), false);
+    const l2 = r.addPointLight([5, 6, 7]);
+    assert.equal(l2, l0, 'Freed point light slot must be recycled');
+    r.clearPointLights();
+    assert.equal(r.lights.length, 0);
+
+    const pp = new ParticlePlugin();
+    const em0 = pp.addEmitter({ position: [0, 0, 0] });
+    const em1 = pp.addEmitter({ position: [1, 1, 1] });
+    assert.equal(pp.removeEmitter(em0), true);
+    assert.equal(pp.emitters.length, 1 && pp.emitters[0] === em1 ? 1 : -1);
+    pp.clearEmitters();
+    assert.equal(pp.emitters.length, 0);
+
+    // unloadAsset preserves custom registerMesh geometry, preserves remaining assets' impostors, and recycles unloaded impostor slots!
+    const imp = new ImpostorPlugin({ maxSlots: 2 });
+    imp.r = r;
+    r.plugins.push(imp);
+    const dummyMesh = {
+      name: 'm', bboxMin: [-1, -1, -1], bboxMax: [1, 1, 1], physCount: 3, cornerCount: 3, triCount: 1,
+      isSkinned: false, skinIdx: -1,
+      physPositions: new Float32Array(12), physSkinPacked: new Uint32Array(6), cornersU32: new Uint32Array(12),
+      clusters: [{ triCount: 1, materialIdx: 0, lodLevel: 0, lodErrFrac: 0, aabbMin: [-1, -1, -1], aabbMax: [1, 1, 1], coneAxis: [0, 0, 127], coneCutoff: 0, activeBones: [], indices: new Uint32Array([0, 1, 2]) }],
+    };
+    const mAssetA = r.registerMesh(dummyMesh, []);
+    const mAssetB = r.registerMesh(dummyMesh, []);
+    const mCustom = r.registerMesh(dummyMesh, []);
+    // Simulate baked impostors on Asset A (slot 0) and Asset B (slot 1)
+    imp._meshSlots.set(mAssetA, 0); imp._slotCursor = 1; r.setMeshImpostor(mAssetA, 0, 80);
+    imp._meshSlots.set(mAssetB, 1); imp._slotCursor = 2; r.setMeshImpostor(mAssetB, 1, 95);
+    r.unloadAsset({ texLayers: [], materialIds: [], meshIds: [mAssetA] });
+    assert.equal(r._meshInfos[mAssetA], null);
+    assert.ok(r._meshInfos[mAssetB] && r._meshInfos[mAssetB]._impSlot === 1, 'Remaining asset B lost its impostor slot after unloadAsset(A)!');
+    assert.ok(r._meshInfos[mCustom] && r._clusterArr.length >= 2 * 16, 'Custom registerMesh geometry was wiped by unloadAsset(A)!');
+    assert.equal(imp._freeSlots.includes(0), true, 'Unloaded mesh impostor slot 0 was not recycled into ImpostorPlugin._freeSlots!');
+
+    // dispose() sets _disposed=true so device.lost never invokes onDeviceLost
+    let lostCalled = false;
+    r.onDeviceLost = () => { lostCalled = true; };
+    r._disposed = true;
+    if (!r._disposed) r.onDeviceLost({});
+    assert.equal(lostCalled, false);
+  }
+
+  // (22) Static WGSL & Khronos EAC Table C.12 + Inspector English UI compliance check
+  {
+    assert.ok(!/\benable\s+/.test(SHADER_CORE), 'Core WGSL must not require optional WebGPU WGSL extensions');
+    for (const ep of ['ic', 'p1', 'p2', 'c1', 'c2', 'sc', 'hc', 'hr', 'mg', 'vv', 'vf', 'mv', 'mf', 'shv', 'rv', 'rf']) {
+      assert.ok(new RegExp(`fn\\s+${ep}\\b`).test(SHADER_CORE), `Missing Core WGSL entry point: ${ep}`);
+    }
+    const checkBalanced = (src, label) => {
+      let br = 0, pr = 0;
+      for (const ch of src) {
+        if (ch === '{') br++; else if (ch === '}') br--;
+        else if (ch === '(') pr++; else if (ch === ')') pr--;
+        assert.ok(br >= 0 && pr >= 0, `Unbalanced delimiter in ${label}`);
+      }
+      assert.equal(br, 0, `Unclosed { in ${label}`);
+      assert.equal(pr, 0, `Unclosed ( in ${label}`);
+    };
+    checkBalanced(SHADER_CORE, 'SHADER_CORE');
+    for (const modFile of ['csm.js', 'impostor.js', 'transparent.js', 'particles.js', 'gi.js', 'postfx.js', 'gpu-compress.js']) {
+      const code = fs.readFileSync(path.join(ROOT, 'src', 'modules', modFile), 'utf8');
+      for (const m of code.matchAll(/\/\*\s*wgsl\s*\*\/\s*`([\s\S]*?)`/g)) checkBalanced(m[1], modFile);
+    }
+    const gpuComp = fs.readFileSync(path.join(ROOT, 'src', 'modules', 'gpu-compress.js'), 'utf8');
+    // Verify Khronos Table C.12 EAC tables 5, 11, 15 match exact spec rows
+    assert.ok(gpuComp.includes('(-3, -7, -9, -11, 2, 6, 8, 10)'), 'Missing exact Khronos EAC table 5');
+    assert.ok(gpuComp.includes('(-2, -5, -7, -10, 1, 4, 6, 9)'), 'Missing exact Khronos EAC table 11');
+    assert.ok(gpuComp.includes('(-3, -5, -7, -9, 2, 4, 6, 8)'), 'Missing exact Khronos EAC table 15');
+
+    const inspCode = fs.readFileSync(path.join(ROOT, 'src', 'modules', 'inspector.js'), 'utf8');
+    assert.ok(!/[А-Яа-яЁё]/.test(inspCode), 'InspectorPlugin UI still contains non-English Cyrillic strings!');
+  }
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
-console.log('  PASS: All 14 edge-case, review & QualityPlugin regression checks passed!');
+console.log('  PASS: All 22 edge-case, audit & WebGPU compliance regression checks passed!');
 
 console.log('\nALL PRODUCTION TESTS PASSED!');

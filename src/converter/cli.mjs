@@ -79,7 +79,8 @@ export function packN3D(scene, options = {}) {
     body.i16(m.albedoTex);
     body.i16(m.normalTex);
     body.i16(m.ormTex);
-    body.u16((m.alphaMode & 3) | (m.doubleSided ? 4 : 0));
+    const emBits = (m.emissiveTex ?? -1) >= 0 && m.emissiveTex < 8190 ? ((m.emissiveTex + 1) << 3) : 0;
+    body.u16((m.alphaMode & 3) | (m.doubleSided ? 4 : 0) | emBits);
   }
 
   // 3. Meshes
@@ -173,7 +174,7 @@ export function packN3D(scene, options = {}) {
     for (const ch of an.channels) {
       body.u16(ch.jointIdx);
       body.u8(ch.path);
-      body.u8(0);
+      body.i8(ch.skinIdx ?? 0);
       body.u32(ch.times.length);
       body.bytes(ch.times);
       body.bytes(ch.values);

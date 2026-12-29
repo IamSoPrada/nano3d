@@ -29,6 +29,9 @@ export class Nano3D {
     this._fpsFrames = 0;
     this._fpsTimer = 0;
     this.lastFrameCpuMs = 0;
+    this._initW = canvas?.width || 1280;
+    this._initH = canvas?.height || 720;
+    this._lockCss = null;
   }
 
   async init() {
@@ -57,12 +60,21 @@ export class Nano3D {
     return plugin;
   }
 
-  resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const rect = this.canvas.getBoundingClientRect();
-    const w = Math.max(1, Math.round((rect.width || this.canvas.width || 1280) * dpr));
-    const h = Math.max(1, Math.round((rect.height || this.canvas.height || 720) * dpr));
+  resize(cssWidth, cssHeight) {
+    const dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
+    const rect = this.canvas.getBoundingClientRect?.() || { width: 0, height: 0 };
+    if (this._lockCss && rect.width > 0 && Math.round(rect.width) !== this.renderer.width) this._lockCss = null;
+    const cw = cssWidth || (this._lockCss ? this._lockCss[0] : rect.width) || this._initW;
+    const ch = cssHeight || (this._lockCss ? this._lockCss[1] : rect.height) || this._initH;
+    const w = Math.max(1, Math.round(cw * dpr));
+    const h = Math.max(1, Math.round(ch * dpr));
     this.renderer.resize(w, h);
+    if (!cssWidth && !this._lockCss && rect.width > 0) {
+      const after = this.canvas.getBoundingClientRect?.();
+      if (after && Math.round(after.width) === w && w !== Math.round(rect.width)) {
+        this._lockCss = [rect.width, rect.height];
+      }
+    }
     this.camera.aspect = w / h;
     this.camera.updateMatrices();
   }
@@ -71,34 +83,15 @@ export class Nano3D {
    * Loads a compiled .n3d asset URL or ArrayBuffer directly into the GPU Mega-Buffer & texture_2d_array.
    */
   async loadAsset(urlOrBuffer) {
-    let ab;
-    if (typeof urlOrBuffer === 'string') {
-      const resp = await fetch(urlOrBuffer);
-      if (!resp.ok) throw new Error(`Fetch ${resp.status}`);
-      ab = await resp.arrayBuffer();
-    } else {
-      ab = urlOrBuffer;
-    }
-    const decoded = await decodeN3D(ab);
-
-    // Upload all AVIF/WebP textures in parallel via browser-native createImageBitmap
-    const texLayerMap = await Promise.all(decoded.textures.map((t) => this.renderer.uploadTextureBlob(t)));
-    const materialIds = decoded.materials.map((m) => this.renderer.addMaterial(m, texLayerMap));
-    const meshIds = decoded.meshes.map((m) => this.renderer.registerMesh(m, materialIds));
-    const meshByName = {};
-    decoded.meshes.forEach((m, i) => { meshByName[m.name] = meshIds[i]; });
-
-    const handle = {
-      byteLength: ab.byteLength,
-      meshIds,
-      meshByName,
-      materialIds,
-      texLayers: texLayerMap,
-      skins: decoded.skins,
-      animations: decoded.animations,
-      nodes: decoded.nodes,
-      meshes: decoded.meshes,
-    };
+    const ab = typeof urlOrBuffer === 'string'
+      ? await fetch(urlOrBuffer).then((r) => { if (!r.ok) throw Error(`HTTP ${r.status}`); return r.arrayBuffer(); })
+      : urlOrBuffer;
+    const { textures, materials, meshes, skins, animations, nodes } = await decodeN3D(ab);
+    const texLayers = await Promise.all(textures.map((t) => this.renderer.uploadTextureBlob(t)));
+    const materialIds = materials.map((m) => this.renderer.addMaterial(m, texLayers));
+    const meshIds = meshes.map((m) => this.renderer.registerMesh(m, materialIds));
+    const meshByName = Object.fromEntries(meshes.map((m, i) => [m.name, meshIds[i]]));
+    const handle = { byteLength: ab.byteLength, meshIds, meshByName, materialIds, texLayers, skins, animations, nodes, meshes };
     this.assets.push(handle);
     return handle;
   }
@@ -112,7 +105,7 @@ export class Nano3D {
       const h = this.scene.handleAt(s);
       if (h >= 0 && deadMeshes.has(this.scene.meshId[s])) this.scene.despawn(h);
     }
-    this.renderer.unloadAsset(asset, this.assets);
+    this.renderer.unloadAsset(asset);
     return true;
   }
 
@@ -121,43 +114,14 @@ export class Nano3D {
   }
 
   spawnAssetNodes(asset, rootOffset = [0, 0, 0]) {
-    const nodes = asset.nodes, n = nodes.length, world = new Array(n);
-    const resolve = (i) => {
-      if (world[i]) return world[i];
-      const nd = nodes[i];
-      if (nd.parentIdx < 0 || nd.parentIdx >= n || nd.parentIdx === i) return (world[i] = nd);
-      const p = resolve(nd.parentIdx);
-      const [qx, qy, qz, qw] = p.rot, [bx, by, bz, bw] = nd.rot;
-      const lx = nd.pos[0] * p.scale[0], ly = nd.pos[1] * p.scale[1], lz = nd.pos[2] * p.scale[2];
-      const tx = 2 * (qy * lz - qz * ly), ty = 2 * (qz * lx - qx * lz), tz = 2 * (qx * ly - qy * lx);
-      return (world[i] = {
-        pos: [p.pos[0] + lx + qw * tx + qy * tz - qz * ty, p.pos[1] + ly + qw * ty + qz * tx - qx * tz, p.pos[2] + lz + qw * tz + qx * ty - qy * tx],
-        rot: [qw * bx + qx * bw + qy * bz - qz * by, qw * by - qx * bz + qy * bw + qz * bx, qw * bz + qx * by - qy * bx + qz * bw, qw * bw - qx * bx - qy * by - qz * bz],
-        scale: [p.scale[0] * nd.scale[0], p.scale[1] * nd.scale[1], p.scale[2] * nd.scale[2]],
-      });
-    };
-    const ids = [];
-    for (let i = 0; i < n; i++) {
-      const nd = nodes[i];
-      if (nd.meshIdx < 0) continue;
-      const skin = nd.skinIdx >= 0 ? asset.skins[nd.skinIdx] : null;
-      const anim = skin && asset.animations.length > 0 ? asset.animations[0] : null;
-      // glTF 2.0 §3.7.3.1: skinned meshes use joint world transforms directly; static nodes compose full parent hierarchy
-      const trs = skin ? { pos: [0, 0, 0], rot: [0, 0, 0, 1], scale: [1, 1, 1] } : resolve(i);
-      ids.push(this.scene.spawn(asset.meshIds[nd.meshIdx], {
-        position: [trs.pos[0] + rootOffset[0], trs.pos[1] + rootOffset[1], trs.pos[2] + rootOffset[2]],
-        rotation: trs.rot,
-        scale: trs.scale,
-        skin,
-        animation: anim,
-      }));
-    }
-    return ids;
+    return this.scene._spawnNodes(asset, rootOffset);
   }
 
   addPointLight(position, color, intensity, radius) {
     return this.renderer.addPointLight(position, color, intensity, radius);
   }
+  removePointLight(index) { return this.renderer.removePointLight(index); }
+  clearPointLights() { this.renderer.clearPointLights(); }
 
   onUpdate(fn) { return this._sub(this._updateCbs, fn); }
   onPostAnimate(fn) { return this._sub(this._postAnimCbs, fn); }
@@ -172,13 +136,12 @@ export class Nano3D {
       this.camera.moveWASD(this.input, dt);
     }
     this._elapsed += dt;
-    for (let i = 0; i < this._updateCbs.length; i++) this._updateCbs[i](dt, this._elapsed);
+    const run = (a) => { for (let i = 0; i < a.length; i++) a[i](dt, this._elapsed); };
+    run(this._updateCbs);
     this.scene.stepAnimations(dt);
     if (this._postAnimCbs.length) {
-      for (let i = 0; i < this._postAnimCbs.length; i++) this._postAnimCbs[i](dt, this._elapsed);
-      for (let r = 0; r < this.scene.skinnedRigs.length; r++) {
-        if (this.scene.skinnedRigs[r].dirty) this.scene.evaluateRig(this.scene.skinnedRigs[r]);
-      }
+      run(this._postAnimCbs);
+      for (const r of this.scene.skinnedRigs) if (r.dirty) this.scene.evaluateRig(r);
     }
     this.camera.updateMatrices();
     this.renderer.render(this.scene, this.camera, this._elapsed, dt);

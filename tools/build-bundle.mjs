@@ -15,27 +15,37 @@ import * as esbuild from 'esbuild';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST_DIR = path.join(ROOT, 'dist');
 
+function squeezeWgslStr(body) {
+  return body
+    .replace(/\/\/[^\n]*/g, '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/ ?([{}();,\[\]]) ?/g, '$1')
+    .replace(/ ?(->|<<|>>|<=|>=|==|!=|&&|\|\||[=+\-*\/<>!&|^~:]) ?/g, '$1')
+    .replace(/0xffffffffu/g, '~0u')
+    .replace(/vec([234][fiu])\(0\.0\)/g, 'vec$1()')
+    .replace(/vec([234]f)\(1\.0\)/g, 'vec$1(1)')
+    .replace(/(?<![a-zA-Z0-9_.])0\.(\d+)/g, '.$1')
+    .replace(/(\d+)\.0(?![0-9a-zA-Z_])/g, '$1.')
+    .trim();
+}
+
 function squeezeWgslPlugin() {
   return {
     name: 'squeeze-wgsl',
     setup(build) {
       build.onLoad({ filter: /\.(js|mjs)$/ }, async (args) => {
         if (!args.path.includes(path.join(ROOT, 'src'))) return null;
+        if (args.path.endsWith('shaders.wgsl.js')) {
+          const mod = await import(`${args.path}?t=${Date.now()}`);
+          const out = Object.entries(mod)
+            .map(([k, v]) => `export const ${k}=${JSON.stringify(squeezeWgslStr(v))};`)
+            .join('\n');
+          return { contents: out, loader: 'js' };
+        }
         let code = fs.readFileSync(args.path, 'utf8');
         if (!code.includes('/* wgsl */')) return null;
-        code = code.replace(/\/\* wgsl \*\/\s*`([\s\S]*?)`/g, (_, body) => {
-          const squeezed = body
-            .replace(/\/\/[^\n]*/g, '')
-            .replace(/\/\*[\s\S]*?\*\//g, '')
-            .replace(/\s+/g, ' ')
-            .replace(/ ?([{}();,]) ?/g, '$1')
-            .replace(/: /g, ':')
-            .replace(/ -> /g, '->')
-            .replace(/ ([=+\-*\/<>!&|]+) /g, '$1')
-            .replace(/\b(if|for|while|switch) \(/g, '$1(')
-            .trim();
-          return '`' + squeezed + '`';
-        });
+        code = code.replace(/\/\* wgsl \*\/\s*`([\s\S]*?)`/g, (_, b) => '`' + squeezeWgslStr(b) + '`');
         return { contents: code, loader: 'js' };
       });
     },
@@ -50,6 +60,7 @@ async function bundleFile(entryPoint, outFile = null) {
     target: 'es2022',
     minify: true,
     mangleProps: /^_/,
+    reserveProps: /^_(bg|meshInfos|pMipGen|lightsDirty|emittersDirty|writeParams|makePanner|buffers)$/,
     legalComments: 'none',
     write: !!outFile,
     outfile: outFile || undefined,

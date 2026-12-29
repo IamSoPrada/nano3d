@@ -213,7 +213,7 @@ export function compileSceneTextures(scene, options = {}) {
   };
 
   const compiledMaterials = scene.materials.map((m) => {
-    let albedoTex = -1, normalTex = -1, ormTex = -1;
+    let albedoTex = -1, normalTex = -1, ormTex = -1, emissiveTex = -1;
     const needsAlpha = m.alphaMode === 1 || m.alphaMode === 2;
 
     if (m.albedoImg >= 0) {
@@ -224,8 +224,13 @@ export function compileSceneTextures(scene, options = {}) {
       const d = getDecoded(m.normalImg);
       if (d) normalTex = addTex(`nrm_${m.normalImg}`, d.rgba, d.width, d.height, 1);
     }
+    if ((m.emissiveImg ?? -1) >= 0) {
+      const d = getDecoded(m.emissiveImg);
+      if (d) emissiveTex = addTex(`em_${m.emissiveImg}`, d.rgba, d.width, d.height, 0, false);
+    }
     if (m.mrImg >= 0 || m.occImg >= 0) {
-      const key = `orm_${m.occImg}_${m.mrImg}`;
+      const occStr = m.occStrength ?? 1.0;
+      const key = `orm_${m.occImg}_${occStr.toFixed(3)}_${m.mrImg}`;
       if (dedup.has(key)) {
         ormTex = dedup.get(key);
       } else {
@@ -235,9 +240,11 @@ export function compileSceneTextures(scene, options = {}) {
         if (ref) {
           const merged = new Uint8Array(ref.width * ref.height * 4);
           for (let i = 0; i < merged.length; i += 4) {
-            merged[i] = occ ? occ.rgba[i] : (mr ? mr.rgba[i] : 255); // R: Occlusion
-            merged[i + 1] = mr ? mr.rgba[i + 1] : 255;                // G: Roughness
-            merged[i + 2] = mr ? mr.rgba[i + 2] : 0;                  // B: Metallic
+            // glTF 2.0 spec: R channel of metallicRoughnessTexture MUST be ignored when occlusionTexture is absent!
+            const rawOcc = occ ? occ.rgba[i] : 255;
+            merged[i] = occStr >= 0.999 ? rawOcc : Math.round(255 * (1 - occStr) + rawOcc * occStr); // R: Occlusion
+            merged[i + 1] = mr ? mr.rgba[i + 1] : 255;                                               // G: Roughness
+            merged[i + 2] = mr ? mr.rgba[i + 2] : 0;                                                 // B: Metallic
             merged[i + 3] = 255;
           }
           ormTex = addTex(key, merged, ref.width, ref.height, 2);
@@ -258,6 +265,7 @@ export function compileSceneTextures(scene, options = {}) {
       albedoTex,
       normalTex,
       ormTex,
+      emissiveTex,
     };
   });
 

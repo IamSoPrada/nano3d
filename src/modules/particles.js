@@ -39,8 +39,9 @@ struct Burst {
 struct SimParams {
   dtTimeSeed: vec4f, // x=dt, y=time, z=maxParticles, w=emitterCount
   rightVec: vec4f,   // xyz=right, w=burstCountInFrame (0..8)
-  upVec: vec4f,
+  upVec: vec4f,      // xyz=up, w=floorY (-1e9 when disabled)
   bursts: array<Burst, 8>,
+  depthProj: vec4f,  // x=proj[10], y=proj[14], z=1/softDistance, w=0
 }
 
 @group(0) @binding(0) var<uniform> sim: SimParams;
@@ -80,15 +81,15 @@ fn particle_step_cs(@builtin(global_invocation_id) gid: vec3u) {
     var vel = p.velLife.xyz;
     vel.y -= p.sizeGrav.z * dt;
     let swirl = vec3f(sin(p.posAge.y * 0.7 + sim.dtTimeSeed.y), 0.15, cos(p.posAge.x * 0.7 - sim.dtTimeSeed.y)) * 0.35;
-    vel = (vel + swirl * dt) * max(0.0, 1.0 - p.sizeGrav.w * dt);
+    vel = (vel + swirl * dt) * exp(-max(0.0, p.sizeGrav.w) * dt);
     var pos = p.posAge.xyz + vel * dt;
-    if (pos.y < 0.04) { pos.y = 0.04; vel.y = abs(vel.y) * 0.35; vel.x *= 0.7; vel.z *= 0.7; }
+    if (pos.y < sim.upVec.w) { pos.y = sim.upVec.w; vel.y = abs(vel.y) * 0.35; vel.x *= 0.7; vel.z *= 0.7; }
     p.posAge = vec4f(pos, age);
     p.velLife = vec4f(vel, p.velLife.w);
     particles[id] = p;
     if (age < p.velLife.w) {
       let slot = atomicAdd(&drawArgs[1], 1u);
-      if (slot < maxP) { aliveList[slot] = id; }
+      if (slot < maxP) { aliveList[slot] = id; } else { atomicMin(&drawArgs[1], maxP); }
       return;
     }
   }
@@ -110,7 +111,7 @@ fn particle_step_cs(@builtin(global_invocation_id) gid: vec3u) {
         p.sizeGrav = vec4f(0.24, 0.02, 9.5, 1.2);
         particles[id] = p;
         let slot = atomicAdd(&drawArgs[1], 1u);
-        if (slot < maxP) { aliveList[slot] = id; }
+        if (slot < maxP) { aliveList[slot] = id; } else { atomicMin(&drawArgs[1], maxP); }
         return;
       }
     }
@@ -120,7 +121,8 @@ fn particle_step_cs(@builtin(global_invocation_id) gid: vec3u) {
   if (eCount > 0u) {
     let ei = id % eCount;
     let em = emitters[ei];
-    if (em.physFlags.w > 0.5 && rand01(&seed) < em.physFlags.z) {
+    let pSpawn = 1.0 - pow(max(0.0, 1.0 - clamp(em.physFlags.z, 0.0, 0.9999)), dt * 60.0);
+    if (em.physFlags.w > 0.5 && rand01(&seed) < pSpawn) {
       let off = randDir(&seed) * (em.posRadius.w * pow(rand01(&seed), 0.333));
       let vOff = randDir(&seed) * em.velSpread.w;
       let life = mix(em.lifeSize.x, em.lifeSize.y, rand01(&seed));
@@ -131,7 +133,7 @@ fn particle_step_cs(@builtin(global_invocation_id) gid: vec3u) {
       p.sizeGrav = vec4f(em.lifeSize.z, em.lifeSize.w, em.physFlags.x, em.physFlags.y);
       particles[id] = p;
       let slot = atomicAdd(&drawArgs[1], 1u);
-      if (slot < maxP) { aliveList[slot] = id; }
+      if (slot < maxP) { aliveList[slot] = id; } else { atomicMin(&drawArgs[1], maxP); }
       return;
     }
   }
@@ -147,7 +149,7 @@ struct FrameUniforms {
 }
 struct Particle { posAge: vec4f, velLife: vec4f, colStart: vec4f, colEnd: vec4f, sizeGrav: vec4f }
 struct Burst { posCount: vec4f, colSpeed: vec4f }
-struct SimParams { dtTimeSeed: vec4f, rightVec: vec4f, upVec: vec4f, bursts: array<Burst, 8> }
+struct SimParams { dtTimeSeed: vec4f, rightVec: vec4f, upVec: vec4f, bursts: array<Burst, 8>, depthProj: vec4f }
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> sim: SimParams;
@@ -186,10 +188,12 @@ fn particle_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u3
 fn particle_fs(inp: POut) -> @location(0) vec4f {
   let r2 = dot(inp.uv, inp.uv);
   if (r2 > 1.0) { discard; }
-  // Reverse-Z depth occlusion & soft intersection fade against opaque scene!
+  // Linear view-space Reverse-Z depth occlusion & soft intersection fade (distance-invariant!)
   let sceneZ = textureLoad(depthTex, vec2u(inp.pos.xy), 0);
   if (inp.pos.z <= sceneZ) { discard; }
-  let softFade = clamp((inp.pos.z - sceneZ) * 600.0, 0.0, 1.0);
+  let partDist = 1.0 / max(inp.pos.w, 1e-6);
+  let sceneDist = select(1e6, sim.depthProj.y / max(sceneZ + sim.depthProj.x, 1e-7), sceneZ > 0.0);
+  let softFade = clamp((sceneDist - partDist) * sim.depthProj.z, 0.0, 1.0);
   let radial = pow(1.0 - r2, 1.8);
   let a = inp.color.a * radial * softFade;
   return vec4f(inp.color.rgb * a, a);
@@ -199,10 +203,12 @@ fn particle_fs(inp: POut) -> @location(0) vec4f {
 export class ParticlePlugin {
   constructor(opts = {}) {
     this.maxParticles = opts.maxParticles ?? 32768;
+    this.floorY = opts.floorY !== undefined ? opts.floorY : null;
+    this.softDistance = opts.softDistance ?? 0.4;
     this.emitters = [];
     this._emittersDirty = true;
     this._burstQueue = [];
-    this._simF32 = new Float32Array(76); // 304 bytes: 3 vec4f + 8 * 2 vec4f
+    this._simF32 = new Float32Array(80); // 320 bytes: 3 vec4f + 8 * 2 vec4f + 1 vec4f
     this._drawReset = new Uint32Array([6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
   }
 
@@ -210,7 +216,7 @@ export class ParticlePlugin {
     this.r = engine.renderer;
     const d = this.r.device;
     const U = GPUBufferUsage;
-    this.simUbo = d.createBuffer({ size: 304, usage: U.UNIFORM | U.COPY_DST });
+    this.simUbo = d.createBuffer({ size: 320, usage: U.UNIFORM | U.COPY_DST });
     this.emitterUbo = d.createBuffer({ size: 32 * 96, usage: U.UNIFORM | U.COPY_DST });
     this.particleBuf = d.createBuffer({ size: this.maxParticles * 80, usage: U.STORAGE | U.COPY_DST });
     this.aliveBuf = d.createBuffer({ size: this.maxParticles * 4, usage: U.STORAGE });
@@ -293,6 +299,20 @@ export class ParticlePlugin {
     return em;
   }
 
+  removeEmitter(emitter) {
+    const idx = typeof emitter === 'number' ? emitter : this.emitters.indexOf(emitter);
+    if (idx < 0 || idx >= this.emitters.length) return false;
+    this.emitters.splice(idx, 1);
+    this._emittersDirty = true;
+    return true;
+  }
+
+  clearEmitters() {
+    if (!this.emitters.length) return;
+    this.emitters.length = 0;
+    this._emittersDirty = true;
+  }
+
   /**
    * Queues an instant GPU particle burst (explosions, sparks, muzzle flash, impact).
    * Supports multiple bursts in the same frame (up to 8 per frame; overflow carries to next frame).
@@ -319,17 +339,23 @@ export class ParticlePlugin {
     }
 
     const v = camera.view;
+    const pr = camera.proj;
     const f = this._simF32;
     const burstCount = Math.min(8, this._burstQueue.length);
+    const floorVal = this.floorY !== null && this.floorY !== false && Number.isFinite(this.floorY) ? Number(this.floorY) : -1e9;
     f[0] = dt; f[1] = elapsedSec; f[2] = this.maxParticles; f[3] = Math.min(32, this.emitters.length);
     f[4] = v[0]; f[5] = v[4]; f[6] = v[8]; f[7] = burstCount; // camera right + burst count
-    f[8] = v[1]; f[9] = v[5]; f[10] = v[9]; f[11] = 0;        // camera up
+    f[8] = v[1]; f[9] = v[5]; f[10] = v[9]; f[11] = floorVal; // camera up + floorY
     for (let i = 0; i < burstCount; i++) {
       const b = this._burstQueue.shift();
       const o = 12 + i * 8;
       f[o] = b.position[0]; f[o + 1] = b.position[1]; f[o + 2] = b.position[2]; f[o + 3] = b.count;
       f[o + 4] = b.color[0]; f[o + 5] = b.color[1]; f[o + 6] = b.color[2]; f[o + 7] = b.speed;
     }
+    f[76] = pr ? pr[10] : 0.000125;
+    f[77] = pr ? pr[14] : 0.1;
+    f[78] = 1 / Math.max(0.01, this.softDistance);
+    f[79] = 0;
     d.queue.writeBuffer(this.simUbo, 0, f);
     d.queue.writeBuffer(this.drawArgs, 0, this._drawReset);
   }

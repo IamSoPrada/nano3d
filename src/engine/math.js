@@ -4,10 +4,8 @@
  */
 
 export function mat4Identity(out, o = 0) {
-  out[o] = 1; out[o + 1] = 0; out[o + 2] = 0; out[o + 3] = 0;
-  out[o + 4] = 0; out[o + 5] = 1; out[o + 6] = 0; out[o + 7] = 0;
-  out[o + 8] = 0; out[o + 9] = 0; out[o + 10] = 1; out[o + 11] = 0;
-  out[o + 12] = 0; out[o + 13] = 0; out[o + 14] = 0; out[o + 15] = 1;
+  out.fill(0, o, o + 16);
+  out[o] = out[o + 5] = out[o + 10] = out[o + 15] = 1;
 }
 
 export function mat4FromTRS(out, o, px, py, pz, qx, qy, qz, qw, sx, sy, sz) {
@@ -33,18 +31,12 @@ export function mat4FromTRS(out, o, px, py, pz, qx, qy, qz, qw, sx, sy, sz) {
   out[o + 15] = 1;
 }
 
+const _m = new Float32Array(16);
 export function mat4Mul(out, oo, a, ao, b, bo) {
-  const a00 = a[ao], a01 = a[ao + 1], a02 = a[ao + 2], a03 = a[ao + 3];
-  const a10 = a[ao + 4], a11 = a[ao + 5], a12 = a[ao + 6], a13 = a[ao + 7];
-  const a20 = a[ao + 8], a21 = a[ao + 9], a22 = a[ao + 10], a23 = a[ao + 11];
-  const a30 = a[ao + 12], a31 = a[ao + 13], a32 = a[ao + 14], a33 = a[ao + 15];
-  for (let c = 0; c < 16; c += 4) {
-    const b0 = b[bo + c], b1 = b[bo + c + 1], b2 = b[bo + c + 2], b3 = b[bo + c + 3];
-    out[oo + c] = a00 * b0 + a10 * b1 + a20 * b2 + a30 * b3;
-    out[oo + c + 1] = a01 * b0 + a11 * b1 + a21 * b2 + a31 * b3;
-    out[oo + c + 2] = a02 * b0 + a12 * b1 + a22 * b2 + a32 * b3;
-    out[oo + c + 3] = a03 * b0 + a13 * b1 + a23 * b2 + a33 * b3;
-  }
+  for (let c = 0; c < 16; c += 4)
+    for (let r = 0; r < 4; r++)
+      _m[c + r] = a[ao + r] * b[bo + c] + a[ao + 4 + r] * b[bo + c + 1] + a[ao + 8 + r] * b[bo + c + 2] + a[ao + 12 + r] * b[bo + c + 3];
+  out.set(_m, oo);
 }
 
 export function mat4PerspectiveReverseZ(out, fovRad, aspect, near, far) {
@@ -89,62 +81,42 @@ export function mat4LookAt(out, ex, ey, ez, tx, ty, tz, ux, uy, uz) {
   out[15] = 1;
 }
 
+const _aug = new Float64Array(32);
 export function mat4Invert(out, m) {
-  const a00 = m[0], a01 = m[1], a02 = m[2], a03 = m[3];
-  const a10 = m[4], a11 = m[5], a12 = m[6], a13 = m[7];
-  const a20 = m[8], a21 = m[9], a22 = m[10], a23 = m[11];
-  const a30 = m[12], a31 = m[13], a32 = m[14], a33 = m[15];
-
-  const b00 = a00 * a11 - a01 * a10, b01 = a00 * a12 - a02 * a10;
-  const b02 = a00 * a13 - a03 * a10, b03 = a01 * a12 - a02 * a11;
-  const b04 = a01 * a13 - a03 * a11, b05 = a02 * a13 - a03 * a12;
-  const b06 = a20 * a31 - a21 * a30, b07 = a20 * a32 - a22 * a30;
-  const b08 = a20 * a33 - a23 * a30, b09 = a21 * a32 - a22 * a31;
-  const b10 = a21 * a33 - a23 * a31, b11 = a22 * a33 - a23 * a32;
-
-  let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
-  if (Math.abs(det) < 1e-12) { mat4Identity(out); return false; }
-  det = 1 / det;
-
-  out[0] = (a11 * b11 - a12 * b10 + a13 * b09) * det;
-  out[1] = (a02 * b10 - a01 * b11 - a03 * b09) * det;
-  out[2] = (a31 * b05 - a32 * b04 + a33 * b03) * det;
-  out[3] = (a22 * b04 - a21 * b05 - a23 * b03) * det;
-  out[4] = (a12 * b08 - a10 * b11 - a13 * b07) * det;
-  out[5] = (a00 * b11 - a02 * b08 + a03 * b07) * det;
-  out[6] = (a32 * b02 - a30 * b05 - a33 * b01) * det;
-  out[7] = (a20 * b05 - a22 * b02 + a23 * b01) * det;
-  out[8] = (a10 * b10 - a11 * b08 + a13 * b06) * det;
-  out[9] = (a01 * b08 - a00 * b10 - a03 * b06) * det;
-  out[10] = (a30 * b04 - a31 * b02 + a33 * b00) * det;
-  out[11] = (a21 * b02 - a20 * b04 - a23 * b00) * det;
-  out[12] = (a11 * b07 - a10 * b09 - a12 * b06) * det;
-  out[13] = (a00 * b09 - a01 * b07 + a02 * b06) * det;
-  out[14] = (a31 * b01 - a30 * b03 - a32 * b00) * det;
-  out[15] = (a20 * b03 - a21 * b01 + a22 * b00) * det;
+  _aug.fill(0);
+  for (let r = 0; r < 4; r++) {
+    for (let c = 0; c < 4; c++) _aug[r * 8 + c] = m[c * 4 + r];
+    _aug[r * 8 + 4 + r] = 1;
+  }
+  for (let i = 0; i < 4; i++) {
+    let piv = i;
+    for (let r = i + 1; r < 4; r++) if (Math.abs(_aug[r * 8 + i]) > Math.abs(_aug[piv * 8 + i])) piv = r;
+    const pv = _aug[piv * 8 + i];
+    if (Math.abs(pv) < 1e-12) { mat4Identity(out); return false; }
+    if (piv !== i) for (let c = 0; c < 8; c++) { const t = _aug[i * 8 + c]; _aug[i * 8 + c] = _aug[piv * 8 + c]; _aug[piv * 8 + c] = t; }
+    const inv = 1 / pv;
+    for (let c = 0; c < 8; c++) _aug[i * 8 + c] *= inv;
+    for (let r = 0; r < 4; r++) {
+      if (r === i) continue;
+      const f = _aug[r * 8 + i];
+      if (f) for (let c = 0; c < 8; c++) _aug[r * 8 + c] -= f * _aug[i * 8 + c];
+    }
+  }
+  for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) out[c * 4 + r] = _aug[r * 8 + 4 + c];
   return true;
 }
 
 export function extractFrustumPlanesReverseZ(out24, vp) {
-  // WebGPU Reverse-Z clip volume: -w <= x <= w, -w <= y <= w, 0 <= z <= w
-  // Row r of vp is (vp[r], vp[4+r], vp[8+r], vp[12+r])
-  const setPlane = (i, a, b, c, d) => {
-    const inv = 1 / (Math.hypot(a, b, c) || 1);
-    const o = i * 4;
+  const sp = (i, a, b, c, d) => {
+    const inv = 1 / (Math.hypot(a, b, c) || 1), o = i * 4;
     out24[o] = a * inv; out24[o + 1] = b * inv; out24[o + 2] = c * inv; out24[o + 3] = d * inv;
   };
-  // Left: row3 + row0 >= 0
-  setPlane(0, vp[3] + vp[0], vp[7] + vp[4], vp[11] + vp[8], vp[15] + vp[12]);
-  // Right: row3 - row0 >= 0
-  setPlane(1, vp[3] - vp[0], vp[7] - vp[4], vp[11] - vp[8], vp[15] - vp[12]);
-  // Bottom: row3 + row1 >= 0
-  setPlane(2, vp[3] + vp[1], vp[7] + vp[5], vp[11] + vp[9], vp[15] + vp[13]);
-  // Top: row3 - row1 >= 0
-  setPlane(3, vp[3] - vp[1], vp[7] - vp[5], vp[11] - vp[9], vp[15] - vp[13]);
-  // Far (z >= 0): row2 >= 0
-  setPlane(4, vp[2], vp[6], vp[10], vp[14]);
-  // Near (z <= w): row3 - row2 >= 0
-  setPlane(5, vp[3] - vp[2], vp[7] - vp[6], vp[11] - vp[10], vp[15] - vp[14]);
+  for (let r = 0; r < 2; r++) {
+    sp(r * 2, vp[3] + vp[r], vp[7] + vp[4 + r], vp[11] + vp[8 + r], vp[15] + vp[12 + r]);
+    sp(r * 2 + 1, vp[3] - vp[r], vp[7] - vp[4 + r], vp[11] - vp[8 + r], vp[15] - vp[12 + r]);
+  }
+  sp(4, vp[2], vp[6], vp[10], vp[14]);
+  sp(5, vp[3] - vp[2], vp[7] - vp[6], vp[11] - vp[10], vp[15] - vp[14]);
 }
 
 export function quatFromEulerYXZ(out, o, rx, ry, rz) {

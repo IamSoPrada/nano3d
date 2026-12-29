@@ -28,6 +28,8 @@ export declare class TransparentPlugin implements Nano3DPlugin {
 
 export interface ParticleOptions {
   maxParticles?: number;
+  floorY?: number | false | null;
+  softDistance?: number;
 }
 export interface ParticleEmitterConfig {
   position?: Vec3;
@@ -47,10 +49,14 @@ export interface ParticleEmitterConfig {
 }
 export declare class ParticlePlugin implements Nano3DPlugin {
   maxParticles: number;
+  floorY: number | false | null;
+  softDistance: number;
   emitters: ParticleEmitterConfig[];
   constructor(opts?: ParticleOptions);
   init(engine: Nano3D): Promise<void>;
   addEmitter(cfg: ParticleEmitterConfig): ParticleEmitterConfig;
+  removeEmitter(emitter: ParticleEmitterConfig | number): boolean;
+  clearEmitters(): void;
   burst(position: Vec3, count?: number, color?: Vec3, speed?: number): void;
   dispose(): void;
 }
@@ -178,9 +184,12 @@ export declare class ImpostorPlugin implements Nano3DPlugin {
   grid: number;
   atlasSize: number;
   maxSlots: number;
+  maxInstances: number;
   constructor(opts?: ImpostorOptions);
   init(engine: Nano3D): Promise<void>;
   bakeMesh(meshId: number, opts?: { switchDist?: number }): number;
+  freeMesh(meshId: number): boolean;
+  onMeshUnloaded(meshId: number): void;
   dispose(): void;
 }
 
