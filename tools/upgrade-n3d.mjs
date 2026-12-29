@@ -281,14 +281,170 @@ function reconstructCanonicalMesh(mesh, materials) {
   };
 }
 
-export async function upgradeN3DFile(filePath, outPath = filePath) {
+/**
+ * Detects and removes baked artist steering yaw / camber on `*_wheel_(fl|fr|rl|rr)` meshes
+ * by minimizing 36-sector tire sidewall lateral wobble + outer tread radial runout + axial width.
+ * Uses an exact right-handed SO(3) orthonormal basis (det = +1) so winding & outward rim faces stay intact.
+ */
+export function straightenWheelRawMesh(rawMesh) {
+  if (rawMesh.isSkinned || !/wheel_(fl|fr|rl|rr)$/i.test(rawMesh.name)) return null;
+  const { positions, normals, uvs, indices, triMaterials } = rawMesh;
+
+  // Group vertex indices by material and select the outer tire material (largest Y diameter)
+  const byMat = new Map();
+  for (let t = 0; t < triMaterials.length; t++) {
+    const mId = triMaterials[t];
+    let s = byMat.get(mId);
+    if (!s) { s = new Set(); byMat.set(mId, s); }
+    s.add(indices[t * 3]);
+    s.add(indices[t * 3 + 1]);
+    s.add(indices[t * 3 + 2]);
+  }
+  let tirePts = null, bestSpanY = -1;
+  for (const vSet of byMat.values()) {
+    let mnY = Infinity, mxY = -Infinity;
+    const pts = [];
+    for (const vi of vSet) {
+      const x = positions[vi * 3], y = positions[vi * 3 + 1], z = positions[vi * 3 + 2];
+      if (y < mnY) mnY = y;
+      if (y > mxY) mxY = y;
+      pts.push([x, y, z]);
+    }
+    if (mxY - mnY > bestSpanY) { bestSpanY = mxY - mnY; tirePts = pts; }
+  }
+  if (!tirePts || tirePts.length < 24) return null;
+
+  const evalAxis = (yawDeg, camberDeg) => {
+    const yr = (yawDeg * Math.PI) / 180, cr = (camberDeg * Math.PI) / 180;
+    const ax = Math.cos(cr) * Math.cos(yr), ay = Math.sin(cr), az = Math.cos(cr) * Math.sin(yr);
+    const ux = -Math.sin(cr) * Math.cos(yr), uy = Math.cos(cr), uz = -Math.sin(cr) * Math.sin(yr);
+    const vx = -Math.sin(yr), vy = 0, vz = Math.cos(yr);
+
+    let aMin = Infinity, aMax = -Infinity, uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+    for (let i = 0; i < tirePts.length; i++) {
+      const p = tirePts[i];
+      const pa = p[0] * ax + p[1] * ay + p[2] * az;
+      const pu = p[0] * ux + p[1] * uy + p[2] * uz;
+      const pv = p[0] * vx + p[1] * vy + p[2] * vz;
+      if (pa < aMin) aMin = pa; if (pa > aMax) aMax = pa;
+      if (pu < uMin) uMin = pu; if (pu > uMax) uMax = pu;
+      if (pv < vMin) vMin = pv; if (pv > vMax) vMax = pv;
+    }
+    const ac = 0.5 * (aMin + aMax), uc = 0.5 * (uMin + uMax), vc = 0.5 * (vMin + vMax);
+    const NB = 36;
+    const secMaxR = new Float64Array(NB);
+    const secMinA = new Float64Array(NB).fill(Infinity);
+    const secMaxA = new Float64Array(NB).fill(-Infinity);
+    const secCnt = new Uint32Array(NB);
+    for (let i = 0; i < tirePts.length; i++) {
+      const p = tirePts[i];
+      const pa = p[0] * ax + p[1] * ay + p[2] * az;
+      const pu = p[0] * ux + p[1] * uy + p[2] * uz - uc;
+      const pv = p[0] * vx + p[1] * vy + p[2] * vz - vc;
+      const r = Math.hypot(pu, pv);
+      let ang = Math.atan2(pv, pu);
+      if (ang < 0) ang += Math.PI * 2;
+      const b = Math.min(NB - 1, Math.floor((ang / (Math.PI * 2)) * NB));
+      secCnt[b]++;
+      if (r > secMaxR[b]) secMaxR[b] = r;
+      if (pa < secMinA[b]) secMinA[b] = pa;
+      if (pa > secMaxA[b]) secMaxA[b] = pa;
+    }
+    let rMean = 0, aMidMean = 0, valid = 0;
+    for (let b = 0; b < NB; b++) {
+      if (!secCnt[b]) continue;
+      valid++;
+      rMean += secMaxR[b];
+      aMidMean += 0.5 * (secMinA[b] + secMaxA[b]);
+    }
+    rMean /= valid || 1;
+    aMidMean /= valid || 1;
+    let rVar = 0, aVar = 0;
+    for (let b = 0; b < NB; b++) {
+      if (!secCnt[b]) continue;
+      rVar += (secMaxR[b] - rMean) ** 2;
+      aVar += (0.5 * (secMinA[b] + secMaxA[b]) - aMidMean) ** 2;
+    }
+    const radialRunoutMm = Math.sqrt(rVar / (valid || 1)) * 1000;
+    const lateralWobbleMm = Math.sqrt(aVar / (valid || 1)) * 1000;
+    const width = aMax - aMin;
+    return {
+      ax, ay, az, ux, uy, uz, vx, vy, vz,
+      ac, uc, vc, width,
+      radius: 0.5 * (uMax - uMin),
+      radialRunoutMm,
+      lateralWobbleMm,
+      score: lateralWobbleMm + radialRunoutMm + width * 10,
+    };
+  };
+
+  const atZero = evalAxis(0, 0);
+  let best = { yaw: 0, camber: 0, res: atZero };
+  for (let y = -35; y <= 35; y += 1) {
+    for (let c = -8; c <= 8; c += 0.5) {
+      const res = evalAxis(y, c);
+      if (res.score < best.res.score) best = { yaw: y, camber: c, res };
+    }
+  }
+  for (const step of [0.2, 0.04, 0.005, 0.001]) {
+    const cy = best.yaw, cc = best.camber;
+    for (let dy = -5; dy <= 5; dy++) {
+      for (let dc = -5; dc <= 5; dc++) {
+        const y = cy + dy * step, c = cc + dc * step;
+        const res = evalAxis(y, c);
+        if (res.score < best.res.score) best = { yaw: y, camber: c, res };
+      }
+    }
+  }
+
+  // Only transform wheels with > 1.0 deg of baked steering/camber and >= 5x wobble reduction
+  if (Math.hypot(best.yaw, best.camber) <= 1.0 || best.res.lateralWobbleMm * 5 >= atZero.lateralWobbleMm) {
+    return null;
+  }
+
+  const { ax, ay, az, ux, uy, uz, vx, vy, vz, ac, uc, vc } = best.res;
+  const vcTot = positions.length / 3;
+  for (let i = 0; i < vcTot; i++) {
+    const o = i * 3;
+    const px = positions[o], py = positions[o + 1], pz = positions[o + 2];
+    positions[o]     = px * ax + py * ay + pz * az - ac;
+    positions[o + 1] = px * ux + py * uy + pz * uz - uc;
+    positions[o + 2] = px * vx + py * vy + pz * vz - vc;
+
+    const nx = normals[o], ny = normals[o + 1], nz = normals[o + 2];
+    const rnx = nx * ax + ny * ay + nz * az;
+    const rny = nx * ux + ny * uy + nz * uz;
+    const rnz = nx * vx + ny * vy + nz * vz;
+    const nl = Math.hypot(rnx, rny, rnz) || 1;
+    normals[o] = rnx / nl; normals[o + 1] = rny / nl; normals[o + 2] = rnz / nl;
+  }
+  rawMesh.tangents = computeTangents(positions, normals, uvs, indices);
+
+  return {
+    name: rawMesh.name,
+    yawDeg: +best.yaw.toFixed(3),
+    camberDeg: +best.camber.toFixed(3),
+    beforeWobbleMm: +atZero.lateralWobbleMm.toFixed(2),
+    afterWobbleMm: +best.res.lateralWobbleMm.toFixed(3),
+    afterRunoutMm: +best.res.radialRunoutMm.toFixed(3),
+    widthM: +best.res.width.toFixed(4),
+    radiusM: +best.res.radius.toFixed(4),
+  };
+}
+
+export async function upgradeN3DFile(filePath, outPath = filePath, { straightenWheels = false } = {}) {
   const inBuf = fs.readFileSync(filePath);
   const perMeshQuant = readPerMeshQuantBits(inBuf);
   const dec = await decodeN3D(inBuf);
+  const wheelFixes = [];
 
   const compiledMeshes = dec.meshes.map((m, idx) => {
     const quantBits = perMeshQuant[idx] || 12;
     const { hasLods, rawMesh } = reconstructCanonicalMesh(m, dec.materials);
+    if (straightenWheels) {
+      const fix = straightenWheelRawMesh(rawMesh);
+      if (fix) wheelFixes.push(fix);
+    }
     const skin = m.skinIdx >= 0 ? dec.skins[m.skinIdx] : null;
     return compileMesh(rawMesh, skin, {
       quantBits,
@@ -312,20 +468,26 @@ export async function upgradeN3DFile(filePath, outPath = filePath) {
     out_kb: report.total_kb,
     meshes: report.meshes,
     textures: dec.textures.length,
+    wheelFixes,
   };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const targets = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const straightenWheels = args.includes('--straighten-wheels');
+  const targets = args.filter((a) => !a.startsWith('--'));
   if (!targets.length) {
-    console.error('Usage: node tools/upgrade-n3d.mjs <file1.n3d> [file2.n3d ...]');
+    console.error('Usage: node tools/upgrade-n3d.mjs [--straighten-wheels] <file1.n3d> [file2.n3d ...]');
     process.exit(1);
   }
   for (const fp of targets) {
     const abs = path.resolve(fp);
     const t0 = performance.now();
-    const res = await upgradeN3DFile(abs);
+    const res = await upgradeN3DFile(abs, abs, { straightenWheels });
     const ms = (performance.now() - t0).toFixed(0);
     console.log(`Upgraded ${path.basename(abs).padEnd(22)} | ${String(res.in_kb).padStart(8)} KB -> ${String(res.out_kb).padStart(8)} KB | ${res.meshes.length} meshes, ${res.textures} AVIF preserved (${ms} ms)`);
+    for (const wf of res.wheelFixes) {
+      console.log(`  [wheel-fix] ${wf.name}: un-steered yaw=${wf.yawDeg}°, camber=${wf.camberDeg}° | wobble ${wf.beforeWobbleMm}mm -> ${wf.afterWobbleMm}mm, runout ${wf.afterRunoutMm}mm (W=${wf.widthM}m, R=${wf.radiusM}m)`);
+    }
   }
 }

@@ -82,7 +82,7 @@
       "name": "Porsche 911 (930) Turbo",
       "n3d": "./assets/porsche_911.n3d",
       "sourceGlbKb": 6352.9,
-      "compiledN3dKb": 1165.2,
+      "compiledN3dKb": 1162.95,
       "triangles": 195151,
       "texLayers": 0,
       "bounds": {
@@ -92,15 +92,15 @@
       },
       "wheels": {
         "wheel_fl": {
-          "x": 0.7674,
+          "x": 0.769,
           "y": 0.3188,
-          "z": 1.2546,
+          "z": 1.2445,
           "radius": 0.3186
         },
         "wheel_fr": {
-          "x": -0.7674,
+          "x": -0.769,
           "y": 0.3188,
-          "z": 1.2344,
+          "z": 1.2445,
           "radius": 0.3186
         },
         "wheel_rl": {
@@ -178,7 +178,7 @@
   },
   "trafficFleet": {
     "n3d": "./assets/traffic_fleet.n3d",
-    "compiledN3dKb": 15415.12,
+    "compiledN3dKb": 15479.96,
     "names": [
       "traffic_taxi",
       "traffic_suv",
@@ -278,15 +278,15 @@
         "prefix": "traffic_ev_suv",
         "wheels": {
           "wheel_fl": {
-            "x": 0.7674,
+            "x": 0.769,
             "y": 0.3188,
-            "z": 1.2546,
+            "z": 1.2445,
             "radius": 0.3186
           },
           "wheel_fr": {
-            "x": -0.7674,
+            "x": -0.769,
             "y": 0.3188,
-            "z": 1.2344,
+            "z": 1.2445,
             "radius": 0.3186
           },
           "wheel_rl": {

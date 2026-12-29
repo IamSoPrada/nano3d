@@ -4,6 +4,15 @@ All notable changes to **Nano3D** (`@iamsopradayou/nano3d`) are documented in th
 
 > **License:** Proprietary Commercial License (All Rights Reserved) © 2026 Tarasevich Rustem. See [LICENSE](./LICENSE).
 
+## [1.1.2] - 2026-12-30
+
+### Fixed
+- **Nano Horizon Vehicle Rigging (`examples/open-world-racing/`):**
+  - Removed `+18.523°` of baked artist steering yaw on Porsche 911 (930) Turbo front wheels in `porsche_911.n3d` (`porsche_wheel_fl`, `porsche_wheel_fr`) and silver traffic Porsche 911 in `traffic_fleet.n3d` (`traffic_ev_suv_wheel_fl`, `traffic_ev_suv_wheel_fr`) via exact $SO(3)$ tire-tread axis alignment (`lateral wobble 60.06 mm -> 0.015–0.022 mm`, `radial runout -> 0.025–0.029 mm`).
+  - Symmetrized front axle hub offsets (`x: ±0.769, y: 0.3188, z: 1.2445`) in `assets/cars-meta.json` to compensate for kingpin scrub-radius shift and center both front Fuchs wheels inside the Porsche 911 fender arches.
+- **Asset Pipeline Tooling (`tools/upgrade-n3d.mjs`, `build-hq-traffic.mjs`):**
+  - Added `--straighten-wheels` (`straightenWheelRawMesh`) to `tools/upgrade-n3d.mjs` and automatic wheel un-steering + kingpin scrub-radius compensation to `examples/open-world-racing/build-hq-traffic.mjs`.
+
 ## [1.1.1] - 2026-12-30
 
 ### Added

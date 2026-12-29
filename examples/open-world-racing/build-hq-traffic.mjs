@@ -355,20 +355,114 @@ function buildRiggedCar({ prefix, file, rotY, targetLen, skipMat, isWheel, separ
     }
   }
 
-  // Compute exact axle center & radius for each of the 4 wheels and center their vertices at (0,0,0)!
+  // Compute exact axle center & radius for each of the 4 wheels, remove any baked artist steering
+  // yaw / camber (e.g. Karol Miklas Porsche 911 front wheels posed at +18.523 deg), and center at (0,0,0)!
   const wheelMeta = {};
+  const wheelSteerYaw = {};
   for (const wk of ['wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr']) {
     const mp = partBuckets[wk];
     const allPrims = [...mp.values()].flat();
     if (!allPrims.length) throw new Error(`Missing wheel geometry for ${prefix}_${wk}!`);
     // Prefer tire bounds (outermost concentric ring) when present for 0.00 mm axle precision!
     const tirePrims = mp.get(MAT.TIRE) || allPrims;
-    const wb = computePrimListBounds(tirePrims);
-    const radius = +((wb.maxY - wb.minY) * 0.5).toFixed(4);
-    wheelMeta[wk] = { x: +wb.cx.toFixed(4), y: +wb.cy.toFixed(4), z: +wb.cz.toFixed(4), radius };
-    for (const [mId, list] of mp.entries()) {
-      mp.set(mId, list.map((p) => shiftPrim(p, -wb.cx, -wb.cy, -wb.cz)));
+    const wb0 = computePrimListBounds(tirePrims);
+
+    // Measure & remove baked steering yaw / camber around (wb0.cx, wb0.cy, wb0.cz)
+    const tirePts = [];
+    for (const tp of tirePrims) {
+      for (let i = 0; i < tp.positions.length; i += 3) {
+        tirePts.push([tp.positions[i] - wb0.cx, tp.positions[i + 1] - wb0.cy, tp.positions[i + 2] - wb0.cz]);
+      }
     }
+    const evalAxis = (yawDeg, camberDeg) => {
+      const yr = (yawDeg * Math.PI) / 180, cr = (camberDeg * Math.PI) / 180;
+      const ax = Math.cos(cr) * Math.cos(yr), ay = Math.sin(cr), az = Math.cos(cr) * Math.sin(yr);
+      const ux = -Math.sin(cr) * Math.cos(yr), uy = Math.cos(cr), uz = -Math.sin(cr) * Math.sin(yr);
+      const vx = -Math.sin(yr), vy = 0, vz = Math.cos(yr);
+      let aMin = Infinity, aMax = -Infinity, uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+      for (const p of tirePts) {
+        const pa = p[0] * ax + p[1] * ay + p[2] * az;
+        const pu = p[0] * ux + p[1] * uy + p[2] * uz;
+        const pv = p[0] * vx + p[1] * vy + p[2] * vz;
+        if (pa < aMin) aMin = pa; if (pa > aMax) aMax = pa;
+        if (pu < uMin) uMin = pu; if (pu > uMax) uMax = pu;
+        if (pv < vMin) vMin = pv; if (pv > vMax) vMax = pv;
+      }
+      const uc = 0.5 * (uMin + uMax), vc = 0.5 * (vMin + vMax), ac = 0.5 * (aMin + aMax);
+      const NB = 36, secMaxR = new Float64Array(NB), secMinA = new Float64Array(NB).fill(Infinity), secMaxA = new Float64Array(NB).fill(-Infinity), secCnt = new Uint32Array(NB);
+      for (const p of tirePts) {
+        const pa = p[0] * ax + p[1] * ay + p[2] * az;
+        const pu = p[0] * ux + p[1] * uy + p[2] * uz - uc;
+        const pv = p[0] * vx + p[1] * vy + p[2] * vz - vc;
+        const r = Math.hypot(pu, pv);
+        let ang = Math.atan2(pv, pu); if (ang < 0) ang += Math.PI * 2;
+        const b = Math.min(NB - 1, Math.floor((ang / (Math.PI * 2)) * NB));
+        secCnt[b]++;
+        if (r > secMaxR[b]) secMaxR[b] = r;
+        if (pa < secMinA[b]) secMinA[b] = pa;
+        if (pa > secMaxA[b]) secMaxA[b] = pa;
+      }
+      let rMean = 0, aMidMean = 0, valid = 0;
+      for (let b = 0; b < NB; b++) if (secCnt[b]) { valid++; rMean += secMaxR[b]; aMidMean += 0.5 * (secMinA[b] + secMaxA[b]); }
+      rMean /= valid || 1; aMidMean /= valid || 1;
+      let rVar = 0, aVar = 0;
+      for (let b = 0; b < NB; b++) if (secCnt[b]) { rVar += (secMaxR[b] - rMean) ** 2; aVar += (0.5 * (secMinA[b] + secMaxA[b]) - aMidMean) ** 2; }
+      const wob = Math.sqrt(aVar / (valid || 1)) * 1000, run = Math.sqrt(rVar / (valid || 1)) * 1000, width = aMax - aMin;
+      return { ax, ay, az, ux, uy, uz, vx, vy, vz, ac, uc, vc, wob, radius: 0.5 * (uMax - uMin), score: wob + run + width * 10 };
+    };
+    const atZero = evalAxis(0, 0);
+    let best = { yaw: 0, camber: 0, res: atZero };
+    for (let y = -35; y <= 35; y += 1) for (let c = -8; c <= 8; c += 0.5) {
+      const res = evalAxis(y, c); if (res.score < best.res.score) best = { yaw: y, camber: c, res };
+    }
+    for (const step of [0.2, 0.04, 0.005, 0.001]) {
+      const cy = best.yaw, cc = best.camber;
+      for (let dy = -5; dy <= 5; dy++) for (let dc = -5; dc <= 5; dc++) {
+        const res = evalAxis(cy + dy * step, cc + dc * step);
+        if (res.score < best.res.score) best = { yaw: cy + dy * step, camber: cc + dc * step, res };
+      }
+    }
+    wheelSteerYaw[wk] = best.yaw;
+
+    if (Math.hypot(best.yaw, best.camber) > 1.0 && best.res.wob * 5 < atZero.wob) {
+      const { ax, ay, az, ux, uy, uz, vx, vy, vz, ac, uc, vc, radius } = best.res;
+      wheelMeta[wk] = { x: +wb0.cx.toFixed(4), y: +wb0.cy.toFixed(4), z: +wb0.cz.toFixed(4), radius: +radius.toFixed(4) };
+      for (const [mId, list] of mp.entries()) {
+        mp.set(mId, list.map((p) => {
+          const positions = new Float32Array(p.positions.length);
+          const normals = new Float32Array(p.normals.length);
+          for (let i = 0; i < positions.length; i += 3) {
+            const dx = p.positions[i] - wb0.cx, dy = p.positions[i + 1] - wb0.cy, dz = p.positions[i + 2] - wb0.cz;
+            positions[i]     = dx * ax + dy * ay + dz * az - ac;
+            positions[i + 1] = dx * ux + dy * uy + dz * uz - uc;
+            positions[i + 2] = dx * vx + dy * vy + dz * vz - vc;
+            const nx = p.normals[i], ny = p.normals[i + 1], nz = p.normals[i + 2];
+            const rnx = nx * ax + ny * ay + nz * az, rny = nx * ux + ny * uy + nz * uz, rnz = nx * vx + ny * vy + nz * vz;
+            const nl = Math.hypot(rnx, rny, rnz) || 1;
+            normals[i] = rnx / nl; normals[i + 1] = rny / nl; normals[i + 2] = rnz / nl;
+          }
+          return { ...p, positions, normals };
+        }));
+      }
+    } else {
+      const radius = +((wb0.maxY - wb0.minY) * 0.5).toFixed(4);
+      wheelMeta[wk] = { x: +wb0.cx.toFixed(4), y: +wb0.cy.toFixed(4), z: +wb0.cz.toFixed(4), radius };
+      for (const [mId, list] of mp.entries()) {
+        mp.set(mId, list.map((p) => shiftPrim(p, -wb0.cx, -wb0.cy, -wb0.cz)));
+      }
+    }
+  }
+
+  // Compensate kingpin scrub-radius shift when front wheels had baked steering yaw
+  if (Math.abs(wheelSteerYaw.wheel_fl) > 1.0 && Math.abs(wheelSteerYaw.wheel_fr) > 1.0) {
+    const yawRad = (0.5 * (Math.abs(wheelSteerYaw.wheel_fl) + Math.abs(wheelSteerYaw.wheel_fr)) * Math.PI) / 180;
+    const zMid = +(0.5 * (wheelMeta.wheel_fl.z + wheelMeta.wheel_fr.z)).toFixed(4);
+    const dScrub = Math.abs(wheelMeta.wheel_fl.z - wheelMeta.wheel_fr.z) / (2 * Math.max(Math.sin(yawRad), 1e-4));
+    const xAbs = +(0.5 * (Math.abs(wheelMeta.wheel_fl.x) + Math.abs(wheelMeta.wheel_fr.x)) + dScrub * (1 - Math.cos(yawRad))).toFixed(4);
+    wheelMeta.wheel_fl.x = xAbs;
+    wheelMeta.wheel_fr.x = -xAbs;
+    wheelMeta.wheel_fl.z = zMid;
+    wheelMeta.wheel_fr.z = zMid;
   }
 
   const meshes = [];
