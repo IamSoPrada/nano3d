@@ -1,6 +1,6 @@
 {
   "name": "@iamsopradayou/nano3d",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "publishConfig": {
     "access": "restricted"
@@ -113,6 +113,7 @@
     "build": "node tools/build-bundle.mjs",
     "gen-assets": "node tools/gen-test-assets.mjs",
     "convert": "node src/converter/cli.mjs",
+    "upgrade:n3d": "node tools/upgrade-n3d.mjs",
     "test": "node test/test-roundtrip.mjs",
     "test:wgsl": "node test/test-wgsl-ci.mjs",
     "test:chrome": "node test/test-wgsl-chrome.mjs",

@@ -52,7 +52,26 @@ export function packN3D(scene, options = {}) {
   const compiledMeshes = scene.meshes.map((m) =>
     compileMesh(m, m.skinIdx >= 0 ? scene.skins[m.skinIdx] : null, { ...options, materials })
   );
+  return serializeN3D({
+    compiledMeshes,
+    materials,
+    textures,
+    skins: scene.skins,
+    animations: scene.animations,
+    nodes: scene.nodes,
+    warnings: scene.warnings || [],
+  });
+}
 
+export function serializeN3D({
+  compiledMeshes,
+  materials,
+  textures,
+  skins = [],
+  animations = [],
+  nodes = [],
+  warnings = [],
+}) {
   const body = new BinWriter();
   const totalClusters = compiledMeshes.reduce((s, m) => s + m.clusters.length, 0);
   const totalPhys = compiledMeshes.reduce((s, m) => s + m.physCount, 0);
@@ -61,9 +80,9 @@ export function packN3D(scene, options = {}) {
   // 1. Body Header (32 bytes)
   body.u32(compiledMeshes.length);
   body.u32(materials.length);
-  body.u32(scene.skins.length);
-  body.u32(scene.animations.length);
-  body.u32(scene.nodes.length);
+  body.u32(skins.length);
+  body.u32(animations.length);
+  body.u32(nodes.length);
   body.u32(totalClusters);
   body.u32(totalPhys);
   body.u32(totalCorners);
@@ -152,7 +171,7 @@ export function packN3D(scene, options = {}) {
   }
 
   // 4. Skins
-  for (const sk of scene.skins) {
+  for (const sk of skins) {
     body.u16(sk.parents.length);
     body.u16(0);
     body.bytes(sk.parents);
@@ -164,7 +183,7 @@ export function packN3D(scene, options = {}) {
   }
 
   // 5. Animations
-  for (const an of scene.animations) {
+  for (const an of animations) {
     const nb = Buffer.from(an.name, 'utf8');
     body.u16(nb.length);
     body.u16(an.channels.length);
@@ -182,7 +201,7 @@ export function packN3D(scene, options = {}) {
   }
 
   // 6. Scene Nodes
-  for (const nd of scene.nodes) {
+  for (const nd of nodes) {
     body.i16(nd.meshIdx);
     body.i16(nd.skinIdx);
     body.i16(nd.parentIdx);
@@ -195,10 +214,11 @@ export function packN3D(scene, options = {}) {
   const rawBody = body.finish();
   const gzBody = zlib.gzipSync(rawBody, { level: 9 });
 
+  const texBlobOf = (t) => t.blob || t.bytes;
   // Outer .n3d v1 container
-  const out = new BinWriter(16 + gzBody.length + textures.length * 20 + textures.reduce((s, t) => s + t.blob.length, 0));
+  const out = new BinWriter(16 + gzBody.length + textures.length * 20 + textures.reduce((s, t) => s + texBlobOf(t).length, 0));
   out.u32(0x3144334e); // "N3D1"
-  const flags = 1 | (scene.skins.length ? 2 : 0) | (scene.animations.length ? 4 : 0);
+  const flags = 1 | (skins.length ? 2 : 0) | (animations.length ? 4 : 0);
   out.u32(flags);
   out.u32(gzBody.length);
   out.u32(textures.length);
@@ -207,21 +227,23 @@ export function packN3D(scene, options = {}) {
   // Texture table (20 bytes/entry): flags bit0=yuv444, bit1=hasAlpha
   let blobOffset = 16 + gzBody.length + textures.length * 20;
   for (const t of textures) {
+    const bl = texBlobOf(t);
+    const tFlags = t.flags !== undefined ? t.flags : ((t.yuv === '444' ? 1 : 0) | (t.hasAlpha ? 2 : 0));
     out.u16(t.width);
     out.u16(t.height);
     out.u8(t.codec);
     out.u8(t.usage);
-    out.u16((t.yuv === '444' ? 1 : 0) | (t.hasAlpha ? 2 : 0));
+    out.u16(tFlags);
     out.u32(blobOffset);
-    out.u32(t.blob.length);
+    out.u32(bl.length);
     out.u32(0);
-    blobOffset += t.blob.length;
+    blobOffset += bl.length;
   }
-  for (const t of textures) out.bytes(t.blob);
+  for (const t of textures) out.bytes(texBlobOf(t));
 
   const finalBuf = out.finish();
   const totalTris = compiledMeshes.reduce((s, m) => s + m.triCount, 0);
-  const texBytes = textures.reduce((s, t) => s + t.blob.length, 0);
+  const texBytes = textures.reduce((s, t) => s + texBlobOf(t).length, 0);
 
   return {
     buffer: finalBuf,
@@ -248,11 +270,11 @@ export function packN3D(scene, options = {}) {
         size: `${t.width}x${t.height}`,
         codec: ['avif', 'webp', 'png'][t.codec],
         usage: ['albedo', 'normalXY', 'orm'][t.usage],
-        yuv: t.yuv,
-        kb: +(t.blob.length / 1024).toFixed(2),
-        psnr_db: t.psnr,
+        yuv: t.yuv || ((t.flags & 1) ? '444' : '420'),
+        kb: +(texBlobOf(t).length / 1024).toFixed(2),
+        psnr_db: t.psnr ?? null,
       })),
-      warnings: scene.warnings || [],
+      warnings,
     },
   };
 }

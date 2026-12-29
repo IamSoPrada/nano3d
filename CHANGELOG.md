@@ -4,6 +4,38 @@ All notable changes to **Nano3D** (`@iamsopradayou/nano3d`) are documented in th
 
 > **License:** Proprietary Commercial License (All Rights Reserved) © 2026 Tarasevich Rustem. See [LICENSE](./LICENSE).
 
+## [1.1.1] - 2026-12-30
+
+### Added
+- **Backward-Compatible `.n3d v1` Extensions:**
+  - Full sRGB `emissiveTexture` (`map_Ke` in MTL) packing and GPU sampling across Core PBR resolve, `ImpostorPlugin`, and `TransparentPlugin` (encoded in upper `mFlags` bits `(emissiveTex + 1) << 3`, 100% compatible with existing `.n3d` files).
+  - Multi-skin & rigid scene-node animation channels via signed `skinIdx` (`0..127` skin index, `-1` rigid node; `0` in legacy `.n3d` files), enabling simultaneous multi-character GLBs and animated rigid props (doors, wheels).
+- **Resource Removal APIs & Asset Migration Tooling:**
+  - `engine.removePointLight(id)`, `engine.clearPointLights()`, `particles.removeEmitter(em)`, `particles.clearEmitters()`, `impostors.freeMesh(meshId)`, and `engine.resize(cssWidth?, cssHeight?)`.
+  - Lossless in-place `.n3d` asset upgrader (`tools/upgrade-n3d.mjs` / `npm run upgrade:n3d`) that rebuilds MikkTSpace tangents and boundary-protected QEM `LOD1/LOD2` directly from `LOD0` while preserving embedded AVIF blobs byte-for-byte (`0.00 dB` generation loss); all 9 **Nano Horizon** `.n3d` packs upgraded.
+  - Fast headless Chrome WebGPU WGSL shader & pipeline compilation audit (`npm run test:wgsl`, wired into GitHub Actions CI) + 22 deterministic regression checks in `npm test`.
+
+### Fixed
+- **Converter (`src/converter/`):**
+  - Corrected MikkTSpace/glTF tangent handedness (`+V` down vs OpenGL `+G` up) for models without `TANGENT`.
+  - Ignored `metallicRoughnessTexture` R-channel when `occlusionTexture` is absent (`R = 255` per glTF 2.0 spec) so ambient light never drops to zero; zeroed `emissiveFactor` when a referenced `emissiveTexture` is unreadable.
+  - Protected open boundaries of `doubleSided: true` foliage/cards during Half-Edge QEM `LOD1` & `LOD2` simplification (`25×` silhouette boundary quadric on canonical front sheet, `0` inverted backface normals).
+  - Preserved reflection sign (`det < 0 -> sx = -sx`) and unit quaternion normalization when decomposing mirrored glTF `matrix` transforms.
+- **Core Micro-Kernel (`src/engine/`, `21.99 KB gzip` / `19.48 KB brotli` / `0 B WASM`):**
+  - Non-uniform & negative scale safe cluster backface-cone guard, automatic triangle winding flip (`det(M) < 0`), and signed cofactor normal matrix in `SHADER_CORE`.
+  - Zenith sun shadow safety (`sunDir = [0, 1, 0]`), IEC 61966-2-1 linear→sRGB encoding in SDR output, `premultiplyAlpha: 'none'` on texture upload (eliminating dark foliage fringes), and bounded atomic clamping on all indirect draw/cull queues (`>16,384` alpha-mask clusters safe).
+  - `SceneSoA` pre-first-keyframe clamping, smooth crossfade-out from finished one-shot (`loop: false`) clips without frame-0 snap, and standalone `playOverlay` playback without an active base clip.
+  - `unloadAsset` now preserves custom `registerMesh` geometry and remaining assets' impostor slots while recycling unloaded impostor slots; `dispose()` no longer triggers `onDeviceLost`; CSS-less canvases no longer grow across `resize()` calls at `DPR > 1`.
+- **Modern Game Pack & DevTools (`src/modules/`):**
+  - `ImpostorPlugin`: eliminated double-gamma darkening in `bake_fs`, added IEC sRGB SDR output, cofactor normal matrix, and slot recycling.
+  - `GPUBlockCompressor`: loaded all 16 silicon-verified Khronos OpenGL ES 3.0 Table C.12 EAC modifier tables for ETC2 (`avg 40.39 dB / min 36.30 dB` hardware PSNR on Apple Metal).
+  - `CapsuleController`: adaptive sub-stepping + swept vertical AABB CCD (`0/50` tunneling through `0.2 m` slabs from `10 m @ 20 FPS` and `40 m @ 60 FPS`).
+  - `PostFXPlugin`: IEC sRGB encoding on `tonemap: 'aces'` and visible `contactShadows` when `gtao: false`.
+  - `ParticlePlugin`: FPS-independent spawn probability & drag, configurable `floorY` (`null` by default), and distance-invariant linear view-space soft depth fade (`softDistance`).
+  - `QualityPlugin`: CPU-bottleneck and 30 Hz VSync-cap detection/rollback so Adaptive DRS never spirals to `minScale` when GPU has headroom.
+  - `GIPlugin`: close-range (`< 0.9 m` down to `< 1 mm` at 1080p/4K) derivative scaling in normal reconstruction and physical receiver-albedo modulation on reflected indirect bounce.
+  - `InspectorPlugin`: translated entire UI to English matching TypeScript definitions and documentation.
+
 ## [1.1.0] - 2026-12-29
 
 ### Added
