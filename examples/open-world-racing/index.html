@@ -185,20 +185,24 @@
     </div>
 
     <div class="race-dialog-body">
-      <section class="race-opt-card" aria-label="Режим высокой оптимизации">
-        <label class="race-opt-head" for="optHighOpt">
+      <section class="race-opt-card" aria-labelledby="qualityCardTitle">
+        <div class="race-opt-head">
           <div class="race-opt-title-wrap">
-            <span class="race-opt-title">Высокая оптимизация (High Optimization)</span>
-            <span id="optHighOptBadge" class="race-opt-badge mono">ВКЛ · 60 FPS</span>
+            <h3 id="qualityCardTitle" class="race-opt-title">Качество графики</h3>
+            <span id="optQualityBadge" class="race-opt-badge mono" data-mode="balanced">Авто · 70% · Авто DRS</span>
           </div>
-          <input id="optHighOpt" type="checkbox" checked class="race-check" />
-        </label>
-        <p class="race-opt-summary">Сохраняет все AAA-эффекты (волны, лужи, 3D-траву, GI, тени и Bloom), ускоряя GPU в 3–4× на экранах Retina / 4K:</p>
+        </div>
+        <div class="race-preset-seg" role="radiogroup" aria-label="Пресет качества графики">
+          <button type="button" class="race-preset-btn" role="radio" aria-checked="true" data-active="true" data-quality-preset="auto">Авто</button>
+          <button type="button" class="race-preset-btn" role="radio" aria-checked="false" data-active="false" data-quality-preset="performance">Произв.</button>
+          <button type="button" class="race-preset-btn" role="radio" aria-checked="false" data-active="false" data-quality-preset="balanced">Баланс</button>
+          <button type="button" class="race-preset-btn" role="radio" aria-checked="false" data-active="false" data-quality-preset="ultra">Ультра</button>
+        </div>
+        <p id="optQualitySummary" class="race-opt-summary mono">Умный Retina DRS · быстрый GI (1/4) + 3-tap PCF + 2-step GTAO</p>
         <ul class="race-opt-list">
-          <li><strong>Умный DRS на Retina:</strong> масштаб <span class="mono">70%</span> при HiDPI 2× (~2K + FXAA вместо 5+ Мп) — в 2× меньше пикселей при чёткой картинке.</li>
-          <li><strong>Ускоренный Multi-Bounce GI (×8):</strong> расчёт в 1/4 разрешения + 24 шага трассировки с темпоральным накоплением и À-Trous денойзером.</li>
-          <li><strong>Быстрый террейн и асфальт (×3.5):</strong> аппаратный 3-tap PCF теней, пропуск FBM-облаков на матовом грунте, однопроходный anti-tiling вдали и умный лимит фонарей.</li>
-          <li><strong>Адаптивные трава, небо, океан и GTAO:</strong> плавное разрежение 3D-травы вдали (26–72 м), 3-октавные облака, ранний отсев тумана, упрощённая рябь/пена вдали и быстрый 2-шаговый GTAO.</li>
+          <li><strong>Авто / Баланс:</strong> сохраняет все AAA-эффекты (волны, лужи, 3D-траву, GI, тени и Bloom) с ускоренными шейдерами и Retina DRS.</li>
+          <li><strong>Производительность:</strong> максимальный запас FPS на встроенной графике (агрессивный DRS и ранний QEM LOD).</li>
+          <li><strong>Ультра:</strong> 100% нативное разрешение, 48-шаговый Multi-Bounce GI, 5-октавные облака и полный GTAO.</li>
         </ul>
       </section>
 
@@ -221,6 +225,11 @@
             <option value="3">Каскады теней (CSM × 3)</option>
             <option value="1">Кластеры (VisBuffer ID)</option>
           </select>
+        </label>
+
+        <label class="race-setting-row" for="optAdaptiveDRS">
+          <span>Адаптивный DRS (удержание 60 FPS)</span>
+          <input id="optAdaptiveDRS" type="checkbox" checked class="race-check" />
         </label>
 
         <label class="race-setting-row" for="optDRS">

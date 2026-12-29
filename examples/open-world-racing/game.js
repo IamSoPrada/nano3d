@@ -2,9 +2,9 @@
  * NANO HORIZON — AAA Open-World 3D Racing Game on Nano3D (WebGPU).
  *
  * Full-Detail Edition:
- * - 4-Car Dream Garage (`G`): Ferrari 458 Italia (359k tris), Lamborghini Aventador (217k tris),
- *   Khronos Concept GT (213k tris), Nano GT-R Prototype — ALL zero-WASM `.n3d`!
- * - Real 6-Vehicle City Traffic Fleet: Police, Taxi, Luxury SUV, Sports Sedan, Hatchback, Sport Truck!
+ * - 4-Car Dream Garage (`G`): Ferrari 458 Italia, Lamborghini Aventador,
+ *   Porsche 911 (930) Turbo, BMW M4 Competition — ALL zero-WASM `.n3d`!
+ * - Real 5-Vehicle CC-BY-4.0 City Traffic Fleet with 4 independently spinning & steering wheels!
  * - Hyper-Detailed Multi-Biome Open World: Concrete Urban Downtown + Golden Beach + Red Canyon + Alpine Forest,
  *   Multi-Tier Skyscrapers, Hotels, Billboards, Traffic Lights, Steel Guardrails, Curve Chevrons,
  *   Coastal Suspension Bridge Pylons, Cat's-Eye Highway Studs & Alpha-Cutout Organic Pines/Palms!
@@ -83,7 +83,22 @@ const CAMERA_MODES = [
 ];
 
 const DENSITY_OPTIONS = { standard: 'standard', high: 'high', ultra: 'ultra' };
+const QUALITY_PRESETS = {
+  auto:        { label: 'Авто',   banner: 'Качество: Авто',               desc: 'Умный Retina DRS + быстрые шейдеры GI/Террейн/Небо/GTAO' },
+  performance: { label: 'Произв.', banner: 'Качество: Производительность', desc: 'Максимум FPS · Агрессивный DRS и ранний QEM LOD' },
+  balanced:    { label: 'Баланс', banner: 'Качество: Баланс',             desc: 'Retina DRS + быстрые шейдеры GI/Террейн/Небо/GTAO' },
+  ultra:       { label: 'Ультра', banner: 'Качество: Ультра',             desc: '100% нативное разрешение · 48-шаговый GI · 5-окт. облака' },
+};
 const BEST_LAP_KEY = 'nano_horizon_best_lap_s';
+const QUALITY_PRESET_KEY = 'nano_horizon_quality_preset';
+const ADAPTIVE_DRS_KEY = 'nano_horizon_adaptive_drs';
+
+function readStoredString(key, fallback) {
+  try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; }
+}
+function writeStoredString(key, value) {
+  try { localStorage.setItem(key, value); } catch {}
+}
 
 function formatTime(sec) {
   const m = Math.floor(sec / 60);
@@ -272,6 +287,54 @@ async function main() {
     camera: { fov: 60, near: 0.2, far: 1650, mode: 'fps' },
   });
 
+  let manualDRSOverride = false;
+  const syncQualityUI = (st) => {
+    if (!st) return;
+    const presetMeta = QUALITY_PRESETS[st.preset] || QUALITY_PRESETS.auto;
+    const resolvedMeta = QUALITY_PRESETS[st.resolvedPreset] || QUALITY_PRESETS.balanced;
+    const scalePct = Math.round(st.renderScale * 100);
+
+    document.querySelectorAll('[data-quality-preset]').forEach((btn) => {
+      const active = btn.dataset.qualityPreset === st.preset;
+      btn.setAttribute('aria-checked', String(active));
+      btn.dataset.active = String(active);
+    });
+
+    const badge = $('optQualityBadge');
+    if (badge) {
+      badge.dataset.mode = st.resolvedPreset;
+      const drsMode = manualDRSOverride ? 'Ручной' : (st.adaptiveDRS ? 'Авто DRS' : 'Фикс');
+      const presetLabel = st.preset === 'auto' ? `Авто (${resolvedMeta.label})` : presetMeta.label;
+      badge.textContent = `${presetLabel} · ${scalePct}% · ${drsMode}`;
+    }
+
+    const summary = $('optQualitySummary');
+    if (summary) {
+      const dprText = st.isHiDPI ? `HiDPI ${st.dpr.toFixed(1).replace(/\.0$/, '')}×` : `Стандарт ${st.dpr.toFixed(1).replace(/\.0$/, '')}×`;
+      const shaderText = st.fastMode ? 'быстрый GI (1/4) + 3-tap PCF + 2-step GTAO' : '48-шаговый GI (1/2) + 5-окт. облака + полный GTAO';
+      const lodPx = engine.renderer.lodErrorPx.toFixed(1);
+      summary.textContent = `Экран ${dprText} · ${shaderText} · LOD ${lodPx} px`;
+    }
+
+    const drsInput = $('optDRS');
+    if (drsInput) drsInput.value = String(st.renderScale);
+    const drsVal = $('optDRSVal');
+    if (drsVal) drsVal.textContent = `${scalePct}%`;
+    const adaptiveChk = $('optAdaptiveDRS');
+    if (adaptiveChk) adaptiveChk.checked = st.adaptiveDRS;
+  };
+
+  // Register QualityPlugin FIRST so renderScale & fastMode apply before screen-sized GPU targets are allocated!
+  const storedPreset = readStoredString(QUALITY_PRESET_KEY, 'auto');
+  const initialPreset = QUALITY_PRESETS[storedPreset] ? storedPreset : 'auto';
+  const storedAdaptive = readStoredString(ADAPTIVE_DRS_KEY, '1');
+  const initialAdaptiveDRS = storedAdaptive !== '0';
+  const qualityPlugin = await engine.use(new QualityPlugin({
+    preset: initialPreset,
+    adaptiveDRS: initialAdaptiveDRS,
+    onChange: syncQualityUI,
+  }));
+
   const compressor = await engine.use(new GPUBlockCompressor({ format: 'auto' }));
   await engine.use(new CSMPlugin({ mapSize: 1536, splits: [22, 76, 210] }));
   const impostors = await engine.use(new ImpostorPlugin({ grid: 8, atlasSize: 1024, maxSlots: 14 }));
@@ -281,11 +344,17 @@ async function main() {
   const oceanWater = await engine.use(new OceanWaterPlugin('sunset'));
   await engine.use(new TransparentPlugin({ maxClusters: 32768 }));
   const particles = await engine.use(new ParticlePlugin({ maxParticles: 8192 }));
-  const giPlugin = await engine.use(new GIPlugin({ radius: 13.0, intensity: 0.98, multiBounce: 0.55 }));
+  const giPlugin = await engine.use(new GIPlugin({
+    radius: 13.0, intensity: 0.98, multiBounce: 0.55, fastMode: qualityPlugin.fastMode,
+  }));
   const postfx = await engine.use(new PostFXPlugin({
-    gtao: true, contactShadows: true, bloom: true, bloomThreshold: 1.08, bloomIntensity: 0.34, tonemap: 'agx', fxaa: true,
+    gtao: true, contactShadows: true, bloom: true, bloomThreshold: 1.08, bloomIntensity: 0.34,
+    tonemap: 'agx', fxaa: true, fastMode: qualityPlugin.fastMode,
   }));
   const inspector = await engine.use(new InspectorPlugin({ open: false, hotkey: 'F1' }));
+  // Sync custom world plugins (terrain/grass/sky/ocean) immediately before the first frame
+  qualityPlugin.setFastMode(qualityPlugin.fastMode);
+  syncQualityUI(qualityPlugin.getState());
   const audio3d = new Audio3D();
   const racingAudio = new RacingAudio(audio3d);
   const speedFx = new SpeedLinesFX(speedFxCanvas);
@@ -732,43 +801,49 @@ async function main() {
   $('optPuddles')?.addEventListener('change', (e) => { terrainRoad.setPuddlesEnabled(e.target.checked); });
   $('optOcean')?.addEventListener('change', (e) => { oceanWater.enabled = e.target.checked; });
   $('optDebug').addEventListener('change', (e) => { engine.renderer.debugMode = Number(e.target.value) || 0; });
-  $('optDRS').addEventListener('input', (e) => {
-    const s = Number(e.target.value);
-    qualityPlugin.setAdaptiveDRS(false);
-    $('optDRSVal').textContent = `${Math.round(s * 100)}%`;
-    engine.renderer.setRenderScale(s);
-  });
-
-  // High Optimization Mode powered directly by Nano3D's `@iamsopradayou/nano3d/quality` QualityPlugin!
-  const syncQualityUI = (st) => {
-    const optChk = $('optHighOpt');
-    if (optChk) optChk.checked = st.fastMode;
-    const badge = $('optHighOptBadge');
-    if (badge) {
-      badge.dataset.active = String(st.fastMode);
-      badge.textContent = st.fastMode ? `ВКЛ · DRS ${Math.round(st.renderScale * 100)}%` : 'ВЫКЛ · Ультра';
+  // Quality presets & Adaptive DRS controls powered by `@iamsopradayou/nano3d/quality`
+  const setQualityPreset = (preset, notify = false) => {
+    const valid = QUALITY_PRESETS[preset] ? preset : 'auto';
+    manualDRSOverride = false;
+    writeStoredString(QUALITY_PRESET_KEY, valid);
+    const st = qualityPlugin.setPreset(valid);
+    if (notify) {
+      const meta = QUALITY_PRESETS[valid];
+      showBanner(meta.banner, `DRS ${Math.round(st.renderScale * 100)}% · ${meta.desc}`, 2.1);
     }
-    const drsInput = $('optDRS');
-    if (drsInput) drsInput.value = String(st.renderScale);
-    const drsVal = $('optDRSVal');
-    if (drsVal) drsVal.textContent = `${Math.round(st.renderScale * 100)}%`;
+    return st;
   };
-  const qualityPlugin = await engine.use(new QualityPlugin({
-    preset: 'auto',
-    adaptiveDRS: false, // Keep deterministic scale unless user opts into dynamic DRS
-    onChange: syncQualityUI,
-  }));
-  const applyHighOptimization = (enabled, notify = false) => {
-    const st = qualityPlugin.setPreset(enabled ? 'balanced' : 'ultra');
+  const setAdaptiveDRS = (enabled, notify = false) => {
+    const next = !!enabled;
+    if (next) manualDRSOverride = false;
+    writeStoredString(ADAPTIVE_DRS_KEY, next ? '1' : '0');
+    qualityPlugin.setAdaptiveDRS(next);
+    const st = qualityPlugin.getState();
+    syncQualityUI(st);
     if (notify) {
       showBanner(
-        st.fastMode ? 'Высокая оптимизация: ВКЛ' : 'Высокая оптимизация: ВЫКЛ (Ультра)',
-        st.fastMode ? `Retina DRS ${Math.round(st.renderScale * 100)}% · Быстрый GI/Террейн/Небо/GTAO` : 'Полное 100% нативное разрешение и 48-шаговый GI',
-        2.0,
+        next ? 'Адаптивный DRS: ВКЛ' : 'Адаптивный DRS: ВЫКЛ',
+        next ? `Автоподстройка масштаба под ${st.targetFps} FPS` : `Зафиксирован масштаб ${Math.round(st.renderScale * 100)}%`,
+        1.8,
       );
     }
+    return st;
   };
-  $('optHighOpt')?.addEventListener('change', (e) => applyHighOptimization(e.target.checked, true));
+  const applyHighOptimization = (enabled, notify = false) => setQualityPreset(enabled ? 'balanced' : 'ultra', notify);
+
+  document.querySelectorAll('[data-quality-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => setQualityPreset(btn.dataset.qualityPreset, true));
+  });
+  $('optAdaptiveDRS')?.addEventListener('change', (e) => setAdaptiveDRS(e.target.checked, true));
+  $('optDRS').addEventListener('input', (e) => {
+    const s = Number(e.target.value);
+    manualDRSOverride = true;
+    writeStoredString(ADAPTIVE_DRS_KEY, '0');
+    qualityPlugin.setAdaptiveDRS(false);
+    engine.renderer.setRenderScale(s);
+    syncQualityUI(qualityPlugin.getState());
+  });
+  syncQualityUI(qualityPlugin.getState());
 
   const syncSizes = () => {
     engine.resize();
@@ -999,15 +1074,17 @@ async function main() {
       elPerfDraws.textContent = `${st.drawCalls}+${st.shadowDrawCalls}sh dc`;
       if (lastBestHint === 0) {
         lastBestHint = 1;
-        $('optPackStats').textContent = `Мир (Poly Haven PBR + 13 20k моделей) + 3 суперкара + 5 20k трафик-авто (${(totalAssetsBytes / 1048576).toFixed(2)} МБ) · VRAM: ${st.vramTexturesMB} МБ (${st.texFormat}, −${st.vramSavedMB} МБ)`;
+        $('optPackStats').textContent = `Мир (Poly Haven PBR + 13 20k моделей) + 4 суперкара + 5 трафик-авто (${(totalAssetsBytes / 1048576).toFixed(2)} МБ) · VRAM: ${st.vramTexturesMB} МБ (${st.texFormat}, −${st.vramSavedMB} МБ)`;
       }
     }
   });
 
   window.__NANO_HORIZON__ = {
-    engine, car, traffic, raceState, terrainRoad, grassField, skyPlugin, oceanWater, giPlugin, postfx, impostors, particles, inspector, compressor, garageCars, racingAudio,
+    engine, car, traffic, raceState, terrainRoad, grassField, skyPlugin, oceanWater, giPlugin, postfx, qualityPlugin, impostors, particles, inspector, compressor, garageCars, racingAudio,
     applyTimePreset,
     applyHighOptimization,
+    setQualityPreset,
+    setAdaptiveDRS,
     selectGarageCar,
     setCameraMode: (i) => { camIdx = i % CAMERA_MODES.length; $('btnCamLabel').textContent = CAMERA_MODES[camIdx].label; },
     startRace: () => toggleRace(true),

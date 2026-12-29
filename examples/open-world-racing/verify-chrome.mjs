@@ -190,27 +190,73 @@ async function main() {
       lod0: telUltra.stats.lod0, lod1: telUltra.stats.lod1, lod2: telUltra.stats.lod2, impostors: telUltra.stats.impostors,
     }));
 
-    // 4. Native <dialog> & Responsive Viewport Sweep (320, 393, 728, 1280)
+    // 6. Native <dialog>, QualityPlugin Presets / Adaptive DRS & Responsive Viewport Sweep (320, 393, 728, 1280)
     await evalJS('window.__NANO_HORIZON__.inspector.toggle(false); document.getElementById("settingsDialog").showModal();');
     await new Promise((r) => setTimeout(r, 250));
     const dlgOpen = await evalJS('document.getElementById("settingsDialog").open');
-    await evalJS('document.getElementById("settingsDialog").close();');
-    const dlgClosed = await evalJS('!document.getElementById("settingsDialog").open');
+
+    const qualityCheck = await evalJS(`(() => {
+      const H = window.__NANO_HORIZON__;
+      const q = H.qualityPlugin;
+      const allFast = () => [H.giPlugin, H.postfx, H.terrainRoad, H.grassField, H.skyPlugin, H.oceanWater].every((p) => p.fastMode);
+      const allFull = () => [H.giPlugin, H.postfx, H.terrainRoad, H.grassField, H.skyPlugin, H.oceanWater].every((p) => !p.fastMode);
+
+      const initSt = q.getState();
+      const initFastOk = initSt.preset === 'auto' && initSt.fastMode === true && initSt.adaptiveDRS === true && allFast();
+
+      document.querySelector('[data-quality-preset="performance"]').click();
+      const perfSt = q.getState();
+      const perfOk = perfSt.preset === 'performance' && perfSt.fastMode === true && Math.abs(H.engine.renderer.lodErrorPx - 3.2) < 0.01 && allFast();
+
+      document.querySelector('[data-quality-preset="ultra"]').click();
+      const ultraSt = q.getState();
+      const ultraOk = ultraSt.preset === 'ultra' && ultraSt.fastMode === false && Math.abs(ultraSt.renderScale - 1.0) < 0.01 && allFull();
+
+      const drsEl = document.getElementById('optDRS');
+      drsEl.value = '0.8';
+      drsEl.dispatchEvent(new Event('input', { bubbles: true }));
+      const manualSt = q.getState();
+      const badgeText = document.getElementById('optQualityBadge')?.textContent || '';
+      const manualOk = manualSt.adaptiveDRS === false
+        && Math.abs(manualSt.renderScale - 0.8) < 0.01
+        && document.getElementById('optAdaptiveDRS')?.checked === false
+        && badgeText.includes('80%') && badgeText.includes('Ручной');
+
+      // Restore default Auto + Adaptive DRS
+      document.querySelector('[data-quality-preset="auto"]').click();
+      H.setAdaptiveDRS(true, false);
+      return { initFastOk, perfOk, ultraOk, manualOk, badgeText, restored: q.getState() };
+    })()`);
 
     const overflowIssues = [];
     for (const vw of [320, 393, 728, 1280]) {
       await cdp.send('Emulation.setDeviceMetricsOverride', { width: vw, height: 800, deviceScaleFactor: 1, mobile: vw < 500 });
       await new Promise((r) => setTimeout(r, 150));
-      const ov = await evalJS('({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth })');
+      const ov = await evalJS(`(() => {
+        const dlgBody = document.querySelector('#settingsDialog .race-dialog-body');
+        return {
+          sw: document.documentElement.scrollWidth,
+          cw: document.documentElement.clientWidth,
+          dsw: dlgBody ? dlgBody.scrollWidth : 0,
+          dcw: dlgBody ? dlgBody.clientWidth : 0,
+        };
+      })()`);
       if (ov.sw > ov.cw) overflowIssues.push(`vw=${vw}: scrollWidth=${ov.sw} > clientWidth=${ov.cw}`);
+      if (ov.dsw > ov.dcw + 1) overflowIssues.push(`vw=${vw} dialog: scrollWidth=${ov.dsw} > clientWidth=${ov.dcw}`);
     }
 
-    console.log('5) Dialog & Responsive Sweep:', { dlgOpen, dlgClosed, overflowIssues, errors });
+    await evalJS('document.getElementById("settingsDialog").close();');
+    const dlgClosed = await evalJS('!document.getElementById("settingsDialog").open');
+
+    console.log('6) QualityPlugin, Dialog & Responsive Sweep:', { dlgOpen, dlgClosed, qualityCheck, overflowIssues, errors });
     console.log('Screenshots saved:', [shot1, shot2, shot3, shot4]);
 
     if (errors.length > 0) throw new Error(`Runtime/WebGPU errors:\n${errors.join('\n')}`);
     if (telSunset.speedKmh < 120) throw new Error(`Supercar did not accelerate properly (${telSunset.speedKmh} km/h)`);
     if (!dlgOpen || !dlgClosed) throw new Error('Settings <dialog> open/close failed');
+    if (!qualityCheck.initFastOk || !qualityCheck.perfOk || !qualityCheck.ultraOk || !qualityCheck.manualOk) {
+      throw new Error(`QualityPlugin UI/sync check failed: ${JSON.stringify(qualityCheck)}`);
+    }
     if (overflowIssues.length > 0) throw new Error(`Responsive overflow: ${overflowIssues.join(', ')}`);
     console.log('\nALL NANO HORIZON CHROME WEBGPU CHECKS PASSED!');
   } finally {
