@@ -16,7 +16,16 @@
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+
+// Internal maintainer-only files excluded from the commercial subscriber release tree
+const RELEASE_EXCLUDE = [
+  'AGENTS.md',
+  'CLAUDE.md',
+  'GEMINI.md',
+  '.github/copilot-instructions.md',
+];
 
 const args = process.argv.slice(2);
 const flags = {
@@ -89,6 +98,23 @@ function getCommitMeta(commitSha) {
   return { an, ae, ad, cn, ce, cd, message };
 }
 
+function buildReleaseTree(commitSha) {
+  const tmpIndex = path.join(
+    os.tmpdir(),
+    `nano3d-release-idx-${process.pid}-${Math.random().toString(36).slice(2)}`
+  );
+  try {
+    const env = { ...process.env, GIT_INDEX_FILE: tmpIndex };
+    run('git', ['read-tree', `${commitSha}^{tree}`], { env });
+    run('git', ['rm', '--cached', '--ignore-unmatch', '-q', '--', ...RELEASE_EXCLUDE], { env });
+    return run('git', ['write-tree'], { env });
+  } finally {
+    try {
+      fs.unlinkSync(tmpIndex);
+    } catch {}
+  }
+}
+
 function createTreeCommit(treeSha, parentSha, meta, overrideMessage = null) {
   const cmdArgs = ['commit-tree', treeSha];
   if (parentSha) cmdArgs.push('-p', parentSha);
@@ -149,7 +175,7 @@ function main() {
   const originSlug = parseGitHubSlug(originUrl);
   const releaseSlug = parseGitHubSlug(releaseUrl);
   const headSha = run('git', ['rev-parse', 'HEAD']);
-  const headTree = run('git', ['rev-parse', 'HEAD^{tree}']);
+  const headReleaseTree = buildReleaseTree(headSha);
 
   // Circuit breaker: ensure HEAD is strictly proprietary
   assertProprietaryLicense('HEAD');
@@ -175,21 +201,21 @@ function main() {
         ? `Release ${flags.releaseTag} — Nano3D WebGPU 3D Engine (Commercial)`
         : `Initial commercial release — Nano3D WebGPU 3D Engine`);
     console.log(`  Bootstrapping clean orphan root commit on ${flags.releaseRemote}/${flags.branch}...`);
-    newReleaseTip = createTreeCommit(headTree, null, meta, rootMsg);
-    console.log(`  Created orphan root commit ${newReleaseTip.slice(0, 7)} (0 parents, tree ${headTree.slice(0, 7)})`);
+    newReleaseTip = createTreeCommit(headReleaseTree, null, meta, rootMsg);
+    console.log(`  Created orphan root commit ${newReleaseTip.slice(0, 7)} (0 parents, tree ${headReleaseTree.slice(0, 7)})`);
     if (!flags.dryRun) {
       runInherit('git', ['push', flags.releaseRemote, `${newReleaseTip}:refs/heads/${flags.branch}`]);
     }
   } else {
     const releaseTree = run('git', ['rev-parse', `${releaseTip}^{tree}`]);
-    if (releaseTree === headTree) {
+    if (releaseTree === headReleaseTree) {
       console.log(`  ${flags.releaseRemote}/${flags.branch} (${releaseTip.slice(0, 7)}) is already up to date with HEAD.`);
     } else {
-      // Find most recent dev commit on first-parent chain whose tree matches releaseTip's tree
+      // Find most recent dev commit on first-parent chain whose filtered release tree matches releaseTip's tree
       const recentCommits = run('git', ['rev-list', '--first-parent', '-n', '500', 'HEAD']).split('\n').filter(Boolean);
       let baseDevCommit = null;
       for (const sha of recentCommits) {
-        if (run('git', ['rev-parse', `${sha}^{tree}`]) === releaseTree) {
+        if (buildReleaseTree(sha) === releaseTree) {
           baseDevCommit = sha;
           break;
         }
@@ -199,14 +225,20 @@ function main() {
         const toReplay = run('git', ['rev-list', '--first-parent', '--reverse', `${baseDevCommit}..HEAD`])
           .split('\n')
           .filter(Boolean);
-        console.log(`  Replaying ${toReplay.length} clean commit(s) onto ${flags.releaseRemote}/${flags.branch} (${releaseTip.slice(0, 7)})...`);
+        console.log(`  Checking ${toReplay.length} dev commit(s) for replay onto ${flags.releaseRemote}/${flags.branch} (${releaseTip.slice(0, 7)})...`);
         let parent = releaseTip;
+        let prevTree = releaseTree;
         for (const sha of toReplay) {
           assertProprietaryLicense(sha);
-          const tree = run('git', ['rev-parse', `${sha}^{tree}`]);
+          const tree = buildReleaseTree(sha);
           const meta = getCommitMeta(sha);
-          parent = createTreeCommit(tree, parent, meta);
           const subject = meta.message.split('\n')[0];
+          if (tree === prevTree) {
+            console.log(`    ~ skipped internal-only commit ${sha.slice(0, 7)}  ${subject}`);
+            continue;
+          }
+          parent = createTreeCommit(tree, parent, meta);
+          prevTree = tree;
           console.log(`    + ${parent.slice(0, 7)}  ${subject}`);
         }
         newReleaseTip = parent;
@@ -214,11 +246,11 @@ function main() {
         // Fallback when dev history was amended/rebased: append clean snapshot on top of releaseTip
         console.log(`  Dev base commit not found (rebased/amended); appending clean tree snapshot onto ${releaseTip.slice(0, 7)}...`);
         const meta = getCommitMeta(headSha);
-        newReleaseTip = createTreeCommit(headTree, releaseTip, meta);
+        newReleaseTip = createTreeCommit(headReleaseTree, releaseTip, meta);
         console.log(`    + ${newReleaseTip.slice(0, 7)}  ${meta.message.split('\n')[0]}`);
       }
 
-      if (!flags.dryRun) {
+      if (!flags.dryRun && newReleaseTip !== releaseTip) {
         runInherit('git', ['push', flags.releaseRemote, `${newReleaseTip}:refs/heads/${flags.branch}`]);
       }
     }
