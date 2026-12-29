@@ -18,10 +18,10 @@ All numbers below were measured on real **Google Chrome (Apple Silicon Metal Web
 
 ### 1. Bundle & Game Download Size (Zero WASM!)
 
-| Package / Payload | **Nano3D Core** | **Nano3D Full Modern Pack** *(all 9 runtime modules)* | **Three.js WebGL + GLTF** (`r188`) | **Three.js WebGPU + GLTF** (`r188`) |
+| Package / Payload | **Nano3D Core** | **Nano3D Full Modern Pack** *(all 10 runtime modules)* | **Three.js WebGL + GLTF** (`r188`) | **Three.js WebGPU + GLTF** (`r188`) |
 |---|---:|---:|---:|---:|
-| **Engine JS (gzip)** | **21.97 KB** | **46.13 KB** | 203.06 KB *(9.2× larger)* | 322.69 KB *(**14.7× / 7.0× larger**)* |
-| **Engine JS (brotli)** | **19.37 KB** | **37.96 KB** | — | — |
+| **Engine JS (gzip)** | **21.97 KB** | **47.14 KB** | 203.06 KB *(9.2× larger)* | 322.69 KB *(**14.7× / 6.9× larger**)* |
+| **Engine JS (brotli)** | **19.37 KB** | **38.86 KB** | — | — |
 | **WASM Decoders (Draco/Basis)** | **0 B** | **0 B** | +150–450 KB *(when using Draco/KTX2)* | +150–450 KB *(when using Draco/KTX2)* |
 | **Scene Assets** *(6 meshes × 3 LODs + 14 × 512² PBR + 2 anims)* | **116.93 KB** (`.n3d`) | **116.93 KB** (`.n3d`) | 1,021.5 KB raw / 808.0 KB gz (uncompressed `.glb`) | 1,021.5 KB raw / 808.0 KB gz (uncompressed `.glb`) |
 | **Total Game Download (gzip)** | **138.9 KB** | **162.7 KB** | **1,011.1 KB** *(6.2×–7.3× larger)* | **1,130.7 KB** *(**6.9×–8.1× larger**)* |
@@ -83,7 +83,8 @@ Import only the core micro-kernel (`21.98 KB gz`) or compose any combination of 
 |---|---|---:|---|
 | `@iamsopradayou/nano3d` | `createEngine`, `Nano3D`, `SceneSoA`, `Camera`, `Input` | **21.98 / 19.47 KB** | WebGPU Mega-Buffer, Two-Phase Reverse-Z Hi-Z VisBuffer, Analytic GGX PBR, Alpha-Mask, QEM LOD GPU selection, Animation Blending + Upper/Lower Body Masks + Events + Bone Recycling |
 | `@iamsopradayou/nano3d/csm` | `CSMPlugin` | **0.75 / 0.66 KB** | 3-Cascade texel-snapped Directional Shadow Array (`1536² × 3`) + 8-tap rotated Vogel-disk PCF |
-| `@iamsopradayou/nano3d/audio` | `Audio3D` | **0.80 / 0.71 KB** | WebAudio 3D HRTF spatial sound + camera listener sync + procedural synth SFX |
+| `@iamsopradayou/nano3d/quality` | `QualityPlugin` | **1.13 / 1.05 KB** | Retina/HiDPI smart presets (`auto`/`performance`/`balanced`/`ultra`) + Adaptive 60 FPS DRS + plugin `fastMode` broadcast |
+| `@iamsopradayou/nano3d/audio` | `Audio3D` | **1.04 / 0.92 KB** | WebAudio 3D HRTF spatial sound + camera listener sync + procedural synth SFX |
 | `@iamsopradayou/nano3d/physics` | `SpatialWorld`, `CapsuleController`, `syncRigidBodiesToSoA` | **0.95 / 0.87 KB** | Zero-WASM 3D character controller (gravity, jump, coyote time, wall slide, auto stair step-up) + Rapier/Jolt bridge |
 | `@iamsopradayou/nano3d/particles` | `ParticlePlugin` | **3.35 / 3.10 KB** | 100% GPU Compute particle system up to 100k live particles (`burst()`, curl swirl, bounce, soft Reverse-Z depth fade, HDR glow) |
 | `@iamsopradayou/nano3d/transparent` | `TransparentPlugin` | **3.49 / 3.20 KB** | Weighted Blended OIT (McGuire & Bavoil) for glass, water, energy shields & skinned holograms — zero CPU sorting |
@@ -92,7 +93,7 @@ Import only the core micro-kernel (`21.98 KB gz`) or compose any combination of 
 | `@iamsopradayou/nano3d/compress` | `GPUBlockCompressor` | **5.14 / 4.68 KB** | Zero-WASM GPU Compute AVIF → `bc3-rgba-unorm` (with DXT5nm) / `etc2-rgba8unorm` / `bc1-rgba-unorm` (4×–8× less VRAM) |
 | `@iamsopradayou/nano3d/impostor` | `ImpostorPlugin` | **5.25 / 4.84 KB** | Automatic GPU-baked 8×8 Hemi-Octahedral 3D Impostors (~2 ms bake, 0 KB in `.n3d`) + 1-draw 3-angle blended rendering |
 | `@iamsopradayou/nano3d/inspector` | `InspectorPlugin` | **6.70 / 5.91 KB** | Dev-only `F1` Live GPU Profiler (`timestamp-query` per-pass breakdown), VRAM breakdown, Live FX/Lighting sliders & `Alt+Click` picker |
-| `@iamsopradayou/nano3d/modern` | *(all runtime modules)* | **45.33 / 36.40 KB** | Barrel export of Core + all 9 runtime modules (excludes dev-only `InspectorPlugin`) |
+| `@iamsopradayou/nano3d/modern` | *(all runtime modules)* | **47.14 / 38.86 KB** | Barrel export of Core + all 10 runtime modules (excludes dev-only `InspectorPlugin`) |
 
 ---
 
@@ -100,7 +101,7 @@ Import only the core micro-kernel (`21.98 KB gz`) or compose any combination of 
 
 ```bash
 # Requires an active commercial subscription with access to the private release repository:
-npm install git+https://github.com/IamSoPrada/nano3d-release.git#v1.0.0
+npm install git+https://github.com/IamSoPrada/nano3d-release.git#v1.1.0
 ```
 
 ### 1. Convert any 3D model (`glTF`, `GLB`, `OBJ + MTL`) to `.n3d`

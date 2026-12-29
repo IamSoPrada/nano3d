@@ -4,6 +4,35 @@ All notable changes to **Nano3D** (`@iamsopradayou/nano3d`) are documented in th
 
 > **License:** Proprietary Commercial License (All Rights Reserved) © 2026 Tarasevich Rustem. See [LICENSE](./LICENSE).
 
+## [1.1.0] - 2026-12-29
+
+### Added
+- **Retina/HiDPI & Adaptive DRS Module (`@iamsopradayou/nano3d/quality`, `QualityPlugin`, `1.13 KB gzip`):**
+  - Automatic HiDPI/Retina/4K detection (`dpr >= 1.75` or `>= 2560×1440`) with `'auto'`, `'performance'`, `'balanced'`, and `'ultra'` quality presets.
+  - Hysteresis-stabilized Adaptive Dynamic Resolution Scaling targeting 60 FPS without oscillation.
+  - Order-independent `setFastMode(bool)` broadcast across `GIPlugin`, `PostFXPlugin`, and custom game plugins.
+- **Engine Lifecycle & IK Hooks (`src/engine/`):**
+  - `engine.onPostAnimate(fn)` hook for CPU IK / look-at / ragdoll bone overrides layered cleanly over animations.
+  - `engine.onDeviceLost(fn)` WebGPU device-loss handler + `engine.unloadAsset(asset)` with texture-layer/material recycling and GPU Mega-Buffer compaction.
+  - Generational entity handles in `SceneSoA` (`isAlive`, `handleAt`, double-`despawn` & stale-handle protection).
+- **Testing & Attributions:**
+  - 14 deterministic regression tests in `npm test`, standalone `npm run bench:cpu` (including `THREE.InstancedMesh + Skeleton`), strict `npm run typecheck` (without `skipLibCheck`), cross-platform Chrome launcher (`test/find-chrome.mjs`), and [THIRD_PARTY.md](./THIRD_PARTY.md).
+
+### Fixed
+- **glTF/OBJ/Geometry Converter (`src/converter/`):**
+  - `spawnAssetNodes` now resolves full glTF parent-child node hierarchies.
+  - Skeleton import preserves ancestor `Armature` transforms (e.g. Blender/Mixamo `0.01` scale), topologically sorts out-of-order joints (`parents[j] < j`), and throws explicit errors on `>256` joints / joint indices `>255` instead of truncating.
+  - Proper Hermite resampling for `CUBICSPLINE` animations and `STEP` keyframe handling.
+  - Strict error on unsupported `extensionsRequired` (Draco, Meshopt, KTX2) plus explicit warnings for `emissiveTexture`, `COLOR_0`, `TEXCOORD_1`, and morph targets.
+  - Removed 8-bone cap per skinned cluster (`activeBones` preserves all active bones up to `u8 = 255`); validated `--q` in `[8, 14]` to prevent Int16 overflow; real seam-crack and per-LOD error audits; fixed OBJ negative index caching.
+- **Core, Modules, Types & CI:**
+  - Conservative full-footprint Reverse-Z Hi-Z copy & mip reduction (0% missed depth pixels at 1080p/non-PoT resolutions).
+  - Non-looping (`loop: false`) animation events now fire strictly once.
+  - `ParticlePlugin.burst()` supports up to 8 concurrent bursts per frame (with overflow queue).
+  - `Audio3D` aligned with `API.md` & `types/modules.d.ts` (`loadClip`, `play(..., { loop, volume, rate })`, `masterGain`, `dispose`).
+  - Honest allocated + used texture array VRAM reporting in `WebGPURenderer` and `InspectorPlugin`.
+  - Fixed `package.json` `three` version (`^0.188.0`) for clean `npm ci` and fixed `TS2846` in `types/modules.d.ts`.
+
 ## [1.0.0] - 2026-12-29
 
 ### Added

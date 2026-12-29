@@ -68,6 +68,7 @@ export interface PostFXOptions {
   bloomIntensity?: number;
   exposure?: number;
   tonemap?: 'agx' | 'aces';
+  fastMode?: boolean;
 }
 export declare class PostFXPlugin implements Nano3DPlugin {
   requiresHDR: true;
@@ -83,8 +84,10 @@ export declare class PostFXPlugin implements Nano3DPlugin {
   bloomIntensity: number;
   exposure: number;
   tonemap: 0 | 1;
+  fastMode: boolean;
   constructor(opts?: PostFXOptions);
   init(engine: Nano3D): Promise<void>;
+  setFastMode(enabled: boolean): void;
   dispose(): void;
 }
 
@@ -188,6 +191,7 @@ export interface GIOptions {
   multiBounce?: number;
   temporalAlpha?: number;
   maxBounceLum?: number;
+  fastMode?: boolean;
 }
 export declare class GIPlugin implements Nano3DPlugin {
   requiresHDR: true;
@@ -197,8 +201,56 @@ export declare class GIPlugin implements Nano3DPlugin {
   multiBounce: number;
   temporalAlpha: number;
   maxBounceLum: number;
+  fastMode: boolean;
   constructor(opts?: GIOptions);
   init(engine: Nano3D): Promise<void>;
+  setFastMode(enabled: boolean): void;
+  dispose(): void;
+}
+
+export type QualityPreset = 'auto' | 'performance' | 'balanced' | 'ultra';
+export interface QualityState {
+  preset: QualityPreset;
+  resolvedPreset: 'performance' | 'balanced' | 'ultra';
+  isHiDPI: boolean;
+  dpr: number;
+  fastMode: boolean;
+  renderScale: number;
+  adaptiveDRS: boolean;
+  targetFps: number;
+  avgFps: number;
+}
+export interface QualityOptions {
+  preset?: QualityPreset;
+  adaptiveDRS?: boolean;
+  targetFps?: number;
+  minScale?: number;
+  maxScale?: number;
+  stepDown?: number;
+  stepUp?: number;
+  sampleInterval?: number;
+  cooldownSec?: number;
+  hiDpiThreshold?: number;
+  onChange?: (state: QualityState) => void;
+}
+export declare class QualityPlugin implements Nano3DPlugin {
+  preset: QualityPreset;
+  resolvedPreset: 'performance' | 'balanced' | 'ultra';
+  adaptiveDRS: boolean;
+  targetFps: number;
+  minScale: number;
+  maxScale: number;
+  fastMode: boolean;
+  avgFps: number;
+  dpr: number;
+  isHiDPI: boolean;
+  onChange: ((state: QualityState) => void) | null;
+  constructor(opts?: QualityOptions);
+  init(engine: Nano3D): Promise<void>;
+  setPreset(preset: QualityPreset): QualityState;
+  setFastMode(enabled: boolean): void;
+  setAdaptiveDRS(enabled: boolean): void;
+  getState(): QualityState;
   dispose(): void;
 }
 

@@ -96,17 +96,29 @@ particles.burst([4, 1.5, -2], 1500, [3.2, 1.2, 0.3], 8.5);
 ```
 
 ### `GIPlugin` (`@iamsopradayou/nano3d/gi`)
-Real-Time 32-bit Visibility-Bitmask Multi-Bounce SSGI + 2-Pass À-Trous Denoiser (use alongside `PostFXPlugin`):
+Real-Time 32-bit Visibility-Bitmask Multi-Bounce SSGI + 2-Pass À-Trous Denoiser (use alongside `PostFXPlugin`). Call `gi.setFastMode(true)` for quarter-resolution 24-step HiDPI/Retina mode (8× faster):
 ```js
 import { GIPlugin } from '@iamsopradayou/nano3d/gi';
-const gi = await engine.use(new GIPlugin({ radius: 11.5, intensity: 0.95, multiBounce: 0.5 }));
+const gi = await engine.use(new GIPlugin({ radius: 11.5, intensity: 0.95, multiBounce: 0.5, fastMode: false }));
 ```
 
 ### `PostFXPlugin` (`@iamsopradayou/nano3d/postfx`)
-Half-res Reverse-Z GTAO + 5-step Screen-Space Contact Shadows + 4-level Dual-Kawase HDR Bloom + AgX Punchy / ACES + FXAA:
+Half-res Reverse-Z GTAO + 5-step Screen-Space Contact Shadows + 4-level Dual-Kawase HDR Bloom + AgX Punchy / ACES + FXAA (`postfx.setFastMode(true)` switches GTAO & contact shadows to fast HiDPI mode):
 ```js
 import { PostFXPlugin } from '@iamsopradayou/nano3d/postfx';
 await engine.use(new PostFXPlugin({ gtao: true, contactShadows: true, bloom: true, bloomIntensity: 0.32, tonemap: 'agx', fxaa: true }));
+```
+
+### `QualityPlugin` (`@iamsopradayou/nano3d/quality`)
+Retina / HiDPI smart presets (`'auto' | 'performance' | 'balanced' | 'ultra'`) + hysteresis-stabilized Adaptive Dynamic Resolution Scaling (DRS) + automatic `setFastMode(bool)` broadcast to all built-in (`GIPlugin`, `PostFXPlugin`) and custom game plugins:
+```js
+import { QualityPlugin } from '@iamsopradayou/nano3d/quality';
+const quality = await engine.use(new QualityPlugin({
+  preset: 'auto',      // HiDPI/Retina -> 0.70 DRS + fastMode; 1x -> 0.90 DRS + fastMode
+  adaptiveDRS: true,   // smoothly scales renderScale to hold 60 FPS
+  targetFps: 60,
+}));
+quality.setPreset('ultra'); // live switch back to 100% native res + full-res GI/GTAO
 ```
 
 ### `SpatialWorld`, `CapsuleController`, `syncRigidBodiesToSoA` (`@iamsopradayou/nano3d/physics`)

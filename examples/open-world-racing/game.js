@@ -22,6 +22,7 @@ import {
   ParticlePlugin,
   GIPlugin,
   PostFXPlugin,
+  QualityPlugin,
   Audio3D,
 } from '../../src/modules/index.js';
 import { InspectorPlugin } from '../../src/modules/inspector.js';
@@ -733,47 +734,41 @@ async function main() {
   $('optDebug').addEventListener('change', (e) => { engine.renderer.debugMode = Number(e.target.value) || 0; });
   $('optDRS').addEventListener('input', (e) => {
     const s = Number(e.target.value);
+    qualityPlugin.setAdaptiveDRS(false);
     $('optDRSVal').textContent = `${Math.round(s * 100)}%`;
     engine.renderer.setRenderScale(s);
   });
 
-  // High Optimization Mode (live toggle: Retina smart DRS + 8x GI + 3.5x Terrain/Road + fast Sky/Ocean/GTAO!)
-  let highOptEnabled = true;
-  const applyHighOptimization = (enabled, notify = false) => {
-    highOptEnabled = !!enabled;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const targetScale = highOptEnabled ? (dpr >= 1.75 ? 0.70 : 0.90) : 1.0;
-
-    giPlugin.setFastMode(highOptEnabled);
-    terrainRoad.setFastMode(highOptEnabled);
-    grassField.setFastMode(highOptEnabled);
-    skyPlugin.setFastMode(highOptEnabled);
-    oceanWater.setFastMode(highOptEnabled);
-    postfx.fastMode = highOptEnabled;
-    engine.renderer.setRenderScale(targetScale);
-
+  // High Optimization Mode powered directly by Nano3D's `@iamsopradayou/nano3d/quality` QualityPlugin!
+  const syncQualityUI = (st) => {
     const optChk = $('optHighOpt');
-    if (optChk) optChk.checked = highOptEnabled;
+    if (optChk) optChk.checked = st.fastMode;
     const badge = $('optHighOptBadge');
     if (badge) {
-      badge.dataset.active = String(highOptEnabled);
-      badge.textContent = highOptEnabled ? `ВКЛ · DRS ${Math.round(targetScale * 100)}%` : 'ВЫКЛ · Ультра';
+      badge.dataset.active = String(st.fastMode);
+      badge.textContent = st.fastMode ? `ВКЛ · DRS ${Math.round(st.renderScale * 100)}%` : 'ВЫКЛ · Ультра';
     }
     const drsInput = $('optDRS');
-    if (drsInput) drsInput.value = String(targetScale);
+    if (drsInput) drsInput.value = String(st.renderScale);
     const drsVal = $('optDRSVal');
-    if (drsVal) drsVal.textContent = `${Math.round(targetScale * 100)}%`;
-
+    if (drsVal) drsVal.textContent = `${Math.round(st.renderScale * 100)}%`;
+  };
+  const qualityPlugin = await engine.use(new QualityPlugin({
+    preset: 'auto',
+    adaptiveDRS: false, // Keep deterministic scale unless user opts into dynamic DRS
+    onChange: syncQualityUI,
+  }));
+  const applyHighOptimization = (enabled, notify = false) => {
+    const st = qualityPlugin.setPreset(enabled ? 'balanced' : 'ultra');
     if (notify) {
       showBanner(
-        highOptEnabled ? 'Высокая оптимизация: ВКЛ' : 'Высокая оптимизация: ВЫКЛ (Ультра)',
-        highOptEnabled ? `Retina DRS ${Math.round(targetScale * 100)}% · Быстрый GI/Террейн/Небо/GTAO` : 'Полное 100% нативное разрешение и 48-шаговый GI',
+        st.fastMode ? 'Высокая оптимизация: ВКЛ' : 'Высокая оптимизация: ВЫКЛ (Ультра)',
+        st.fastMode ? `Retina DRS ${Math.round(st.renderScale * 100)}% · Быстрый GI/Террейн/Небо/GTAO` : 'Полное 100% нативное разрешение и 48-шаговый GI',
         2.0,
       );
     }
   };
   $('optHighOpt')?.addEventListener('change', (e) => applyHighOptimization(e.target.checked, true));
-  applyHighOptimization(true, false);
 
   const syncSizes = () => {
     engine.resize();

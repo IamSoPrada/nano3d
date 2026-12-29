@@ -359,6 +359,13 @@ export class PostFXPlugin {
     if (this.r.renderW) this.onResize(this.r.renderW, this.r.renderH);
   }
 
+  setFastMode(enabled) {
+    const next = !!enabled;
+    if (this.fastMode === next) return;
+    this.fastMode = next;
+    this._writeParams();
+  }
+
   _writeParams() {
     if (!this.r?.device) return;
     const f = this._paramsF32;

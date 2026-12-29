@@ -77,7 +77,7 @@ export async function buildBundle() {
 
   // Measure individual standalone module sizes (pure incremental cost)
   const moduleSizes = {};
-  for (const mod of ['csm.js', 'transparent.js', 'particles.js', 'postfx.js', 'physics.js', 'audio.js', 'gpu-compress.js', 'impostor.js', 'gi.js', 'inspector.js']) {
+  for (const mod of ['csm.js', 'transparent.js', 'particles.js', 'postfx.js', 'physics.js', 'audio.js', 'gpu-compress.js', 'impostor.js', 'gi.js', 'quality.js', 'inspector.js']) {
     const res = await esbuild.build({
       entryPoints: [path.join(ROOT, 'src', 'modules', mod)],
       bundle: false, minify: true, mangleProps: /^_/, legalComments: 'none', write: false,

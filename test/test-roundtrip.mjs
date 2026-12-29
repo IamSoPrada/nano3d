@@ -22,6 +22,7 @@ import { SceneSoA } from '../src/engine/scene-soa.js';
 import { SpatialWorld, CapsuleController } from '../src/modules/physics.js';
 import { Audio3D } from '../src/modules/audio.js';
 import { ParticlePlugin } from '../src/modules/particles.js';
+import { QualityPlugin } from '../src/modules/quality.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -172,7 +173,7 @@ for (let f = 0; f < 30; f++) wallCtrl.step(0.016, 0, -1, false);
 assert.ok(wallCtrl.position[2] >= -9.0 + wallCtrl.radius - 0.02, `CapsuleController walked through tall wall: z=${wallCtrl.position[2]}`);
 console.log(`  PASS: Anim events (${eventHits} hits), crossfade, upper-body mask, bone recycling, Capsule step-up (y=${ctrl.position[1].toFixed(2)}m), wall stop & jump!`);
 
-console.log('\n=== [6/6] Deterministic Edge-Case & Compliance Regression Suite (13 Checks) ===');
+console.log('\n=== [6/6] Deterministic Edge-Case & Compliance Regression Suite (14 Checks) ===');
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'n3d-reg-'));
 try {
   // Helper: build a valid minimal GLB from glTF JSON + binary buffers
@@ -492,9 +493,45 @@ try {
     au.dispose();
     assert.equal(au.ctx, null);
   }
+  // (13) QualityPlugin Retina/HiDPI auto-preset, plugin fastMode broadcast (pre & late-attached), and Adaptive DRS hysteresis
+  {
+    const mockGI = { fast: false, setFastMode(v) { this.fast = v; } };
+    const mockLate = { fast: false, setFastMode(v) { this.fast = v; } };
+    const mockRenderer = {
+      width: 2880, height: 1800, renderScale: 1.0, lodErrorPx: 2.0, stats: { gpuMs: 0 },
+      setRenderScale(s) { this.renderScale = s; },
+    };
+    const mockEngine = { renderer: mockRenderer, plugins: [mockGI] };
+    const qp = new QualityPlugin({ preset: 'auto', adaptiveDRS: true, targetFps: 60, sampleInterval: 0.5, cooldownSec: 1.0 });
+    mockEngine.plugins.push(qp);
+    await qp.init(mockEngine);
+    assert.equal(qp.isHiDPI, true, '2880x1800 Retina canvas must detect isHiDPI=true');
+    assert.equal(mockRenderer.renderScale, 0.70, 'Auto HiDPI balanced preset must select 0.70 renderScale');
+    assert.equal(mockGI.fast, true, 'QualityPlugin must broadcast fastMode=true to existing plugins');
+
+    // Late-attached plugin should also receive fastMode on next frame
+    mockEngine.plugins.push(mockLate);
+    qp.onBeforeRender(null, null, 0, 0.016);
+    assert.equal(mockLate.fast, true, 'QualityPlugin must sync fastMode to plugins added AFTER init');
+
+    // Simulate slow frames (~30 FPS) past warmup -> Adaptive DRS must step down renderScale
+    for (let f = 0; f < 60; f++) qp.onBeforeRender(null, null, f * 0.033, 0.033);
+    assert.ok(mockRenderer.renderScale < 0.70, `Adaptive DRS failed to step down under 30 FPS (scale=${mockRenderer.renderScale})`);
+    const droppedScale = mockRenderer.renderScale;
+
+    // Simulate sustained 60 FPS past cooldown -> Adaptive DRS must smoothly recover upward
+    for (let f = 0; f < 160; f++) qp.onBeforeRender(null, null, f * 0.016, 0.016);
+    assert.ok(mockRenderer.renderScale > droppedScale, `Adaptive DRS failed to recover under 60 FPS (${droppedScale} -> ${mockRenderer.renderScale})`);
+
+    // Switching to Ultra restores native 1.0 scale & disables fastMode across all plugins
+    qp.setPreset('ultra');
+    assert.equal(mockRenderer.renderScale, 1.0);
+    assert.equal(mockGI.fast, false);
+    assert.equal(mockLate.fast, false);
+  }
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
-console.log('  PASS: All 13 edge-case & review regression checks passed (hierarchy, Armature/joints/CUBICSPLINE/Draco, OBJ neg-idx, --q bounds, 12 activeBones, gen-despawn, 1-shot events, IK hook, multi-burst, Audio3D)!');
+console.log('  PASS: All 14 edge-case, review & QualityPlugin regression checks passed!');
 
 console.log('\nALL PRODUCTION TESTS PASSED!');
