@@ -1,0 +1,229 @@
+/**
+ * TypeScript definitions for all Nano3D tree-shakeable Modern Game Pack & Phase-2 modules.
+ */
+import type { Camera, Nano3D, Nano3DPlugin, SceneSoA, Vec3, Vec4 } from './index.d.ts';
+
+export * from './index.d.ts';
+
+export interface CSMOptions {
+  mapSize?: number;
+  splits?: [number, number, number];
+}
+export declare class CSMPlugin implements Nano3DPlugin {
+  mapSize: number;
+  splits: [number, number, number];
+  constructor(opts?: CSMOptions);
+  init(engine: Nano3D): Promise<void>;
+}
+
+export interface TransparentOptions {
+  maxClusters?: number;
+}
+export declare class TransparentPlugin implements Nano3DPlugin {
+  maxClusters: number;
+  constructor(opts?: TransparentOptions);
+  init(engine: Nano3D): Promise<void>;
+  dispose(): void;
+}
+
+export interface ParticleOptions {
+  maxParticles?: number;
+}
+export interface ParticleEmitterConfig {
+  position?: Vec3;
+  radius?: number;
+  velocity?: Vec3;
+  spread?: number;
+  colorStart?: Vec4;
+  colorEnd?: Vec4;
+  lifeMin?: number;
+  lifeMax?: number;
+  sizeStart?: number;
+  sizeEnd?: number;
+  gravity?: number;
+  drag?: number;
+  spawnProb?: number;
+  active?: boolean;
+}
+export declare class ParticlePlugin implements Nano3DPlugin {
+  maxParticles: number;
+  emitters: ParticleEmitterConfig[];
+  constructor(opts?: ParticleOptions);
+  init(engine: Nano3D): Promise<void>;
+  addEmitter(cfg: ParticleEmitterConfig): ParticleEmitterConfig;
+  burst(position: Vec3, count?: number, color?: Vec3, speed?: number): void;
+  dispose(): void;
+}
+
+export interface PostFXOptions {
+  gtao?: boolean;
+  contactShadows?: boolean;
+  bloom?: boolean;
+  fxaa?: boolean;
+  aoRadius?: number;
+  aoPower?: number;
+  contactStrength?: number;
+  bloomThreshold?: number;
+  bloomKnee?: number;
+  bloomIntensity?: number;
+  exposure?: number;
+  tonemap?: 'agx' | 'aces';
+}
+export declare class PostFXPlugin implements Nano3DPlugin {
+  requiresHDR: true;
+  gtao: boolean;
+  contactShadows: boolean;
+  bloom: boolean;
+  fxaa: boolean;
+  aoRadius: number;
+  aoPower: number;
+  contactStrength: number;
+  bloomThreshold: number;
+  bloomKnee: number;
+  bloomIntensity: number;
+  exposure: number;
+  tonemap: 0 | 1;
+  constructor(opts?: PostFXOptions);
+  init(engine: Nano3D): Promise<void>;
+  dispose(): void;
+}
+
+export interface RaycastHit {
+  id: number;
+  distance: number;
+  point: [number, number, number];
+}
+export declare class SpatialWorld {
+  cellSize: number;
+  bodies: Map<number, { id: number; cx: number; cy: number; cz: number; rx: number; ry: number; rz: number; layer: number }>;
+  constructor(cellSize?: number);
+  upsertAABB(id: number, cx: number, cy: number, cz: number, rx: number, ry: number, rz: number, layer?: number): void;
+  remove(id: number): void;
+  queryOverlaps(cx: number, cy: number, cz: number, rx: number, ry: number, rz: number, layerMask?: number): number[];
+  raycast(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxDist?: number, layerMask?: number): RaycastHit | null;
+}
+
+export interface CapsuleOptions {
+  position?: Vec3;
+  radius?: number;
+  height?: number;
+  stepHeight?: number;
+  gravity?: number;
+  jumpSpeed?: number;
+  moveSpeed?: number;
+  groundHeightFn?: (x: number, z: number) => number;
+  layerMask?: number;
+}
+export declare class CapsuleController {
+  world: SpatialWorld;
+  position: Float32Array;
+  velocity: Float32Array;
+  radius: number;
+  height: number;
+  stepHeight: number;
+  gravity: number;
+  jumpSpeed: number;
+  moveSpeed: number;
+  grounded: boolean;
+  constructor(world: SpatialWorld, opts?: CapsuleOptions);
+  step(dt: number, wishX?: number, wishZ?: number, jumpPressed?: boolean): Float32Array;
+}
+
+export declare function syncRigidBodiesToSoA(
+  pairs: Array<{ entityId: number; body: { translation(): { x: number; y: number; z: number }; rotation(): { x: number; y: number; z: number; w: number } } }>,
+  sceneSoA: SceneSoA,
+): void;
+
+export declare class Audio3D {
+  ctx: AudioContext | null;
+  masterGain: GainNode | null;
+  unlock(): AudioContext;
+  setListener(camera: Camera): void;
+  loadClip(name: string, url: string): Promise<AudioBuffer>;
+  play(name: string, position?: Vec3, opts?: { volume?: number; loop?: boolean; rate?: number; refDistance?: number; maxDistance?: number }): { src: AudioBufferSourceNode; panner: PannerNode; gain: GainNode } | null;
+  playSynth(kind?: 'laser' | 'step' | 'explosion', position?: Vec3, volume?: number): void;
+  dispose(): void;
+}
+
+export interface GPUCompressOptions {
+  format?: 'auto' | 'bc3' | 'bc1' | 'etc2';
+}
+export declare class GPUBlockCompressor implements Nano3DPlugin {
+  activeFormat: string;
+  bytesPerBlock: number;
+  constructor(opts?: GPUCompressOptions);
+  init(engine: Nano3D): Promise<void>;
+  compressBitmapToLayer(bitmap: ImageBitmap, layer: number, usage?: number): void;
+  dispose(): void;
+}
+
+export interface ImpostorOptions {
+  grid?: number;
+  atlasSize?: number;
+  maxSlots?: number;
+  maxInstances?: number;
+}
+export declare class ImpostorPlugin implements Nano3DPlugin {
+  grid: number;
+  atlasSize: number;
+  maxSlots: number;
+  constructor(opts?: ImpostorOptions);
+  init(engine: Nano3D): Promise<void>;
+  bakeMesh(meshId: number, opts?: { switchDist?: number }): number;
+  dispose(): void;
+}
+
+export interface GIOptions {
+  enabled?: boolean;
+  radius?: number;
+  intensity?: number;
+  multiBounce?: number;
+  temporalAlpha?: number;
+  maxBounceLum?: number;
+}
+export declare class GIPlugin implements Nano3DPlugin {
+  requiresHDR: true;
+  enabled: boolean;
+  radius: number;
+  intensity: number;
+  multiBounce: number;
+  temporalAlpha: number;
+  maxBounceLum: number;
+  constructor(opts?: GIOptions);
+  init(engine: Nano3D): Promise<void>;
+  dispose(): void;
+}
+
+export interface InspectorOptions {
+  open?: boolean;
+  hotkey?: string;
+  sampleEvery?: number;
+}
+export interface InspectorReport {
+  open: boolean;
+  hasTimestampQuery: boolean;
+  totalProfiledGpuMs: number;
+  passTimings: Record<string, number>;
+  vram: {
+    texturesMB: number;
+    savedTexMB: number;
+    geometryMB: number;
+    sceneQueuesMB: number;
+    framebuffersMB: number;
+    totalMB: number;
+  };
+  selectedEntity: number;
+}
+export declare class InspectorPlugin implements Nano3DPlugin {
+  open: boolean;
+  hotkey: string;
+  passTimings: Record<string, number>;
+  totalProfiledGpuMs: number;
+  selectedEntity: number;
+  constructor(opts?: InspectorOptions);
+  init(engine: Nano3D): Promise<void>;
+  toggle(force?: boolean): boolean;
+  computeVramBreakdown(): InspectorReport['vram'];
+  getReport(): InspectorReport;
+  dispose(): void;
+}

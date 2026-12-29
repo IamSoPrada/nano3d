@@ -1,0 +1,209 @@
+# Nano3D — Zero-WASM WebGPU 3D Game Engine
+
+> **21.98 KB gzip** micro-kernel · **0 bytes WASM** · **50,000+ objects at 60 FPS** · **4×–8× less VRAM** · **100% GPU-driven Visibility Buffer** · **AOT `glTF/GLB/OBJ → .n3d` compiler**
+
+[Русская версия документации (Russian Docs)](./docs/README.ru.md) · [Full Benchmarks vs Three.js](./docs/BENCHMARKS.md) · [API Reference](./docs/API.md) · [Model Converter Guide](./docs/CONVERTER.md) · [`.n3d` Binary Spec](./spec/n3d-format.md)
+
+![Nano3D WebGPU live scene with Real-Time Multi-Bounce GI, 3-Cascade CSM, OIT Shields, 32k GPU Particles, BC3 GPU Compression, and AgX PostFX](./docs/images/screenshot-nano3d.png)
+
+**Nano3D** is a modern, battle-tested WebGPU-first 3D game engine and AOT asset compiler built from the ground up to replace heavy OOP WebGL/WebGPU scene graphs and multi-hundred-kilobyte WASM decoders (Draco / Basis / Meshopt).
+
+Instead of sending thousands of per-object draw calls from JavaScript, Nano3D packs all scene geometry into a unified **GPU Mega-Buffer**, compresses AVIF textures into hardware **BC3/BC1/ETC2** directly on the GPU in compute shaders (**0 B WASM**), and renders the entire scene with **2 `drawIndirect` calls** via a **Two-Phase Reverse-Z Hi-Z Visibility Buffer** with automatic **AOT QEM Cluster-LOD**, **GPU-Baked 8×8 Octahedral 3D Impostors**, and **Real-Time Multi-Bounce GI**.
+
+---
+
+## Verified Benchmarks vs Three.js (`r193`)
+
+All numbers below were measured on real **Google Chrome (Apple Silicon Metal WebGPU)** and **Node.js v26 V8**, running the exact same 6 PBR meshes (`14 × 512²` maps, 12-bone skinned characters, alpha-mask foliage, translucent shields) in both engines. See [docs/BENCHMARKS.md](./docs/BENCHMARKS.md) for full reproduction steps.
+
+### 1. Bundle & Game Download Size (Zero WASM!)
+
+| Package / Payload | **Nano3D Core** | **Nano3D Full Modern Pack** *(all 9 runtime modules)* | **Three.js WebGL + GLTF** (`r193`) | **Three.js WebGPU + GLTF** (`r193`) |
+|---|---:|---:|---:|---:|
+| **Engine JS (gzip)** | **21.98 KB** | **45.33 KB** | 203.06 KB *(9.2× larger)* | 322.69 KB *(**14.7× / 7.1× larger**)* |
+| **Engine JS (brotli)** | **19.47 KB** | **36.40 KB** | — | — |
+| **WASM Decoders (Draco/Basis)** | **0 B** | **0 B** | +150–450 KB | +150–450 KB |
+| **Scene Assets** *(6 meshes × 3 LODs + 14 × 512² PBR + 2 anims)* | **116.93 KB** (`.n3d`) | **116.93 KB** (`.n3d`) | 1,021.5 KB raw / 808.0 KB gz (`.glb`) | 1,021.5 KB raw / 808.0 KB gz (`.glb`) |
+| **Total Game Download (gzip)** | **138.9 KB** | **162.3 KB** | **1,011.1 KB** *(6.2×–7.3× larger)* | **1,130.7 KB** *(**7.0×–8.1× larger**)* |
+
+### 2. Live Chrome Scaling: 2,000 → 50,044 Objects at 60 FPS
+
+| Scene (same models, skinning & shadows) | FPS | CPU / frame | GPU / frame | Draw Calls | GPU Culling & LOD Breakdown |
+|---|---:|---:|---:|---:|---|
+| **Nano3D — 2,044 objects** *(160 skinned mechs, BC3, CSM×3, OIT, 32k particles, GI, PostFX)* | **60** | **0.51 ms** | **5.98 ms** | **2 + 3 sh** | `141 LOD0 / 339 LOD1 / 1,112 LOD2 / 452 Impostors` |
+| **Nano3D — 5,044 objects** *(240 skinned mechs = 2,880 bones)* | **60** | **0.83 ms** | **6.0–8.4 ms** | **2 + 3 sh** | `129 LOD0 / 353 LOD1 / 1,808 LOD2 / 2,754 Impostors` |
+| **Nano3D — 10,044 objects** | **60** | **1.68 ms** | **5.96 ms** | **2 + 3 sh** | `136 LOD0 / 386 LOD1 / 1,807 LOD2 / 7,715 Impostors` |
+| **Nano3D — 50,044 objects** *(2,880 bones + 47,709 GPU Impostors)* | **60** | **2.79 ms** | **7.41 ms** | **2 + 3 sh** | `127 LOD0 / 346 LOD1 / 1,862 LOD2 / 47,709 Impostors` |
+| *Three.js WebGL — 2,000 objects (no GI / PostFX / CSM / OIT / Particles)* | *60* | *4.16 ms* | *WebGL* | *2,418* | Per-object CPU frustum |
+| *Three.js WebGL — 5,000 objects (no GI / PostFX / CSM / OIT / Particles)* | *60* | *7.73 ms* | *WebGL* | *3,580* | Per-object CPU frustum (**9.3× slower CPU**) |
+
+> At **50,044 objects**, Nano3D spends **less CPU (`2.79 ms`) than Three.js at 2,000 objects (`4.16 ms`)** while running Real-Time GI, 3-Cascade CSM, OIT, 32k GPU Particles, GTAO, and HDR Bloom at locked **60 FPS**.
+
+### 3. Zero-WASM GPU Compute Texture Compression (AVIF → Hardware VRAM)
+
+Measured on Apple Metal WebGPU across all 14 × `512²` full mip-chain textures (hardware-decoded readback PSNR):
+
+| Format | VRAM (14 maps) | VRAM Reduction | Hardware-Decoded PSNR (avg / min) | Module Cost |
+|---|---:|---:|---:|---:|
+| Uncompressed `rgba8unorm` | 18.67 MB | 1.0× | Reference | — |
+| **`bc3-rgba-unorm`** *(Desktop + DXT5nm normals)* | **4.67 MB** | **4.00× less VRAM** (−14.0 MB) | **42.21 dB / 36.82 dB** *(foliage 48.48 dB)* | **5.14 KB gz** *(0 B WASM)* |
+| **`etc2-rgba8unorm`** *(Mobile Android/iOS + T-Mode)* | **4.67 MB** | **4.00× less VRAM** (−14.0 MB) | **39.85 dB / 35.47 dB** | *(included)* |
+| **`bc1-rgba-unorm`** *(Opaque-only mode)* | **2.33 MB** | **8.01× less VRAM** (−16.33 MB) | **40.93 dB / 34.09 dB** | *(included)* |
+
+---
+
+## Visual Highlights
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="./docs/images/screenshot-lod-50k.png" alt="50,044 objects LOD Heatmap" />
+      <br /><sub><b>50,044 objects at 60 FPS (LOD Heatmap):</b> Green = LOD 0, Yellow = QEM LOD 1, Orange = QEM LOD 2, Magenta = 47,709 GPU-baked 8×8 Octahedral 3D Impostors.</sub>
+    </td>
+    <td width="50%">
+      <img src="./docs/images/screenshot-gi-only.png" alt="Real-Time Multi-Bounce GI Only" />
+      <br /><sub><b>Real-Time Visibility-Bitmask GI (GI-Only view):</b> Live colored light bounce from fire particles, cyan energy shields, crystal beacons, green foliage, and sunlit stone — zero baked lightmaps.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2">
+      <img src="./docs/images/screenshot-inspector.png" alt="Live GPU Profiler & Scene Inspector (F1)" />
+      <br /><sub><b>Built-In Live GPU Profiler & Scene Inspector (<code>F1</code>, 6.7 KB dev-only module, 0 B in production):</b> Real hardware WebGPU per-pass millisecond timings across all 10 stages, exact VRAM accounting, live lighting/FX sliders with 1-click code export, and <code>Alt+Click</code> entity picker.</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Tree-Shakeable Modular Architecture
+
+Import only the core micro-kernel (`21.98 KB gz`) or compose any combination of modules:
+
+| Subpath Import | Export | Standalone Size (gzip / br) | What It Provides |
+|---|---|---:|---|
+| `@iamsopradayou/nano3d` | `createEngine`, `Nano3D`, `SceneSoA`, `Camera`, `Input` | **21.98 / 19.47 KB** | WebGPU Mega-Buffer, Two-Phase Reverse-Z Hi-Z VisBuffer, Analytic GGX PBR, Alpha-Mask, QEM LOD GPU selection, Animation Blending + Upper/Lower Body Masks + Events + Bone Recycling |
+| `@iamsopradayou/nano3d/csm` | `CSMPlugin` | **0.75 / 0.66 KB** | 3-Cascade texel-snapped Directional Shadow Array (`1536² × 3`) + 8-tap rotated Vogel-disk PCF |
+| `@iamsopradayou/nano3d/audio` | `Audio3D` | **0.80 / 0.71 KB** | WebAudio 3D HRTF spatial sound + camera listener sync + procedural synth SFX |
+| `@iamsopradayou/nano3d/physics` | `SpatialWorld`, `CapsuleController`, `syncRigidBodiesToSoA` | **0.95 / 0.87 KB** | Zero-WASM 3D character controller (gravity, jump, coyote time, wall slide, auto stair step-up) + Rapier/Jolt bridge |
+| `@iamsopradayou/nano3d/particles` | `ParticlePlugin` | **3.35 / 3.10 KB** | 100% GPU Compute particle system up to 100k live particles (`burst()`, curl swirl, bounce, soft Reverse-Z depth fade, HDR glow) |
+| `@iamsopradayou/nano3d/transparent` | `TransparentPlugin` | **3.49 / 3.20 KB** | Weighted Blended OIT (McGuire & Bavoil) for glass, water, energy shields & skinned holograms — zero CPU sorting |
+| `@iamsopradayou/nano3d/gi` | `GIPlugin` | **4.04 / 3.71 KB** | Real-Time 32-bit Visibility-Bitmask SSGI + Temporal Multi-Bounce + 2-pass À-Trous Denoiser + `GI Only` debug view |
+| `@iamsopradayou/nano3d/postfx` | `PostFXPlugin` | **4.77 / 4.32 KB** | Half-res Reverse-Z GTAO + 5-step Screen-Space Contact Shadows + 4-level Dual-Kawase HDR Bloom + AgX Punchy / ACES + FXAA |
+| `@iamsopradayou/nano3d/compress` | `GPUBlockCompressor` | **5.14 / 4.68 KB** | Zero-WASM GPU Compute AVIF → `bc3-rgba-unorm` (with DXT5nm) / `etc2-rgba8unorm` / `bc1-rgba-unorm` (4×–8× less VRAM) |
+| `@iamsopradayou/nano3d/impostor` | `ImpostorPlugin` | **5.25 / 4.84 KB** | Automatic GPU-baked 8×8 Hemi-Octahedral 3D Impostors (~2 ms bake, 0 KB in `.n3d`) + 1-draw 3-angle blended rendering |
+| `@iamsopradayou/nano3d/inspector` | `InspectorPlugin` | **6.70 / 5.91 KB** | Dev-only `F1` Live GPU Profiler (`timestamp-query` per-pass breakdown), VRAM breakdown, Live FX/Lighting sliders & `Alt+Click` picker |
+| `@iamsopradayou/nano3d/modern` | *(all runtime modules)* | **45.33 / 36.40 KB** | Barrel export of Core + all 9 runtime modules (excludes dev-only `InspectorPlugin`) |
+
+---
+
+## Installation & Quickstart
+
+```bash
+# Requires an active commercial subscription with access to the private release repository:
+npm install git+https://github.com/IamSoPrada/nano3d-release.git#v1.0.0
+```
+
+### 1. Convert any 3D model (`glTF`, `GLB`, `OBJ + MTL`) to `.n3d`
+
+Requires `ffmpeg` and `avifenc` (libavif; automatically falls back to `cwebp` or PNG if unavailable):
+
+```bash
+npx nano3d-convert ./models/hero.glb -o ./public/hero.n3d --tex-size 512 --audit
+```
+
+The AOT compiler automatically deduplicates seams (**0.000% cracks**), builds **3-level Half-Edge QEM Cluster-LODs** (working on both static and skinned meshes with **0 extra vertices**), packs AVIF PBR/RGBA textures with PSNR verification, and computes **Exact Full-Active-Bone Convex AABBs** for skinned characters.
+
+### 2. Launch a Full Modern 3D Game in 25 Lines
+
+```js
+import {
+  createEngine,
+  GPUBlockCompressor,
+  CSMPlugin,
+  ImpostorPlugin,
+  TransparentPlugin,
+  ParticlePlugin,
+  GIPlugin,
+  PostFXPlugin,
+  Audio3D,
+} from '@iamsopradayou/nano3d/modern';
+
+const engine = await createEngine(document.querySelector('#game'), {
+  maxEntities: 65536,
+  maxBones: 32768,
+  texSize: 512,
+  camera: { mode: 'orbit', target: [0, 2, 0], distance: 22 },
+});
+
+// Plug in only the features your game needs
+await engine.use(new GPUBlockCompressor());                                  // 4x less VRAM (BC3 / ETC2)
+await engine.use(new CSMPlugin({ mapSize: 1536, splits: [20, 72, 220] }));   // 3-cascade shadows
+const impostors = await engine.use(new ImpostorPlugin({ grid: 8 }));         // 50k+ distant objects
+await engine.use(new TransparentPlugin());                                   // OIT glass & shields
+const particles = await engine.use(new ParticlePlugin({ maxParticles: 32768 }));
+await engine.use(new GIPlugin({ radius: 11.5, intensity: 0.95 }));           // Real-Time Multi-Bounce GI
+await engine.use(new PostFXPlugin({ gtao: true, bloom: true, fxaa: true })); // AgX + Bloom + FXAA
+
+if (import.meta.env?.DEV) {
+  const { InspectorPlugin } = await import('@iamsopradayou/nano3d/inspector');
+  await engine.use(new InspectorPlugin()); // Press F1 for Live GPU Profiler & Scene Inspector
+}
+
+const pack = await engine.loadAsset('/hero.n3d');
+impostors.bakeMesh(pack.meshByName.citadel_tower, { switchDist: 92 });
+
+const hero = engine.spawn(pack.meshByName.hero_mech, {
+  position: [0, 0, 0],
+  skin: pack.skins[0],
+  animation: pack.animations[0],
+});
+
+// Upper-body animation overlay + crossfade + GPU particle burst
+const rig = engine.scene.rigByEntity.get(hero);
+engine.scene.playOverlay(rig, pack.animations[1], new Set([4, 5, 6, 7]), { weight: 0.8 });
+particles.burst([0, 2.5, 0], 2000, [3.0, 1.3, 0.35], 9.0);
+
+engine.start();
+```
+
+---
+
+## Flagship Open-World Showcase Game: Nano Horizon (`examples/open-world-racing/`)
+
+A playable **1.36 km × 1.36 km seamless open-world 3D racing game** built 100% on Nano3D (`329.5 KB` total `.n3d` asset pack — 19 meshes, 28 AVIF PBR maps, 3-level QEM Cluster-LODs, 6 GPU-baked 8×8 Octahedral Impostor atlases, up to `9,678` live world objects at **60 FPS / 0.49 ms CPU / 2+3sh draw calls**):
+
+![Nano Horizon Open-World Racing running on Nano3D WebGPU with 9,678 objects at 60 FPS and Live F1 GPU Profiler](./docs/images/racing-profiler.png)
+
+```bash
+npm run racing   # Launches Nano Horizon at http://127.0.0.1:4173/racing
+```
+
+- **Drive:** `W A S D` / Arrows · **Drift:** `Space` · **Nitro N2O:** `Shift` · **14-Checkpoint Grand Tour Race:** `E` · **Time of Day (Sunset / Neon Night / Noon):** `T` · **Camera (Chase / Hood / Orbit):** `C` · **Audio:** `M` · **Live GPU Profiler:** `F1`
+
+---
+
+## Running the Live Interactive Benchmark Locally
+
+```bash
+git clone https://github.com/IamSoPrada/nano3d.git
+cd nano3d
+npm install
+npm run build
+npm test              # 6 unit & V8 benchmark suites (bundle sizes, .n3d fidelity, OBJ, skin AABB, anim/physics)
+npm run test:compress # Real Chrome WebGPU hardware-decoded PSNR audit (BC3, BC1, ETC2)
+npm run test:chrome   # Real Chrome WebGPU head-to-head benchmark (2k / 5k / 10k / 50k vs Three.js)
+npm run dev           # Benchmark playground: http://127.0.0.1:4173/demo
+npm run racing        # Open-World 3D Racing Game: http://127.0.0.1:4173/racing
+```
+
+---
+
+## Browser & Hardware Support
+
+- **WebGPU 1.0**: Chrome 113+, Edge 113+, Safari 26+ (macOS / iOS), Firefox Nightly.
+- **Zero optional feature requirements**: Core uses `firstInstance = 0` on all `drawIndirect` calls (no `indirect-first-instance` dependency). Hardware `texture-compression-bc`, `texture-compression-etc2`, and `timestamp-query` are auto-detected and gracefully fall back when absent.
+
+## License
+
+**Proprietary Commercial License (All Rights Reserved)** © 2026 [Tarasevich Rustem](https://github.com/IamSoPrada).
+Commercial and production usage requires an active subscription license. See [LICENSE](./LICENSE) for full terms.

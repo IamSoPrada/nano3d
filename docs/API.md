@@ -1,0 +1,135 @@
+# Nano3D API Reference
+
+Full TypeScript declarations ship in [`types/index.d.ts`](../types/index.d.ts) and [`types/modules.d.ts`](../types/modules.d.ts) with automatic IDE autocomplete across all subpath exports.
+
+---
+
+## Core Engine (`@iamsopradayou/nano3d`)
+
+### `createEngine(canvas, options?) → Promise<Nano3D>`
+
+Initializes WebGPU device, Visibility Buffer, Reverse-Z Hi-Z pyramid, `SceneSoA`, `Camera`, and `Input`.
+
+| Option | Default | Description |
+|---|---:|---|
+| `maxEntities` | `16384` | Maximum concurrent entities in `SceneSoA` (use `65536` for 50k+ worlds) |
+| `maxBones` | `32768` | Total bone matrix slots across all active skinned rigs (recycled on `despawn`) |
+| `maxClustersPerFrame` | `262144` | GPU cluster queue capacity |
+| `texSize` | `512` | Uniform `texture_2d_array` resolution (`256`, `512`, `1024`, `2048`) |
+| `maxTexLayers` | `64` | Texture array layer capacity |
+| `renderScale` | `1.0` | Dynamic Resolution Scale (`0.5 .. 1.0`, changeable live via `renderer.setRenderScale(s)`) |
+| `lodErrorPx` | `2.0` | Max screen-space geometric error in pixels for GPU Cluster-LOD switching |
+| `enableInput` | `true` | Attach built-in keyboard + mouse orbit/pan + wheel/trackpad pinch/touch `Input` |
+| `camera` | `{ mode: 'orbit' }` | Initial `CameraOptions` (`fov`, `near`, `far`, `mode: 'orbit'|'fps'`, `position`, `target`, `yaw`, `pitch`, `distance`, `moveSpeed`) |
+
+### `Nano3D` Methods
+
+- `await engine.use(plugin)` — Initializes and attaches any plugin (`GPUBlockCompressor`, `CSMPlugin`, `ImpostorPlugin`, `TransparentPlugin`, `ParticlePlugin`, `GIPlugin`, `PostFXPlugin`, `InspectorPlugin`).
+- `await engine.loadAsset(urlOrArrayBuffer)` — Decodes `.n3d` natively via `DecompressionStream('gzip')` + `createImageBitmap(AVIF)` and uploads meshes, materials, and textures to GPU. Returns `{ meshIds, meshByName, materialIds, texLayers, skins, animations, nodes, meshes }`.
+- `engine.spawn(meshId, opts?) → entityId` — Spawns static or skinned entity (`{ position, rotation, euler, scale, material, visible, castShadow, skin, animation }`).
+- `engine.spawnAssetNodes(asset, rootOffset?) → entityId[]` — Spawns all scene nodes defined inside an `.n3d` asset.
+- `engine.addPointLight(position, color, intensity, radius) → lightId` — Adds dynamic point light (up to 64 active lights).
+- `engine.onUpdate(fn: (dt, elapsedSec) => void)` — Registers per-frame gameplay callback (returns unsubscribe function).
+- `engine.start()` / `engine.stop()` / `engine.step(dt)` / `engine.resize()` / `engine.getStats()` / `engine.dispose()`.
+
+### `SceneSoA` — Zero-GC Entities & Skinned Animation
+
+- **Transforms:** `setPosition(id, x, y, z)`, `setRotationEuler(id, rx, ry, rz)`, `setRotationQuat(id, x, y, z, w)`, `setScale(id, x, y?, z?)`, `setVisible(id, vis)`, `despawn(id)` (automatically recycles both entity slot and bone-matrix slice!).
+- **Animation Crossfade:** `scene.playAnimation(rig, clip, { fade: 0.25, speed: 1, loop: true })`.
+- **Upper/Lower Body Masking:** `scene.playOverlay(rig, aimClip, new Set([4, 5, 6, 7]), { weight: 0.85 })`.
+- **Frame Events:** `scene.onAnimEvent(rig, 'march', 0.5, (rig) => audio.playSynth('step'))`.
+- **Direct Bone Override (IK / Look-At / Ragdoll):** `scene.setBoneRotation(rig, jointIdx, qx, qy, qz, qw)`.
+
+### Debug Modes (`engine.renderer.debugMode`)
+
+- `0` — Full PBR (+ GI + PostFX)
+- `1` — Cluster ID colors
+- `2` — World-space Normals
+- `3` — CSM Shadow Cascade tint (Red = Near, Green = Mid, Blue = Far)
+- `4` — Nanite-lite LOD & Impostor Heatmap (Green = LOD 0, Yellow = LOD 1, Orange = LOD 2, Magenta = Octahedral Impostors)
+- `5` — Pure Real-Time GI Indirect Radiance (`GI Only`, requires `GIPlugin`)
+
+---
+
+## Tree-Shakeable Modules
+
+### `GPUBlockCompressor` (`@iamsopradayou/nano3d/compress`)
+Attach **before** `loadAsset()` to compress incoming AVIF textures on GPU into hardware VRAM formats (4×–8× less VRAM, 0 B WASM):
+```js
+import { GPUBlockCompressor } from '@iamsopradayou/nano3d/compress';
+await engine.use(new GPUBlockCompressor({ format: 'auto' })); // 'auto' | 'bc3' | 'etc2' | 'bc1'
+```
+
+### `CSMPlugin` (`@iamsopradayou/nano3d/csm`)
+3-Cascade texel-snapped directional shadows (`texture_depth_2d_array`) with 8-tap rotated Vogel-disk PCF:
+```js
+import { CSMPlugin } from '@iamsopradayou/nano3d/csm';
+await engine.use(new CSMPlugin({ mapSize: 1536, splits: [20, 72, 220] }));
+```
+
+### `ImpostorPlugin` (`@iamsopradayou/nano3d/impostor`)
+GPU-baked 8×8 (64-angle) Hemi-Octahedral 3D Impostors with seamless handoff from Cluster-LOD 2:
+```js
+import { ImpostorPlugin } from '@iamsopradayou/nano3d/impostor';
+const impostors = await engine.use(new ImpostorPlugin({ grid: 8, atlasSize: 1024, maxSlots: 8 }));
+const pack = await engine.loadAsset('/world.n3d');
+impostors.bakeMesh(pack.meshByName.pine_tree, { switchDist: 85 });
+```
+
+### `TransparentPlugin` (`@iamsopradayou/nano3d/transparent`)
+Weighted Blended OIT (McGuire & Bavoil) for `alphaMode === 2` materials (glass, shields, water, skinned holograms):
+```js
+import { TransparentPlugin } from '@iamsopradayou/nano3d/transparent';
+await engine.use(new TransparentPlugin({ maxClusters: 32768 }));
+```
+
+### `ParticlePlugin` (`@iamsopradayou/nano3d/particles`)
+100% GPU Compute particle simulation & soft Reverse-Z depth-faded HDR billboards:
+```js
+import { ParticlePlugin } from '@iamsopradayou/nano3d/particles';
+const particles = await engine.use(new ParticlePlugin({ maxParticles: 65536 }));
+particles.addEmitter({ position: [0, 1, 0], velocity: [0, 3, 0], colorStart: [3, 1.4, 0.3, 0.9], colorEnd: [1, 0.2, 0, 0] });
+particles.burst([4, 1.5, -2], 1500, [3.2, 1.2, 0.3], 8.5);
+```
+
+### `GIPlugin` (`@iamsopradayou/nano3d/gi`)
+Real-Time 32-bit Visibility-Bitmask Multi-Bounce SSGI + 2-Pass À-Trous Denoiser (use alongside `PostFXPlugin`):
+```js
+import { GIPlugin } from '@iamsopradayou/nano3d/gi';
+const gi = await engine.use(new GIPlugin({ radius: 11.5, intensity: 0.95, multiBounce: 0.5 }));
+```
+
+### `PostFXPlugin` (`@iamsopradayou/nano3d/postfx`)
+Half-res Reverse-Z GTAO + 5-step Screen-Space Contact Shadows + 4-level Dual-Kawase HDR Bloom + AgX Punchy / ACES + FXAA:
+```js
+import { PostFXPlugin } from '@iamsopradayou/nano3d/postfx';
+await engine.use(new PostFXPlugin({ gtao: true, contactShadows: true, bloom: true, bloomIntensity: 0.32, tonemap: 'agx', fxaa: true }));
+```
+
+### `SpatialWorld`, `CapsuleController`, `syncRigidBodiesToSoA` (`@iamsopradayou/nano3d/physics`)
+Zero-WASM 3D collision & character controller + zero-alloc Rapier/Jolt sync bridge:
+```js
+import { SpatialWorld, CapsuleController, syncRigidBodiesToSoA } from '@iamsopradayou/nano3d/physics';
+const world = new SpatialWorld(4.0);
+world.upsertAABB(1, 0, 1, -10, 2, 1, 2);
+const player = new CapsuleController(world, { position: [0, 0, 0], stepHeight: 0.45, groundHeightFn: (x, z) => 0 });
+engine.onUpdate((dt) => player.step(dt, wishX, wishZ, jumpPressed));
+```
+
+### `Audio3D` (`@iamsopradayou/nano3d/audio`)
+WebAudio HRTF spatial panner + procedural synth SFX:
+```js
+import { Audio3D } from '@iamsopradayou/nano3d/audio';
+const audio = new Audio3D();
+await audio.loadClip('engine', '/sfx/engine.ogg');
+audio.setListener(engine.camera);
+audio.play('engine', [0, 1, 0], { loop: true, volume: 0.6 });
+audio.playSynth('explosion', [5, 2, -4], 0.5);
+```
+
+### `InspectorPlugin` (`@iamsopradayou/nano3d/inspector` — Dev-Only)
+Live `F1` WebGPU Hardware Profiler (`timestamp-query` per-pass breakdown), VRAM accounting, Live Lighting/FX/LOD sliders with 1-click JS config export, and `Alt+Click` entity picker (`0 B` in prod when imported behind `if (DEV)`):
+```js
+const { InspectorPlugin } = await import('@iamsopradayou/nano3d/inspector');
+await engine.use(new InspectorPlugin({ open: false, hotkey: 'F1' }));
+```

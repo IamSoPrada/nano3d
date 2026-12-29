@@ -1,0 +1,43 @@
+Nano3D Proprietary Commercial License
+
+Copyright (c) 2026 Tarasevich Rustem (IamSoPrada). All Rights Reserved.
+
+1. PROPRIETARY RIGHTS
+This software, including all source code, compiled bundles, WGSL shaders,
+AOT asset converter tools (`nano3d-convert`), binary `.n3d` specification,
+type definitions, and accompanying documentation (collectively, the "Software"),
+is the confidential and proprietary intellectual property of Tarasevich Rustem
+("Licensor").
+
+2. LICENSE GRANT (SUBSCRIPTION ONLY)
+No license or right to use, copy, modify, merge, publish, distribute,
+sublicense, or sell copies of the Software is granted except under a separate,
+active, paid commercial subscription or written license agreement executed
+directly with the Licensor.
+
+3. RESTRICTIONS
+Without an active commercial subscription or explicit prior written permission
+from the Licensor, you may NOT:
+  (a) use the Software in any commercial or non-commercial production project;
+  (b) copy, redistribute, mirror, publish, or share the source code or
+      compiled packages publicly or with unauthorized third parties;
+  (c) resell, sublicense, or offer the Software as a competing engine, SDK,
+      or hosted conversion service;
+  (d) remove or alter any copyright, trademark, or proprietary notices.
+
+4. THIRD-PARTY SHOWCASE ASSETS
+Third-party 3D models, PBR textures, and audio files located exclusively inside
+`examples/open-world-racing/assets/` remain subject to their respective
+third-party licenses (CC0 1.0, MIT, CC BY 4.0) as credited in that example and
+are not claimed as proprietary property of the Licensor.
+
+5. DISCLAIMER OF WARRANTY
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+LICENSOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM,
+OUT OF, OR IN CONNECTION WITH THE SOFTWARE.
+
+For commercial subscription and licensing inquiries:
+Tarasevich Rustem <tarasevicrustem@gmail.com>
+https://github.com/IamSoPrada

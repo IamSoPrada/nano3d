@@ -1,0 +1,337 @@
+{
+  "cars": [
+    {
+      "id": "ferrari",
+      "name": "Ferrari 458 Italia",
+      "n3d": "./assets/ferrari_458.n3d",
+      "sourceGlbKb": 1642.2,
+      "compiledN3dKb": 2258.5,
+      "triangles": 358788,
+      "texLayers": 0,
+      "bounds": {
+        "width": 2.27,
+        "height": 1.126,
+        "length": 4.56
+      },
+      "wheels": {
+        "wheel_fl": {
+          "x": 0.8475,
+          "y": 0.3601,
+          "z": 1.1621,
+          "radius": 0.3601
+        },
+        "wheel_fr": {
+          "x": -0.8335,
+          "y": 0.3628,
+          "z": 1.1612,
+          "radius": 0.3601
+        },
+        "wheel_rl": {
+          "x": 0.8262,
+          "y": 0.3601,
+          "z": -1.5037,
+          "radius": 0.3601
+        },
+        "wheel_rr": {
+          "x": -0.8292,
+          "y": 0.3601,
+          "z": -1.505,
+          "radius": 0.3601
+        }
+      },
+      "hasGlass": true
+    },
+    {
+      "id": "aventador",
+      "name": "Lamborghini Aventador",
+      "n3d": "./assets/aventador.n3d",
+      "sourceGlbKb": 12734.5,
+      "compiledN3dKb": 3568.56,
+      "triangles": 192836,
+      "texLayers": 7,
+      "wheels": {
+        "wheel_fl": {
+          "x": 0.8736,
+          "y": 0.3457,
+          "z": 1.2708,
+          "radius": 0.3457
+        },
+        "wheel_fr": {
+          "x": -0.8882,
+          "y": 0.3457,
+          "z": 1.2527,
+          "radius": 0.3457
+        },
+        "wheel_rl": {
+          "x": 0.8736,
+          "y": 0.346,
+          "z": -1.4411,
+          "radius": 0.3457
+        },
+        "wheel_rr": {
+          "x": -0.8315,
+          "y": 0.346,
+          "z": -1.4586,
+          "radius": 0.3457
+        }
+      },
+      "hasGlass": true
+    },
+    {
+      "id": "porsche",
+      "name": "Porsche 911 (930) Turbo",
+      "n3d": "./assets/porsche_911.n3d",
+      "sourceGlbKb": 6352.9,
+      "compiledN3dKb": 1165.2,
+      "triangles": 195151,
+      "texLayers": 0,
+      "bounds": {
+        "width": 1.934,
+        "height": 1.667,
+        "length": 4.35
+      },
+      "wheels": {
+        "wheel_fl": {
+          "x": 0.7674,
+          "y": 0.3188,
+          "z": 1.2546,
+          "radius": 0.3186
+        },
+        "wheel_fr": {
+          "x": -0.7674,
+          "y": 0.3188,
+          "z": 1.2344,
+          "radius": 0.3186
+        },
+        "wheel_rl": {
+          "x": 0.7868,
+          "y": 0.3188,
+          "z": -1.0584,
+          "radius": 0.3188
+        },
+        "wheel_rr": {
+          "x": -0.7868,
+          "y": 0.3188,
+          "z": -1.0584,
+          "radius": 0.3188
+        }
+      },
+      "hasGlass": true
+    },
+    {
+      "id": "bmwm4",
+      "name": "BMW M4 Competition",
+      "n3d": "./assets/bmw_m4.n3d",
+      "sourceGlbKb": 17165.7,
+      "compiledN3dKb": 1985.87,
+      "triangles": 178901,
+      "texLayers": 0,
+      "bounds": {
+        "width": 2.079,
+        "height": 1.42,
+        "length": 4.78
+      },
+      "wheels": {
+        "wheel_fl": {
+          "x": 0.7875,
+          "y": 0.3798,
+          "z": 1.5311,
+          "radius": 0.3619
+        },
+        "wheel_fr": {
+          "x": -0.7869,
+          "y": 0.3798,
+          "z": 1.5311,
+          "radius": 0.3619
+        },
+        "wheel_rl": {
+          "x": 0.8151,
+          "y": 0.3703,
+          "z": -1.317,
+          "radius": 0.3703
+        },
+        "wheel_rr": {
+          "x": -0.815,
+          "y": 0.3703,
+          "z": -1.317,
+          "radius": 0.3703
+        }
+      },
+      "hasGlass": true
+    }
+  ],
+  "trafficTruck": {
+    "id": "truck",
+    "name": "Kenney Sport Truck",
+    "n3d": "./assets/traffic_truck.n3d",
+    "sourceGlbKb": 90.3,
+    "compiledN3dKb": 21.06,
+    "triangles": 946,
+    "texLayers": 1,
+    "bounds": {
+      "width": 2.491,
+      "height": 2.159,
+      "length": 4.65
+    },
+    "wheels": {},
+    "hasGlass": false
+  },
+  "trafficFleet": {
+    "n3d": "./assets/traffic_fleet.n3d",
+    "compiledN3dKb": 15415.12,
+    "names": [
+      "traffic_taxi",
+      "traffic_suv",
+      "traffic_sports",
+      "traffic_ev_suv",
+      "traffic_police"
+    ],
+    "models": [
+      {
+        "prefix": "traffic_taxi",
+        "wheels": {
+          "wheel_fl": {
+            "x": 0.8311,
+            "y": 0.3395,
+            "z": 1.5617,
+            "radius": 0.3335
+          },
+          "wheel_fr": {
+            "x": -0.8307,
+            "y": 0.3395,
+            "z": 1.5617,
+            "radius": 0.3335
+          },
+          "wheel_rl": {
+            "x": 0.8312,
+            "y": 0.3395,
+            "z": -1.3021,
+            "radius": 0.3395
+          },
+          "wheel_rr": {
+            "x": -0.8307,
+            "y": 0.3395,
+            "z": -1.3021,
+            "radius": 0.3395
+          }
+        }
+      },
+      {
+        "prefix": "traffic_suv",
+        "wheels": {
+          "wheel_fl": {
+            "x": 0.7736,
+            "y": 0.3484,
+            "z": 1.7503,
+            "radius": 0.3484
+          },
+          "wheel_fr": {
+            "x": -0.7744,
+            "y": 0.3484,
+            "z": 1.7503,
+            "radius": 0.3484
+          },
+          "wheel_rl": {
+            "x": 0.7744,
+            "y": 0.3484,
+            "z": -1.4106,
+            "radius": 0.3484
+          },
+          "wheel_rr": {
+            "x": -0.7744,
+            "y": 0.3484,
+            "z": -1.4106,
+            "radius": 0.3484
+          }
+        }
+      },
+      {
+        "prefix": "traffic_sports",
+        "wheels": {
+          "wheel_fl": {
+            "x": 0.7989,
+            "y": 0.3308,
+            "z": 1.2513,
+            "radius": 0.3308
+          },
+          "wheel_fr": {
+            "x": -0.7991,
+            "y": 0.3308,
+            "z": 1.2513,
+            "radius": 0.3308
+          },
+          "wheel_rl": {
+            "x": 0.8117,
+            "y": 0.3308,
+            "z": -1.254,
+            "radius": 0.3308
+          },
+          "wheel_rr": {
+            "x": -0.8118,
+            "y": 0.3308,
+            "z": -1.254,
+            "radius": 0.3308
+          }
+        }
+      },
+      {
+        "prefix": "traffic_ev_suv",
+        "wheels": {
+          "wheel_fl": {
+            "x": 0.7674,
+            "y": 0.3188,
+            "z": 1.2546,
+            "radius": 0.3186
+          },
+          "wheel_fr": {
+            "x": -0.7674,
+            "y": 0.3188,
+            "z": 1.2344,
+            "radius": 0.3186
+          },
+          "wheel_rl": {
+            "x": 0.7868,
+            "y": 0.3188,
+            "z": -1.0584,
+            "radius": 0.3188
+          },
+          "wheel_rr": {
+            "x": -0.7868,
+            "y": 0.3188,
+            "z": -1.0584,
+            "radius": 0.3188
+          }
+        }
+      },
+      {
+        "prefix": "traffic_police",
+        "wheels": {
+          "wheel_fl": {
+            "x": 0.7875,
+            "y": 0.3798,
+            "z": 1.5311,
+            "radius": 0.3619
+          },
+          "wheel_fr": {
+            "x": -0.7869,
+            "y": 0.3798,
+            "z": 1.5311,
+            "radius": 0.3619
+          },
+          "wheel_rl": {
+            "x": 0.8151,
+            "y": 0.3703,
+            "z": -1.317,
+            "radius": 0.3703
+          },
+          "wheel_rr": {
+            "x": -0.815,
+            "y": 0.3703,
+            "z": -1.317,
+            "radius": 0.3703
+          }
+        }
+      }
+    ]
+  }
+}

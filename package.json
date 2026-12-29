@@ -1,0 +1,129 @@
+{
+  "name": "@iamsopradayou/nano3d",
+  "version": "1.0.0",
+  "private": true,
+  "publishConfig": {
+    "access": "restricted"
+  },
+  "description": "Zero-WASM WebGPU-first 3D game engine (22 KB gz core, 50k+ objects @ 60 FPS, GPU BC3/ETC2 VRAM compression, AOT QEM Cluster-LOD, 8x8 Octahedral Impostors, Real-Time Multi-Bounce GI, CSM, OIT, 100k GPU Particles, AgX PostFX, Live GPU Profiler) + glTF/OBJ -> .n3d compiler",
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "Tarasevich Rustem <tarasevicrustem@gmail.com> (https://github.com/IamSoPrada)",
+  "homepage": "https://github.com/IamSoPrada/nano3d#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/IamSoPrada/nano3d.git"
+  },
+  "bugs": {
+    "url": "https://github.com/IamSoPrada/nano3d/issues"
+  },
+  "keywords": [
+    "webgpu",
+    "3d",
+    "game-engine",
+    "webgl",
+    "threejs-alternative",
+    "visibility-buffer",
+    "gpu-driven",
+    "nanite",
+    "lod",
+    "impostors",
+    "global-illumination",
+    "ssgi",
+    "gltf",
+    "avif",
+    "zero-wasm"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/nano3d.min.js",
+  "module": "./src/engine/index.js",
+  "types": "./types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./src/engine/index.js"
+    },
+    "./modern": {
+      "types": "./types/modules.d.ts",
+      "import": "./src/modules/index.js"
+    },
+    "./csm": {
+      "types": "./types/modules.d.ts",
+      "import": "./src/modules/csm.js"
+    },
+    "./transparent": {
+      "types": "./types/modules.d.ts",
+      "import": "./src/modules/transparent.js"
+    },
+    "./particles": {
+      "types": "./types/modules.d.ts",
+      "import": "./src/modules/particles.js"
+    },
+    "./postfx": {
+      "types": "./types/modules.d.ts",
+      "import": "./src/modules/postfx.js"
+    },
+    "./physics": {
+      "types": "./types/modules.d.ts",
+      "import": "./src/modules/physics.js"
+    },
+    "./audio": {
+      "types": "./types/modules.d.ts",
+      "import": "./src/modules/audio.js"
+    },
+    "./compress": {
+      "types": "./types/modules.d.ts",
+      "import": "./src/modules/gpu-compress.js"
+    },
+    "./impostor": {
+      "types": "./types/modules.d.ts",
+      "import": "./src/modules/impostor.js"
+    },
+    "./gi": {
+      "types": "./types/modules.d.ts",
+      "import": "./src/modules/gi.js"
+    },
+    "./inspector": {
+      "types": "./types/modules.d.ts",
+      "import": "./src/modules/inspector.js"
+    },
+    "./dist/nano3d.min.js": "./dist/nano3d.min.js",
+    "./dist/nano3d-modern.min.js": "./dist/nano3d-modern.min.js",
+    "./dist/nano3d-inspector.min.js": "./dist/nano3d-inspector.min.js"
+  },
+  "bin": {
+    "nano3d-convert": "src/converter/cli.mjs"
+  },
+  "files": [
+    "dist/*.min.js",
+    "dist/bundle-stats.json",
+    "src/",
+    "types/",
+    "spec/",
+    "docs/*.md",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "build": "node tools/build-bundle.mjs",
+    "gen-assets": "node tools/gen-test-assets.mjs",
+    "convert": "node src/converter/cli.mjs",
+    "test": "node test/test-roundtrip.mjs",
+    "test:chrome": "node test/test-wgsl-chrome.mjs",
+    "test:compress": "node test/test-gpu-compress-chrome.mjs",
+    "dev": "node tools/dev-server.mjs",
+    "racing": "node tools/dev-server.mjs --racing",
+    "build:racing": "node examples/open-world-racing/build-assets.mjs",
+    "push:all": "node tools/sync-release.mjs",
+    "release": "node tools/sync-release.mjs --release",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "three": "^0.193.0"
+  }
+}

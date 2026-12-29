@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="ru" data-theme="dark" data-accent="cobalt">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nano3D WebGPU Engine vs Three.js — Боевой бенчмарк</title>
+  <link rel="stylesheet" href="./styles/tokens.css" />
+  <link rel="stylesheet" href="./styles/app.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/node_modules/three/build/three.module.js",
+        "three/addons/": "/node_modules/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="n3-shell">
+    <header class="n3-topbar">
+      <div class="n3-brand">
+        <div class="n3-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"></polygon>
+            <line x1="12" y1="22" x2="12" y2="12"></line>
+            <polyline points="22 8.5 12 12 2 8.5"></polyline>
+          </svg>
+        </div>
+        <div>
+          <h1 class="n3-title">Nano3D WebGPU</h1>
+          <div class="n3-sub">Zero-WASM VisBuffer + Hi-Z + AVIF .n3d vs Three.js</div>
+        </div>
+      </div>
+
+      <div class="n3-controls">
+        <div class="n3-seg" role="group" aria-label="Выбор 3D-движка">
+          <button type="button" data-engine="nano3d" aria-pressed="true">Nano3D (WebGPU)</button>
+          <button type="button" data-engine="threejs" aria-pressed="false">Three.js (WebGL)</button>
+        </div>
+
+        <div class="n3-seg" role="group" aria-label="Количество объектов в сцене">
+          <button type="button" data-count="500" aria-pressed="false">500</button>
+          <button type="button" data-count="2000" aria-pressed="true">2 000</button>
+          <button type="button" data-count="5000" aria-pressed="false">5 000</button>
+          <button type="button" data-count="10000" aria-pressed="false">10 000</button>
+          <button type="button" data-count="50000" aria-pressed="false">50 000</button>
+        </div>
+
+        <div class="n3-seg" role="group" aria-label="Режим визуализации Nano3D">
+          <button type="button" data-debug="0" aria-pressed="true">PBR</button>
+          <button type="button" data-debug="1" aria-pressed="false">Кластеры</button>
+          <button type="button" data-debug="2" aria-pressed="false">Нормали</button>
+          <button type="button" data-debug="3" aria-pressed="false">CSM</button>
+          <button type="button" data-debug="4" aria-pressed="false">LOD</button>
+          <button type="button" data-debug="5" aria-pressed="false">GI</button>
+        </div>
+
+        <button type="button" class="n3-btn" id="burstBtn">Взрыв 2k</button>
+        <button type="button" class="n3-btn" id="toggleInspBtn">F1 Профайлер</button>
+
+        <button type="button" class="n3-btn n3-btn-accent" id="openSpecsBtn" data-dialog-open="specsDialog">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="16 18 22 12 16 6"></polyline>
+            <polyline points="8 6 2 12 8 18"></polyline>
+          </svg>
+          API и .n3d
+        </button>
+      </div>
+    </header>
+
+    <div id="statusBanner" class="n3-status-banner" role="status" aria-live="polite"></div>
+
+    <main class="n3-workspace">
+      <section class="n3-viewport-card" aria-label="3D сцена">
+        <div class="n3-canvas-wrap" id="canvasWrap">
+          <canvas id="nanoCanvas"></canvas>
+          <canvas id="threeCanvas" hidden></canvas>
+        </div>
+        <div class="n3-viewport-bar">
+          <div>
+            Управление: <span class="n3-kbd">ЛКМ</span> орбита · <span class="n3-kbd">ПКМ / Shift+ЛКМ</span> панорама · <span class="n3-kbd">Колесо / Pinch</span> зум · <span class="n3-kbd">W A S D</span> полёт
+          </div>
+          <div id="sceneSummary">Сцена загружается…</div>
+        </div>
+      </section>
+
+      <aside class="n3-panel" aria-label="Телеметрия в реальном времени">
+        <section class="n3-card">
+          <div class="n3-card-head">
+            <h2 class="n3-card-title">Живая производительность</h2>
+            <span class="n3-chip" id="activeBadge">Nano3D</span>
+          </div>
+          <div class="n3-kpi-grid">
+            <div class="n3-kpi">
+              <span class="n3-kpi-label">FPS</span>
+              <span class="n3-kpi-val" id="mFps">—</span>
+            </div>
+            <div class="n3-kpi">
+              <span class="n3-kpi-label">CPU кадр</span>
+              <span class="n3-kpi-val" id="mCpu">—</span>
+            </div>
+            <div class="n3-kpi">
+              <span class="n3-kpi-label">Draw Calls</span>
+              <span class="n3-kpi-val" id="mDraws">—</span>
+            </div>
+            <div class="n3-kpi">
+              <span class="n3-kpi-label">GPU время</span>
+              <span class="n3-kpi-val" id="mGpu">—</span>
+            </div>
+          </div>
+          <div class="n3-rows">
+            <div class="n3-row"><span class="n3-row-k">Объектов / Скин-костей</span><span class="n3-row-v" id="mEnts">—</span></div>
+            <div class="n3-row"><span class="n3-row-k">Видимых / Всего кластеров</span><span class="n3-row-v" id="mClusters">—</span></div>
+            <div class="n3-row"><span class="n3-row-k">Отсечено Hi-Z / Frustum</span><span class="n3-row-v" id="mCulled">—</span></div>
+            <div class="n3-row"><span class="n3-row-k">LOD 0 / 1 / 2 / Импостеры</span><span class="n3-row-v" id="mLod">—</span></div>
+            <div class="n3-row"><span class="n3-row-k">Спасено Phase 2 (0 pop-in)</span><span class="n3-row-v" id="mRescued">—</span></div>
+          </div>
+        </section>
+
+        <section class="n3-card">
+          <div class="n3-card-head">
+            <h2 class="n3-card-title">Modern Game Pack (WebGPU)</h2>
+            <span class="n3-chip" id="modernPackBadge">31.5 КБ</span>
+          </div>
+          <div class="n3-rows">
+            <div class="n3-row"><span class="n3-row-k">3-Cascade CSM + Vogel PCF</span><span class="n3-row-v">ON (1536² × 3)</span></div>
+            <div class="n3-row"><span class="n3-row-k">GTAO + Contact + HDR Bloom</span><span class="n3-row-v"><button type="button" class="n3-btn n3-btn-sm" id="togglePostBtn">ON (AgX+FXAA)</button></span></div>
+            <div class="n3-row"><span class="n3-row-k">Real-Time GI (Multi-Bounce)</span><span class="n3-row-v"><button type="button" class="n3-btn n3-btn-sm" id="toggleGiBtn">ON (Bitmask)</button></span></div>
+            <div class="n3-row"><span class="n3-row-k">GPU Particles + OIT Щиты</span><span class="n3-row-v">32 768 частиц</span></div>
+            <div class="n3-row"><span class="n3-row-k">GPU VRAM текстур (0 WASM)</span><span class="n3-row-v" id="mVram">—</span></div>
+            <div class="n3-row"><span class="n3-row-k">Alpha-Mask Листва + Бленд</span><span class="n3-row-v">ON (0 pop-in)</span></div>
+          </div>
+        </section>
+
+        <section class="n3-card">
+          <div class="n3-card-head">
+            <h2 class="n3-card-title">Вес движка и ассетов (gzip)</h2>
+            <span class="n3-chip n3-chip-blue" id="sizeRatioChip">—</span>
+          </div>
+          <div class="n3-rows">
+            <div class="n3-row"><span class="n3-row-k">Ядро Nano3D (0 КБ WASM)</span><span class="n3-row-v" id="sNanoCore">—</span></div>
+            <div class="n3-row"><span class="n3-row-k">Three.js WebGL + GLTFLoader</span><span class="n3-row-v" id="sThreeGl">—</span></div>
+            <div class="n3-row"><span class="n3-row-k">Three.js WebGPU + GLTFLoader</span><span class="n3-row-v" id="sThreeGpu">—</span></div>
+            <div class="n3-row"><span class="n3-row-k">Ассеты .n3d (6 мешей + 14 AVIF)</span><span class="n3-row-v" id="sN3d">—</span></div>
+            <div class="n3-row"><span class="n3-row-k">Те же ассеты .glb (raw / gz)</span><span class="n3-row-v" id="sGlb">—</span></div>
+            <div class="n3-row"><span class="n3-row-k">Итого игра Nano3D vs Three.js</span><span class="n3-row-v" id="sTotal">—</span></div>
+          </div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <dialog class="n3-dialog" id="specsDialog" aria-labelledby="specsTitle">
+    <div class="n3-dialog-head">
+      <h2 id="specsTitle">Конвертация ваших 3D-моделей и API</h2>
+      <button type="button" class="n3-btn" id="closeSpecsBtn" data-dialog-close aria-label="Закрыть окно">Закрыть</button>
+    </div>
+    <div class="n3-dialog-body">
+      <div>Конвертируйте любую модель из Blender / Sketchfab / Mixamo (<code>.glb</code>, <code>.gltf</code>, <code>.obj</code>) в боевой формат <code>.n3d</code> с автоматической проверкой геометрии (0% трещин) и PSNR ≥ 30 дБ на AVIF PBR-текстурах:</div>
+      <pre class="n3-code">node src/converter/cli.mjs my_character.glb -o public/hero.n3d --tex-size 512 --audit</pre>
+      <div>Запуск в вашей 3D-игре (без зависимостей и без WASM):</div>
+      <pre class="n3-code">import { createEngine } from './dist/nano3d.min.js';
+
+const engine = await createEngine(canvas);
+const pack = await engine.loadAsset('./hero.n3d');
+const hero = engine.spawn(pack.meshByName.hero_mech, {
+  position: [0, 0, 0],
+  skin: pack.skins[0],
+  animation: pack.animations[0],
+});
+engine.addPointLight([4, 5, 4], [1.0, 0.72, 0.35], 24, 20);
+engine.onUpdate((dt, t) =&gt; {
+  engine.scene.setPosition(hero, Math.sin(t) * 3, 0, Math.cos(t) * 3);
+});
+engine.start();</pre>
+    </div>
+  </dialog>
+
+  <script>
+    (() => {
+      const dlg = document.getElementById('specsDialog');
+      document.querySelectorAll('[data-dialog-open]').forEach((b) => b.addEventListener('click', () => document.getElementById(b.dataset.dialogOpen)?.showModal()));
+      document.querySelectorAll('[data-dialog-close]').forEach((b) => b.addEventListener('click', () => b.closest('dialog')?.close()));
+      let downOut = false;
+      dlg.addEventListener('pointerdown', (e) => { const r = dlg.getBoundingClientRect(); downOut = e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; });
+      dlg.addEventListener('click', (e) => { const r = dlg.getBoundingClientRect(); const upOut = e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; if (downOut && upOut) dlg.close(); });
+    })();
+  </script>
+  <script type="module" src="./app.mjs"></script>
+</body>
+</html>

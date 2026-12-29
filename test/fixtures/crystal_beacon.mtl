@@ -1,0 +1,5 @@
+newmtl beacon_mat
+Kd 1.0 1.0 1.0
+Pr 0.35
+Pm 0.65
+map_Kd crystal_albedo.png

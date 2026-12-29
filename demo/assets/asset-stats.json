@@ -1,0 +1,273 @@
+{
+  "glb_bytes": 1046016,
+  "glb_kb": 1021.5,
+  "glb_gzip_kb": 808.03,
+  "n3d_bytes": 119735,
+  "n3d_kb": 116.93,
+  "ratio_vs_glb_raw": 8.74,
+  "ratio_vs_glb_gzip": 6.91,
+  "report": {
+    "total_bytes": 119735,
+    "total_kb": 116.93,
+    "body_raw_kb": 207.32,
+    "body_gzip_kb": 46.77,
+    "textures_kb": 69.87,
+    "geom_bytes_per_tri": 7.93,
+    "meshes": [
+      {
+        "name": "hero_mech",
+        "tris": 3140,
+        "lodTris": [
+          3140,
+          1413,
+          565
+        ],
+        "clusters": 42,
+        "physVerts": 1940,
+        "corners": 2269,
+        "predictor": "1d-delta",
+        "skinned": true,
+        "fidelity": {
+          "rms_pos_pct_diag": 0.00706,
+          "hausdorff_pct_diag": 0.01194,
+          "p99_normal_deg": 0.588,
+          "max_seam_crack_pct_diag": 0,
+          "collapsed_tri_pct": 0
+        }
+      },
+      {
+        "name": "citadel_tower",
+        "tris": 772,
+        "lodTris": [
+          772,
+          346,
+          138
+        ],
+        "clusters": 12,
+        "physVerts": 416,
+        "corners": 616,
+        "predictor": "1d-delta",
+        "skinned": false,
+        "fidelity": {
+          "rms_pos_pct_diag": 0.0068,
+          "hausdorff_pct_diag": 0.01106,
+          "p99_normal_deg": 0.595,
+          "max_seam_crack_pct_diag": 0,
+          "collapsed_tri_pct": 0
+        }
+      },
+      {
+        "name": "crystal_beacon",
+        "tris": 496,
+        "lodTris": [
+          496,
+          222,
+          88
+        ],
+        "clusters": 7,
+        "physVerts": 265,
+        "corners": 375,
+        "predictor": "1d-delta",
+        "skinned": false,
+        "fidelity": {
+          "rms_pos_pct_diag": 0.00737,
+          "hausdorff_pct_diag": 0.01187,
+          "p99_normal_deg": 0.609,
+          "max_seam_crack_pct_diag": 0,
+          "collapsed_tri_pct": 0
+        }
+      },
+      {
+        "name": "arena_floor",
+        "tris": 512,
+        "lodTris": [
+          512,
+          229,
+          91
+        ],
+        "clusters": 7,
+        "physVerts": 289,
+        "corners": 289,
+        "predictor": "1d-delta",
+        "skinned": false,
+        "fidelity": {
+          "rms_pos_pct_diag": 0.00687,
+          "hausdorff_pct_diag": 0.01221,
+          "p99_normal_deg": 0,
+          "max_seam_crack_pct_diag": 0,
+          "collapsed_tri_pct": 0
+        }
+      },
+      {
+        "name": "foliage_bush",
+        "tris": 12,
+        "lodTris": [
+          12
+        ],
+        "clusters": 1,
+        "physVerts": 12,
+        "corners": 24,
+        "predictor": "1d-delta",
+        "skinned": false,
+        "fidelity": {
+          "rms_pos_pct_diag": 0.00468,
+          "hausdorff_pct_diag": 0.00628,
+          "p99_normal_deg": 0,
+          "max_seam_crack_pct_diag": 0,
+          "collapsed_tri_pct": 0
+        }
+      },
+      {
+        "name": "energy_shield",
+        "tris": 1104,
+        "lodTris": [
+          1104,
+          496,
+          198
+        ],
+        "clusters": 15,
+        "physVerts": 299,
+        "corners": 648,
+        "predictor": "1d-delta",
+        "skinned": false,
+        "fidelity": {
+          "rms_pos_pct_diag": 0.00804,
+          "hausdorff_pct_diag": 0.01143,
+          "p99_normal_deg": 0.716,
+          "max_seam_crack_pct_diag": 0,
+          "collapsed_tri_pct": 0
+        }
+      }
+    ],
+    "textures": [
+      {
+        "id": 0,
+        "size": "512x512",
+        "codec": "avif",
+        "usage": "albedo",
+        "yuv": "444",
+        "kb": 2.89,
+        "psnr_db": 47.33
+      },
+      {
+        "id": 1,
+        "size": "512x512",
+        "codec": "avif",
+        "usage": "normalXY",
+        "yuv": "444",
+        "kb": 2.63,
+        "psnr_db": 39.03
+      },
+      {
+        "id": 2,
+        "size": "512x512",
+        "codec": "avif",
+        "usage": "orm",
+        "yuv": "444",
+        "kb": 1.62,
+        "psnr_db": 44.66
+      },
+      {
+        "id": 3,
+        "size": "512x512",
+        "codec": "avif",
+        "usage": "albedo",
+        "yuv": "420",
+        "kb": 1.46,
+        "psnr_db": 40.71
+      },
+      {
+        "id": 4,
+        "size": "512x512",
+        "codec": "avif",
+        "usage": "normalXY",
+        "yuv": "444",
+        "kb": 3.13,
+        "psnr_db": 42.58
+      },
+      {
+        "id": 5,
+        "size": "512x512",
+        "codec": "avif",
+        "usage": "orm",
+        "yuv": "444",
+        "kb": 2.04,
+        "psnr_db": 45.37
+      },
+      {
+        "id": 6,
+        "size": "512x512",
+        "codec": "avif",
+        "usage": "albedo",
+        "yuv": "444",
+        "kb": 1.36,
+        "psnr_db": 46.24
+      },
+      {
+        "id": 7,
+        "size": "512x512",
+        "codec": "avif",
+        "usage": "normalXY",
+        "yuv": "444",
+        "kb": 4.19,
+        "psnr_db": 42.42
+      },
+      {
+        "id": 8,
+        "size": "512x512",
+        "codec": "avif",
+        "usage": "orm",
+        "yuv": "444",
+        "kb": 1.4,
+        "psnr_db": 46.57
+      },
+      {
+        "id": 9,
+        "size": "512x512",
+        "codec": "avif",
+        "usage": "albedo",
+        "yuv": "420",
+        "kb": 1.35,
+        "psnr_db": 41.02
+      },
+      {
+        "id": 10,
+        "size": "512x512",
+        "codec": "avif",
+        "usage": "normalXY",
+        "yuv": "444",
+        "kb": 2.85,
+        "psnr_db": 42.03
+      },
+      {
+        "id": 11,
+        "size": "512x512",
+        "codec": "avif",
+        "usage": "orm",
+        "yuv": "444",
+        "kb": 1.78,
+        "psnr_db": 46.03
+      },
+      {
+        "id": 12,
+        "size": "512x512",
+        "codec": "avif",
+        "usage": "albedo",
+        "yuv": "444",
+        "kb": 2.78,
+        "psnr_db": 47.35
+      },
+      {
+        "id": 13,
+        "size": "512x512",
+        "codec": "avif",
+        "usage": "albedo",
+        "yuv": "444",
+        "kb": 40.38,
+        "psnr_db": 43.47
+      }
+    ],
+    "input_kb": 1021.5,
+    "compression_ratio": 8.74
+  }
+}
