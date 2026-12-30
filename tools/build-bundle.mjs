@@ -2,7 +2,7 @@
 /**
  * Production bundler for Nano3D Core + Modern Game Pack using esbuild + safe WGSL identifier & whitespace minifier.
  * Produces:
- *   - dist/nano3d.min.js         (Core micro-kernel, ~22 KB gzip target, 0 B WASM)
+ *   - dist/nano3d.min.js         (Core micro-kernel, 0 B WASM)
  *   - dist/nano3d-modern.min.js  (Core + all 10 runtime Modern Pack modules)
  *   - dist/bundle-stats.json     (Exact measured sizes vs installed Three.js WebGL & WebGPU)
  */
@@ -15,6 +15,19 @@ import { isMain } from '../src/converter/cli-entry.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST_DIR = path.join(ROOT, 'dist');
+
+/** KB gzip. `budget` is the approved size, raised together with the feature that needs it. `ceiling` keeps both bundles below the smallest three.js scene (133 KB). */
+export const SIZE_LIMITS = { core: { budget: 26, ceiling: 75 }, modern: { budget: 52, ceiling: 130 } };
+
+/** Returns one message per bundle that is too big. */
+export function sizeErrors(sizes, limits = SIZE_LIMITS) {
+  return Object.entries(limits).flatMap(([name, { budget, ceiling }]) => {
+    const kb = sizes[name].gzip_bytes / 1024;
+    const limit = Math.min(budget, ceiling);
+    if (kb <= limit) return [];
+    return [`${name} bundle is ${kb.toFixed(2)} KB gzip, above its ${limit === ceiling ? 'ceiling' : 'budget'} of ${limit} KB`];
+  });
+}
 
 const WGSL_RESERVED = new Set([
   'struct', 'fn', 'var', 'let', 'const', 'return', 'if', 'else', 'for', 'while', 'loop', 'break', 'continue',
@@ -229,8 +242,6 @@ export async function buildBundle() {
   const stats = {
     ...core,
     wasm_bytes: 0,
-    under_20kb_brotli: core.brotli_bytes <= 20 * 1024,
-    under_22kb_gzip: core.gzip_bytes <= 22 * 1024,
     modern_pack: modern,
     inspector_devtools: inspector,
     modules_kb: moduleSizes,
@@ -244,11 +255,7 @@ export async function buildBundle() {
 if (isMain(import.meta.url)) {
   const stats = await buildBundle();
   console.log('Nano3D Core + Modern Game Pack Built:', JSON.stringify(stats, null, 2));
-  if (stats.gzip_bytes > 28 * 1024) {
-    console.error(`FAIL: Core size ${stats.gzip_kb} KB gz exceeded sanity ceiling (28 KB)!`);
-    process.exit(1);
-  }
-  if (!stats.under_22kb_gzip || !stats.under_20kb_brotli) {
-    console.log(`Note: Core is ${stats.gzip_kb} KB gz / ${stats.brotli_kb} KB br (above soft 22 KB gz / 20 KB br target; permitted per repository rules).`);
-  }
+  const errors = sizeErrors({ core: stats, modern: stats.modern_pack });
+  for (const e of errors) console.error(`FAIL: ${e}`);
+  if (errors.length) process.exit(1);
 }

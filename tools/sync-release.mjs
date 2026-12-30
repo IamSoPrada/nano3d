@@ -25,6 +25,7 @@ const RELEASE_EXCLUDE = [
   'CLAUDE.md',
   'GEMINI.md',
   '.github/copilot-instructions.md',
+  'plans/*',
 ];
 
 const args = process.argv.slice(2);

@@ -6,8 +6,6 @@
   "brotli_bytes": 23269,
   "brotli_kb": 22.72,
   "wasm_bytes": 0,
-  "under_20kb_brotli": false,
-  "under_22kb_gzip": false,
   "modern_pack": {
     "minified_bytes": 147354,
     "minified_kb": 143.9,
