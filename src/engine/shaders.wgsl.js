@@ -755,7 +755,7 @@ fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
   let fresnelAmb = F0 + (max(vec3f(1.0 - roughness), F0) - F0) * pow(1.0 - max(dot(N, V), 0.0), 5.0);
   let iblSpec = fresnelAmb * mix(evalProceduralSky(reflect(-V, N)), skyHemisphere, roughness * roughness) * (1.0 - roughness * 0.55);
   radiance += ((vec3f(1.0) - fresnelAmb) * (1.0 - metallic) * albedo * skyHemisphere + iblSpec) * ao * frame.sunColorAmb.w + emissive;
-  let fogT = clamp((viewDist - 135.0) / 400.0, 0.0, 0.85);
+  let fogT = select(clamp((viewDist - 135.0) / 400.0, 0.0, 0.85), 0.0, (modeFlags & 64u) != 0u);
   radiance = mix(radiance, evalProceduralSky(-V), fogT * fogT);
   // HDR alpha: diffuse albedo luminance after fog, read by the GI pass
   let colOut = select(vec4f(acesToSrgb(radiance), 1.0), vec4f(radiance, dot(albedo, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - metallic) * (1.0 - fogT * fogT)), hdrOut);

@@ -851,4 +851,29 @@ export const regressions = [
     assert.equal(ssr.maxSteps, 28);
     assert.equal(ssr.maxRadiance, 14);
   }],
+
+  ['VolumetricsPlugin configures 1/4-res 16-step fog, 24+3-step 420-980m clouds, and nearest lamp halo packing', async () => {
+    const { VolumetricsPlugin } = await import('../src/modules/volumetrics.js');
+    const vol = new VolumetricsPlugin();
+    assert.equal(vol.requiresHDR, true);
+    assert.equal(vol.replacesCoreFog, true);
+    assert.equal(vol.fogSteps, 16);
+    assert.equal(vol.cloudSteps, 24);
+    assert.equal(vol.cloudShadowSteps, 3);
+    assert.equal(vol.cloudBottom, 420);
+    assert.equal(vol.cloudTop, 980);
+
+    const lights = Array.from({ length: 80 }, (_, i) => ({
+      position: [i * 5, 8.85, 0],
+      color: [1, 0.68, 0.36],
+      intensity: 900,
+      radius: 46,
+      dir: [0, -1, 0],
+      outerCos: 0.30,
+    }));
+    const n = vol.packHaloLights(lights, [12, 2, 0]);
+    assert.equal(n, vol.maxHaloLights);
+    // Closest lamp to x=12 is i=2 (x=10), so slot 0 must hold x=10
+    assert.equal(vol.haloData[0], 10);
+  }],
 ];

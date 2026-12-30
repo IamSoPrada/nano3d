@@ -24,6 +24,7 @@ import {
   TAAPlugin,
   ClusteredLightsPlugin,
   SSRPlugin,
+  VolumetricsPlugin,
   PostFXPlugin,
   QualityPlugin,
   Audio3D,
@@ -55,6 +56,12 @@ const TIME_PRESETS = [
     lampCol: [1.0, 0.70, 0.40],
     trafficHeadInt: 22,
     trafficTailInt: 6,
+    baseFog: 0.00175,
+    sunShaft: 1.75,
+    baseCloudCov: 0.42,
+    headScatter: 55,
+    haloStrength: 0.90,
+    minFogT: 0.42,
     neonBoost: 1.05,
     giIntensity: 0.98,
   },
@@ -71,6 +78,12 @@ const TIME_PRESETS = [
     lampCol: [1.0, 0.66, 0.34],
     trafficHeadInt: 62,
     trafficTailInt: 13,
+    baseFog: 0.0036,
+    sunShaft: 1.30,
+    baseCloudCov: 0.40,
+    headScatter: 360,
+    haloStrength: 1.15,
+    minFogT: 0.24,
     neonBoost: 1.90,
     giIntensity: 1.48,
   },
@@ -87,6 +100,12 @@ const TIME_PRESETS = [
     lampCol: [1.0, 0.70, 0.40],
     trafficHeadInt: 0,
     trafficTailInt: 0,
+    baseFog: 0.00075,
+    sunShaft: 0.70,
+    baseCloudCov: 0.44,
+    headScatter: 0,
+    haloStrength: 0.0,
+    minFogT: 0.52,
     neonBoost: 0.55,
     giIntensity: 0.78,
   },
@@ -368,11 +387,23 @@ async function main() {
     maxRadiance: 14.0,
     wetness: weather.wetness,
   }));
+  const volumetrics = await engine.use(new VolumetricsPlugin({
+    maxHaloLights: 32,
+  }));
+  volumetrics.setFastMode(qualityPlugin.fastMode);
+  let timeIdx = 0;
   const syncWeatherToPlugins = () => {
     const ws = weather.getState();
+    const tp = TIME_PRESETS[timeIdx] || TIME_PRESETS[0];
     const ssrOn = ssrPlugin.enabled && ws.wetness > 0.005;
     terrainRoad.setWetness(ws.filmWetness, ws.puddleWetness, ssrOn);
     ssrPlugin.wetness = ws.wetness;
+    skyPlugin.setExternalVolumetrics(volumetrics.enabled);
+    volumetrics.fogDensity = tp.baseFog * ws.fogMultiplier;
+    volumetrics.sunShaftStrength = tp.sunShaft;
+    volumetrics.cloudCoverage = Math.min(0.74, tp.baseCloudCov + ws.cloudBoost);
+    volumetrics.haloStrength = tp.haloStrength;
+    volumetrics.minFogTransmittance = tp.minFogT;
     return ws;
   };
   syncWeatherToPlugins();
@@ -519,7 +550,6 @@ async function main() {
   let neonArchLightIndices = [];
   let streetLampLightIndices = [];
   let currentDensity = 'high';
-  let timeIdx = 0;
 
   // Preserve exact initial indices 0..4 (`LIGHT_HEAD`..`LIGHT_CP`) for backward compatibility
   const LIGHT_HEAD     = engine.addPointLight([0, 4, 270], [1.0, 0.95, 0.86], 26, 72, { dir: [0, -0.045, 1], innerCos: 0.94, outerCos: 0.74, softBias: 9.5 });
@@ -686,6 +716,7 @@ async function main() {
     oceanWater.setPreset(tp.id);
     const sp = SKY_PRESETS[tp.id] || SKY_PRESETS.sunset;
     ssrPlugin.setSkyColors(sp.zenith, sp.horizon, sp.sunGlow);
+    volumetrics.setSkyColors(sp.zenith, sp.horizon);
     syncWeatherToPlugins();
     for (const li of neonArchLightIndices) {
       if (engine.renderer.lights[li]) engine.renderer.lights[li].intensity = 24 * tp.neonBoost;
@@ -964,6 +995,8 @@ async function main() {
     car.step(dt, ctrl, traffic.cars);
     car.syncSceneEntities(engine.scene, carIds);
     grassField.setCarState(car.x, car.y, car.z, car.vx, car.vz);
+    volumetrics.setHeadlightPose(car.x, car.y, car.z, car.yaw, TIME_PRESETS[timeIdx].headScatter);
+    volumetrics.fogBaseY = Math.max(1.8, car.y * 0.45);
     racingAudio.update(car, dt);
 
     if (backfireTimer > 0) backfireTimer = Math.max(0, backfireTimer - dt);
@@ -1192,7 +1225,7 @@ async function main() {
   });
 
   window.__NANO_HORIZON__ = {
-    engine, car, traffic, raceState, weather, terrainRoad, grassField, skyPlugin, oceanWater, ssrPlugin, giPlugin, taaPlugin, postfx, qualityPlugin, impostors, particles, inspector, compressor, garageCars, racingAudio,
+    engine, car, traffic, raceState, weather, terrainRoad, grassField, skyPlugin, oceanWater, ssrPlugin, volumetrics, giPlugin, taaPlugin, postfx, qualityPlugin, impostors, particles, inspector, compressor, garageCars, racingAudio,
     applyTimePreset,
     setWeather,
     applyHighOptimization,

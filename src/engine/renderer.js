@@ -744,7 +744,8 @@ export class WebGPURenderer {
     f.set(this.sunColor, 136); f[139] = this.ambientIntensity;
     u[140] = scene.count; u[141] = this._packedLights; u[142] = this.hizW; u[143] = this.hizH;
     const lodBits = (clp(Math.round(this.lodErrorPx * 10), 1, 255) & 255) << 8;
-    const modeFlags = (this.debugMode & 15) | (this.hdrMode ? 16 : 0) | (this.dxt5nm ? 32 : 0) | lodBits;
+    const extFog = this.plugins.some((p) => p.replacesCoreFog && p.enabled !== false);
+    const modeFlags = (this.debugMode & 15) | (this.hdrMode ? 16 : 0) | (this.dxt5nm ? 32 : 0) | (extFog ? 64 : 0) | lodBits;
     u[144] = this.hizMips; u[145] = modeFlags; u[146] = this.maxClustersPerFrame; u[147] = this.maxClustersPerFrame;
     d.queue.writeBuffer(this.frameUbo, 0, this._frameBuf);
     d.queue.writeBuffer(this.ctrlArgs, 0, this._ctrlReset);

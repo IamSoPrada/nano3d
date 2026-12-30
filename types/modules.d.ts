@@ -380,6 +380,55 @@ export declare class SSRPlugin implements Nano3DPlugin {
   dispose(): void;
 }
 
+export interface VolumetricsOptions {
+  enabled?: boolean;
+  fogDensity?: number;
+  fogBaseY?: number;
+  fogHeightFalloff?: number;
+  sunShaftStrength?: number;
+  minFogTransmittance?: number;
+  cloudCoverage?: number;
+  cloudBottom?: number;
+  cloudTop?: number;
+  fogSteps?: number;
+  cloudSteps?: number;
+  cloudShadowSteps?: number;
+  haloStrength?: number;
+  maxHaloLights?: number;
+  headlightStrength?: number;
+  skyZenith?: number[] | Float32Array;
+  skyHorizon?: number[] | Float32Array;
+}
+export declare class VolumetricsPlugin implements Nano3DPlugin {
+  enabled: boolean;
+  requiresHDR: true;
+  replacesCoreFog: true;
+  fogDensity: number;
+  fogBaseY: number;
+  fogHeightFalloff: number;
+  sunShaftStrength: number;
+  minFogTransmittance: number;
+  cloudCoverage: number;
+  cloudBottom: number;
+  cloudTop: number;
+  fogSteps: number;
+  cloudSteps: number;
+  cloudShadowSteps: number;
+  haloStrength: number;
+  maxHaloLights: number;
+  headlightStrength: number;
+  noiseTex: GPUTexture | null;
+  volTex: GPUTexture | null;
+  haloData: Float32Array;
+  constructor(opts?: VolumetricsOptions);
+  init(engine: Nano3D): Promise<void>;
+  setSkyColors(zenith?: ArrayLike<number>, horizon?: ArrayLike<number>): void;
+  setHeadlightPose(x: number, y: number, z: number, yaw: number, strength?: number): void;
+  setFastMode(fast: boolean): void;
+  packHaloLights(lights: Array<ClusteredLightEntry | null>, camPos: ArrayLike<number>): number;
+  dispose(): void;
+}
+
 export interface InspectorOptions {
   open?: boolean;
   hotkey?: string;

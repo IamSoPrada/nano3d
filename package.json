@@ -99,6 +99,10 @@
       "types": "./types/modules.d.ts",
       "import": "./src/modules/ssr.js"
     },
+    "./volumetrics": {
+      "types": "./types/modules.d.ts",
+      "import": "./src/modules/volumetrics.js"
+    },
     "./inspector": {
       "types": "./types/modules.d.ts",
       "import": "./src/modules/inspector.js"

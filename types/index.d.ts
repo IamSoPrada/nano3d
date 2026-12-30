@@ -282,6 +282,7 @@ export interface Nano3DPlugin {
   requiresHDR?: boolean;
   requiresNormals?: boolean;
   requiresMotion?: boolean;
+  replacesCoreFog?: boolean;
   init?(engine: Nano3D): Promise<void> | void;
   onResize?(renderW: number, renderH: number, width: number, height: number): void;
   onMegaRebuilt?(): void;

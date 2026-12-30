@@ -821,6 +821,37 @@ const IN_PAGE_AUDIT = `(async () => {
     }
   }
 
+  // Stage 7: VolumetricsPlugin quarter-res 96^3 3D noise, 16-step CSM shafts, closed-form lamp halos, and 24+3-step 3D clouds
+  {
+    if (!mod.VolumetricsPlugin) {
+      errors.push('VolumetricsPlugin not exported from Modern Pack');
+    } else {
+      const vol3 = await eng3.use(new mod.VolumetricsPlugin({ maxHaloLights: 16 }));
+      if (!vol3.noiseTex || vol3.noiseTex.width !== 96 || vol3.noiseTex.depthOrArrayLayers !== 96) {
+        errors.push('VolumetricsPlugin must bake a 96x96x96 3D Worley-FBM noise texture');
+      }
+      if (!vol3.volTex || vol3.volTex.width !== Math.max(2, eng3.renderer.allocW >> 2)) {
+        errors.push('VolumetricsPlugin volTex must allocate at 1/4 resolution');
+      }
+      eng3.renderer.clearPointLights();
+      eng3.renderer.sunIntensity = 0;
+      eng3.renderer.ambientIntensity = 0;
+      eng3.camera.position.set([120, 4, 20]);
+      eng3.camera.target.set([120, 4, 0]);
+      vol3.fogDensity = 0.006;
+      vol3.cloudCoverage = 0.0;
+      const noHaloPx = await hdrCentre(2);
+      const haloLamp = eng3.addPointLight([120, 5.2, 8], [1.0, 0.65, 0.30], 1400, 46, { dir: [0, -1, 0], innerCos: 0.86, outerCos: 0.30 });
+      const withHaloPx = await hdrCentre(2);
+      const dR = withHaloPx[0] - noHaloPx[0], dB = withHaloPx[2] - noHaloPx[2];
+      if (!(dR > 0.06 && dR > dB * 2.0)) {
+        errors.push('VolumetricsPlugin closed-form streetlamp airlight halo missing: dR=' + dR.toFixed(3) + ', dB=' + dB.toFixed(3));
+      }
+      eng3.removePointLight(haloLamp);
+      vol3.enabled = false;
+    }
+  }
+
   eng3.step(0.016);
   await dev3.queue.onSubmittedWorkDone();
 
@@ -838,6 +869,7 @@ const IN_PAGE_AUDIT = `(async () => {
     await eRaw.use(new rawMod.ParticlePlugin({ maxParticles: 64 }));
     await eRaw.use(new rawMod.ImpostorPlugin({ grid: 4, atlasSize: 128, maxSlots: 1, maxInstances: 8 }));
     await eRaw.use(new rawMod.SSRPlugin());
+    await eRaw.use(new rawMod.VolumetricsPlugin({ maxHaloLights: 8 }));
     await eRaw.use(new rawMod.GIPlugin({ fastMode: true }));
     await eRaw.use(new rawMod.TAAPlugin());
     await eRaw.use(new rawMod.PostFXPlugin({ fastMode: true }));

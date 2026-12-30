@@ -298,7 +298,7 @@ fn evalImpostorPixel(inp: ImpOut) -> vec4f {
   let ndl = max(dot(N, L), 0.0);
   let skyDiff = mix(vec3f(0.11, 0.12, 0.14), vec3f(0.32, 0.42, 0.58), N.y * 0.5 + 0.5);
   var col = albLin * (frame.sunColorAmb.rgb * frame.sunDirInt.w * ndl * 0.31831 + skyDiff * frame.sunColorAmb.w) + albLin * emBoost;
-  let fogAmt = clamp((dist - 135.0) / 400.0, 0.0, 0.85);
+  let fogAmt = select(clamp((dist - 135.0) / 400.0, 0.0, 0.85), 0.0, (flags & 64u) != 0u);
   col = mix(col, evalSky(-V), fogAmt * fogAmt);
   // HDR alpha: diffuse albedo luminance after fog, read by the GI pass. The atlas holds no metallic value: impostors
   // shade metal as a diffuse surface, and their alpha matches that

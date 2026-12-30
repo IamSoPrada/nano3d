@@ -134,6 +134,15 @@ const ssr = await engine.use(new SSRPlugin({ maxSteps: 28, maxRadiance: 14.0, we
 ssr.wetness = 0.0; // dry weather: skips SSR compute & indirect draw passes completely
 ```
 
+### `VolumetricsPlugin` (`@iamsopradayou/nano3d/volumetrics`)
+Quarter-resolution (`1/4` viewport) volumetric height fog (`16` steps, 3-cascade CSM sun shafts + headlight scatter), closed-form analytic streetlamp airlight halos (`0` ray steps), and `420–980 m` 3D Worley-FBM clouds (`24 + 3` steps) with depth-aware bilateral upsampling before transparency and TAA:
+```js
+import { VolumetricsPlugin } from '@iamsopradayou/nano3d/volumetrics';
+const volumetrics = await engine.use(new VolumetricsPlugin({
+  fogDensity: 0.0020, sunShaftStrength: 1.55, cloudCoverage: 0.44, maxHaloLights: 32,
+}));
+```
+
 ### `PostFXPlugin` (`@iamsopradayou/nano3d/postfx`)
 Half-res Reverse-Z GTAO + 5-step Screen-Space Contact Shadows + 4-level Dual-Kawase HDR Bloom + AgX Punchy / ACES + FXAA (`postfx.setFastMode(true)` switches GTAO & contact shadows to fast HiDPI mode):
 ```js

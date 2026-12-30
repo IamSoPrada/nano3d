@@ -115,7 +115,8 @@ fn evalSkyColor(rd: vec3f, sunDir: vec3f, time: f32) -> vec3f {
   }
 
   // 3. Layered Volumetric-Feel Drifting FBM Clouds with Directional Sunlit Silver Linings!
-  if (rd.y > 0.015) {
+  //    Cleanly skipped when VolumetricsPlugin renders the 420-980m 3D Worley-FBM cloud layer (sunGlowCol.w < 0)!
+  if (rd.y > 0.015 && sky.sunGlowCol.w >= 0.0) {
     let fastMode = sky.cloudCol.w < 0.0;
     let octs = select(5, 3, fastMode);
     let wind = vec2f(time * 0.011, time * 0.005);
@@ -156,6 +157,9 @@ fn sky_fs(inp: VOut) -> @location(0) vec4f {
     let skyCol = evalSkyColor(rd, sunDir, time);
     return vec4f(skyCol, 1.0);
   }
+
+  // Cleanly skip legacy aerial fog when VolumetricsPlugin renders 3D height fog & shafts (horizonCol.w <= 0)
+  if (sky.horizonCol.w <= 0.0) { discard; }
 
   // Fast Reverse-Z early-out for close foreground pixels (< ~42m, zero aerial fog!)
   if (z > 0.0046) { discard; }
@@ -203,9 +207,18 @@ export class SkyAtmospherePlugin {
   constructor(preset = 'sunset') {
     this._f32 = new Float32Array(16);
     this.fastMode = false;
+    this.externalVolumetrics = false;
     this._preset = preset;
     this._dirty = true;
     this.setPreset(preset);
+  }
+
+  _applyModeFlags() {
+    const p = SKY_PRESETS[this._preset] || SKY_PRESETS.sunset;
+    this._f32[7] = this.externalVolumetrics ? 0.0 : p.horizon[3];
+    this._f32[11] = this.externalVolumetrics ? -1.0 : p.sunGlow[3];
+    this._f32[15] = this.fastMode ? -Math.abs(p.cloud[3]) : Math.abs(p.cloud[3]);
+    this._dirty = true;
   }
 
   setPreset(name) {
@@ -215,15 +228,19 @@ export class SkyAtmospherePlugin {
     this._f32.set(p.horizon, 4);
     this._f32.set(p.sunGlow, 8);
     this._f32.set(p.cloud, 12);
-    // Encode fastMode cleanly in fogMax sign bit (zero extra uniform bytes!)
-    this._f32[15] = this.fastMode ? -Math.abs(p.cloud[3]) : Math.abs(p.cloud[3]);
-    this._dirty = true;
+    this._applyModeFlags();
   }
 
   setFastMode(v) {
     this.fastMode = !!v;
-    this._f32[15] = this.fastMode ? -Math.abs(this._f32[15]) : Math.abs(this._f32[15]);
-    this._dirty = true;
+    this._applyModeFlags();
+  }
+
+  setExternalVolumetrics(active) {
+    const next = !!active;
+    if (this.externalVolumetrics === next) return;
+    this.externalVolumetrics = next;
+    this._applyModeFlags();
   }
 
   async init(engine) {
