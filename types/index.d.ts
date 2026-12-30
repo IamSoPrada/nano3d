@@ -40,6 +40,7 @@ export interface EngineOptions {
   texSize?: number;
   maxTexLayers?: number;
   renderScale?: number;
+  minRenderPixels?: number;
   lodErrorPx?: number;
   shadowRadius?: number;
   enableInput?: boolean;

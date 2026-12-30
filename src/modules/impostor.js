@@ -501,6 +501,10 @@ export class ImpostorPlugin {
     this.freeMesh(meshId);
   }
 
+  onResize() {
+    this._depthView = this.r?.depthTex?.createView() || null;
+  }
+
   onBeforeRender() {
     if (this._meshSlots.size === 0) return;
     this.r.device.queue.writeBuffer(this.impArgs, 0, this._resetArgs);
@@ -508,6 +512,10 @@ export class ImpostorPlugin {
 
   onAfterOpaque(enc, targetView, depthTex, scene) {
     if (this._meshSlots.size === 0 || !this.bgCull || scene.count === 0) return;
+    if (!this._depthView || this._boundDepth !== depthTex) {
+      this._depthView = depthTex.createView();
+      this._boundDepth = depthTex;
+    }
     // 1. GPU cull all distant impostor instances in 1 compute pass
     const cp = enc.beginComputePass();
     cp.setPipeline(this.pCull);
@@ -519,7 +527,7 @@ export class ImpostorPlugin {
     const hdr = this.r.hdrMode;
     const rp = enc.beginRenderPass({
       colorAttachments: [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
-      depthStencilAttachment: { view: depthTex.createView(), depthLoadOp: 'load', depthStoreOp: 'store' },
+      depthStencilAttachment: { view: this._depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
     });
     rp.setPipeline(hdr ? this.pDrawHdr : this.pDrawSdr);
     rp.setBindGroup(0, hdr ? this.bgDrawGeoHdr : this.bgDrawGeoSdr);

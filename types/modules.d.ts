@@ -19,6 +19,7 @@ export declare class CSMPlugin implements Nano3DPlugin {
   cacheFarCascades: boolean;
   teleportDist: number;
   activeCascadeMask: number;
+  stepIndex: number;
   constructor(opts?: CSMOptions);
   init(engine: Nano3D): Promise<void>;
   invalidate(): void;
@@ -233,6 +234,7 @@ export interface QualityState {
   dpr: number;
   fastMode: boolean;
   renderScale: number;
+  minScale: number;
   adaptiveDRS: boolean;
   targetFps: number;
   avgFps: number;
@@ -241,6 +243,10 @@ export interface QualityOptions {
   preset?: QualityPreset;
   adaptiveDRS?: boolean;
   targetFps?: number;
+  minPixels?: number;
+  perfPixels?: number;
+  balancedPixels?: number;
+  balancedMaxPixels?: number;
   minScale?: number;
   maxScale?: number;
   stepDown?: number;

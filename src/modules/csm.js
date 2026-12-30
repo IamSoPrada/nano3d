@@ -14,6 +14,7 @@ export class CSMPlugin {
     this.cacheFarCascades = opts.cacheFarCascades !== false;
     this.teleportDist = opts.teleportDist ?? 18;
     this.activeCascadeMask = 7;
+    this.stepIndex = 0;
     this._lv = new Float32Array(16);
     this._lp = new Float32Array(16);
     this._cached = [new Float32Array(16), new Float32Array(16), new Float32Array(16)];
@@ -89,10 +90,12 @@ export class CSMPlugin {
       mask = 7;
       this._valid = true;
       this._step = 0;
+      this.stepIndex = 0;
     } else {
       // 4-frame far-cascade schedule (at most 2 cascades/frame): 0+1, 0+2, 0+1, 0
       const s = this._step & 3;
       this._step = (s + 1) & 3;
+      this.stepIndex = this._step;
       mask = s === 0 ? 3 : s === 1 ? 5 : s === 2 ? 3 : 1;
     }
 

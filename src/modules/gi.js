@@ -16,7 +16,8 @@ struct FrameUniforms {
 }
 struct GIParams {
   cfg: vec4f,   // x=radiusWorld, y=intensity, z=multiBounce, w=temporalAlpha
-  extra: vec4f, // x=frameIdx, y=enabled, z=maxBounceLum, w=0
+  extra: vec4f, // x=frameIdx, y=enabled, z=maxBounceLum, w=fastMode
+  dims: vec4f,  // x=giW, y=giH, z=prevGiW, w=prevGiH
 }
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -60,16 +61,20 @@ fn bitRangeMask(b0: u32, b1: u32) -> u32 {
   return ((1u << cnt) - 1u) << lo;
 }
 
+fn toVpUv(uv: vec2f, actDim: vec2f, texDim: vec2f) -> vec2f {
+  return clamp(uv * (actDim / texDim), vec2f(0.5) / texDim, (actDim - 0.5) / texDim);
+}
+
 @compute @workgroup_size(8, 8)
 fn gi_trace_cs(@builtin(global_invocation_id) gid: vec3u) {
-  let outDim = textureDimensions(outGi);
+  let outDim = vec2u(gi.dims.xy);
   if (gid.x >= outDim.x || gid.y >= outDim.y) { return; }
   if (gi.extra.y < 0.5) {
     textureStore(outGi, vec2u(gid.xy), vec4f(0.0, 0.0, 0.0, 0.0));
     return;
   }
 
-  let dDim = vec2i(textureDimensions(depthTex));
+  let dDim = vec2i(frame.screenParams.xy);
   let scaleStep = select(2, 4, gi.extra.w > 0.5);
   let fullP = clamp(vec2i(gid.xy) * scaleStep + vec2i(scaleStep >> 1), vec2i(0), dDim - vec2i(1));
   let zC = loadZ(fullP, dDim);
@@ -154,9 +159,11 @@ fn gi_trace_cs(@builtin(global_invocation_id) gid: vec3u) {
         if (newBits == 0u) { continue; }
 
         // Sample HDR direct + emissive radiance + previous frame GI (real multi-bounce!)
-        var rad = textureSampleLevel(hdrTex, linSamp, spUV, 0.0).rgb;
+        let hdrAlloc = vec2f(textureDimensions(hdrTex));
+        var rad = textureSampleLevel(hdrTex, linSamp, toVpUv(spUV, vec2f(dDim), hdrAlloc), 0.0).rgb;
         if (gi.extra.x > 1.5 && mbGain > 0.01) {
-          rad += textureSampleLevel(prevGiTex, linSamp, spUV, 0.0).rgb * mbGain;
+          let prevAlloc = vec2f(textureDimensions(prevGiTex));
+          rad += textureSampleLevel(prevGiTex, linSamp, toVpUv(spUV, gi.dims.zw, prevAlloc), 0.0).rgb * mbGain;
         }
         // Soft firefly clamp preserves vivid hue while eliminating single-pixel spark noise
         let lum = max(rad.r, max(rad.g, rad.b));
@@ -194,7 +201,8 @@ fn gi_trace_cs(@builtin(global_invocation_id) gid: vec3u) {
       let pNdc = prevClip.xyz / prevClip.w;
       let pUV = vec2f(pNdc.x * 0.5 + 0.5, 0.5 - pNdc.y * 0.5);
       if (pUV.x > 0.005 && pUV.x < 0.995 && pUV.y > 0.005 && pUV.y < 0.995) {
-        let prev = textureSampleLevel(prevGiTex, linSamp, pUV, 0.0);
+        let prevAlloc = vec2f(textureDimensions(prevGiTex));
+        let prev = textureSampleLevel(prevGiTex, linSamp, toVpUv(pUV, gi.dims.zw, prevAlloc), 0.0);
         let zDiff = abs(prev.a - zC) / max(zC, 1e-4);
         if (prev.a > 1e-5 && zDiff < 0.06) {
           curGi = mix(curGi, prev.rgb, gi.cfg.w);
@@ -208,14 +216,14 @@ fn gi_trace_cs(@builtin(global_invocation_id) gid: vec3u) {
 `;
 
 const SHADER_GI_DENOISE = /* wgsl */ `
-struct DenoiseCfg { stepSize: u32, p1: u32, p2: u32, p3: u32 }
+struct DenoiseCfg { stepSize: u32, giW: u32, giH: u32, p3: u32 }
 @group(0) @binding(0) var<uniform> cfg: DenoiseCfg;
 @group(0) @binding(1) var srcGi: texture_2d<f32>;
 @group(0) @binding(2) var dstGi: texture_storage_2d<rgba16float, write>;
 
 @compute @workgroup_size(8, 8)
 fn gi_denoise_cs(@builtin(global_invocation_id) gid: vec3u) {
-  let dim = vec2i(textureDimensions(dstGi));
+  let dim = vec2i(i32(cfg.giW), i32(cfg.giH));
   if (i32(gid.x) >= dim.x || i32(gid.y) >= dim.y) { return; }
   let c = textureLoad(srcGi, vec2i(gid.xy), 0);
   if (c.a <= 1e-5) {
@@ -253,7 +261,7 @@ struct FrameUniforms {
   csmViewProj: array<mat4x4f, 3>, csmSplits: vec4f, frustumPlanes: array<vec4f, 6>,
   camPosTime: vec4f, screenParams: vec4f, sunDirInt: vec4f, sunColorAmb: vec4f, counts: vec4u, hizInfo: vec4u,
 }
-struct GIParams { cfg: vec4f, extra: vec4f }
+struct GIParams { cfg: vec4f, extra: vec4f, dims: vec4f }
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> gi: GIParams;
@@ -273,13 +281,16 @@ fn gi_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
   if (gi.extra.y < 0.5 || (dbg != 0u && dbg != 5u)) {
     return vec4f(0.0, 0.0, 0.0, 1.0);
   }
-  let dim = vec2f(textureDimensions(depthTex));
-  let z = textureLoad(depthTex, vec2u(fragCoord.xy), 0);
+  let dim = frame.screenParams.xy;
+  let px = min(vec2u(fragCoord.xy), vec2u(dim) - vec2u(1u));
+  let z = textureLoad(depthTex, px, 0);
   if (z <= 1e-5) {
     return select(vec4f(0.0, 0.0, 0.0, 1.0), vec4f(0.02, 0.03, 0.06, 0.0), dbg == 5u);
   }
-  let uv = fragCoord.xy / dim;
-  let bounce = textureSampleLevel(giTex, linSamp, uv, 0.0).rgb * gi.cfg.y;
+  let uv = fragCoord.xy * frame.screenParams.zw;
+  let giAlloc = vec2f(textureDimensions(giTex));
+  let giUv = clamp(uv * (gi.dims.xy / giAlloc), vec2f(0.5) / giAlloc, (gi.dims.xy - 0.5) / giAlloc);
+  let bounce = textureSampleLevel(giTex, linSamp, giUv, 0.0).rgb * gi.cfg.y;
   if (dbg == 5u) {
     // Pure GI Indirect Radiance Visualizer (replaces HDR buffer via dstFactor = src-alpha = 0!)
     return vec4f(bounce * 1.85, 0.0);
@@ -299,21 +310,21 @@ export class GIPlugin {
     this.maxBounceLum = opts.maxBounceLum ?? 4.8;
     this.fastMode = !!opts.fastMode;
     this._frame = 0;
-    this._uboF32 = new Float32Array(8);
+    this._uboF32 = new Float32Array(12);
+    this._prevGiW = 0;
+    this._prevGiH = 0;
+    this._lastStepKey = '';
   }
 
   setFastMode(enabled) {
-    const next = !!enabled;
-    if (this.fastMode === next) return;
-    this.fastMode = next;
-    if (this.r?.renderW && this.pTrace) this.onResize(this.r.renderW, this.r.renderH);
+    this.fastMode = !!enabled;
   }
 
   async init(engine) {
     this.r = engine.renderer;
     const d = this.r.device;
     const U = GPUBufferUsage;
-    this.giUbo = d.createBuffer({ size: 32, usage: U.UNIFORM | U.COPY_DST });
+    this.giUbo = d.createBuffer({ size: 48, usage: U.UNIFORM | U.COPY_DST });
     this._step1Ubo = d.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST });
     this._step2Ubo = d.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST });
     d.queue.writeBuffer(this._step1Ubo, 0, new Uint32Array([1, 0, 0, 0]));
@@ -356,22 +367,24 @@ export class GIPlugin {
       mkApp('rgba16float'),
     ]);
 
-    if (this.r.renderW) this.onResize(this.r.renderW, this.r.renderH);
+    if (this.r.allocW || this.r.renderW) this.onResize(this.r.allocW || this.r.renderW, this.r.allocH || this.r.renderH);
   }
 
-  onResize(rw, rh) {
+  onResize(allocW, allocH) {
     this.giRaw?.destroy(); this.giPing?.destroy(); this.giFinal?.destroy(); this.giPrev?.destroy();
     const d = this.r.device;
-    const shift = this.fastMode ? 2 : 1;
-    this.giW = Math.max(2, rw >> shift);
-    this.giH = Math.max(2, rh >> shift);
+    const maxGiW = Math.max(2, allocW >> 1);
+    const maxGiH = Math.max(2, allocH >> 1);
     const u = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST;
-    const mk = () => d.createTexture({ size: [this.giW, this.giH], format: 'rgba16float', usage: u });
+    const mk = () => d.createTexture({ size: [maxGiW, maxGiH], format: 'rgba16float', usage: u });
     this.giRaw = mk();
     this.giPing = mk();
     this.giFinal = mk();
     this.giPrev = mk();
     this._frame = 0;
+    this._prevGiW = 0;
+    this._prevGiH = 0;
+    this._lastStepKey = '';
 
     this.bgTrace = this.r._bg(this.pTrace, 0, [
       [0, this.r.frameUbo], [1, this.giUbo], [2, this.r.hdrTex.createView()],
@@ -388,19 +401,34 @@ export class GIPlugin {
     this.bgAppHdr = this.r._bg(this.pApplyHdr, 0, appEntries);
   }
 
-  onBeforeRender() {
-    if (!this.r?.device) return;
+  _syncDims() {
+    const shift = this.fastMode ? 2 : 1;
+    const rw = this.r.renderW || 2, rh = this.r.renderH || 2;
+    this.giW = Math.max(2, rw >> shift);
+    this.giH = Math.max(2, rh >> shift);
+    const pw = this._prevGiW || this.giW, ph = this._prevGiH || this.giH;
     const f = this._uboF32;
     f[0] = this.radius; f[1] = this.intensity; f[2] = this.multiBounce; f[3] = this.temporalAlpha;
     f[4] = this._frame; f[5] = this.enabled ? 1 : 0; f[6] = this.maxBounceLum; f[7] = this.fastMode ? 1 : 0;
-    this.r.device.queue.writeBuffer(this.giUbo, 0, f);
+    f[8] = this.giW; f[9] = this.giH; f[10] = pw; f[11] = ph;
+    const q = this.r.device.queue;
+    q.writeBuffer(this.giUbo, 0, f);
+    const sKey = `${this.giW}x${this.giH}`;
+    if (this._lastStepKey !== sKey) {
+      this._lastStepKey = sKey;
+      q.writeBuffer(this._step1Ubo, 0, new Uint32Array([1, this.giW, this.giH, 0]));
+      q.writeBuffer(this._step2Ubo, 0, new Uint32Array([2, this.giW, this.giH, 0]));
+    }
   }
+
+  onBeforeRender() {}
 
   onAfterOpaque(enc, targetView) {
     if (!this.giRaw || !this.bgTrace) return;
+    this._syncDims();
     const gx = Math.ceil(this.giW / 8), gy = Math.ceil(this.giH / 8);
 
-    // 1. Half-res 32-bit Visibility-Bitmask SSGI + Temporal Multi-Bounce -> 2-Pass À-Trous Denoise
+    // 1. Half/Quarter-res 32-bit Visibility-Bitmask SSGI + Temporal Multi-Bounce -> 2-Pass À-Trous Denoise
     const cp = enc.beginComputePass();
     cp.setPipeline(this.pTrace);
     cp.setBindGroup(0, this.bgTrace);
@@ -416,8 +444,10 @@ export class GIPlugin {
     cp.end();
 
     if (this.enabled) {
-      // Save denoised GI for next frame's temporal accumulation & 2nd/3rd multi-bounce feedback!
+      // Save active denoised GI viewport for next frame's temporal accumulation & multi-bounce feedback!
       enc.copyTextureToTexture({ texture: this.giFinal }, { texture: this.giPrev }, [this.giW, this.giH, 1]);
+      this._prevGiW = this.giW;
+      this._prevGiH = this.giH;
     }
 
     // 2. Additive GI composite (or GI-Only visualizer when debugMode == 5!)

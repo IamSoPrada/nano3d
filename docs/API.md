@@ -17,7 +17,7 @@ Initializes WebGPU device, Visibility Buffer, Reverse-Z Hi-Z pyramid, `SceneSoA`
 | `maxClustersPerFrame` | `262144` | GPU cluster queue capacity (minimum `1024`; partitioned proportionally across Phase-1/Phase-2 opaque & alpha-mask queues) |
 | `texSize` | `512` | Uniform `texture_2d_array` resolution (`256`, `512`, `1024`, `2048`) |
 | `maxTexLayers` | `64` | Texture array layer capacity |
-| `renderScale` | `1.0` | Dynamic Resolution Scale (`0.5 .. 1.0`, changeable live via `renderer.setRenderScale(s)`) |
+| `renderScale` | `1.0` | Dynamic Resolution Scale (viewport-scaled with zero texture reallocation via `renderer.setRenderScale(s)`, floored by `minRenderPixels` default `960×540`) |
 | `lodErrorPx` | `2.0` | Max screen-space geometric error in pixels for GPU Cluster-LOD switching |
 | `enableInput` | `true` | Attach built-in keyboard + mouse orbit/pan + wheel/trackpad pinch/touch `Input` |
 | `camera` | `{ mode: 'orbit' }` | Initial `CameraOptions` (`fov`, `near`, `far`, `mode: 'orbit'|'fps'`, `position`, `target`, `yaw`, `pitch`, `distance`, `moveSpeed`) |
@@ -115,12 +115,12 @@ await engine.use(new PostFXPlugin({ gtao: true, contactShadows: true, bloom: tru
 ```
 
 ### `QualityPlugin` (`@iamsopradayou/nano3d/quality`)
-Retina / HiDPI smart presets (`'auto' | 'performance' | 'balanced' | 'ultra'`) + hysteresis-stabilized Adaptive Dynamic Resolution Scaling (DRS) + automatic `setFastMode(bool)` broadcast to all built-in (`GIPlugin`, `PostFXPlugin`) and custom game plugins:
+Pixel-budget smart presets (`'auto' | 'performance' | 'balanced' | 'ultra'` targeting ~`1280×720` / `1600×900` / native internal pixel counts with a `960×540` minimum pixel floor) + hitch-free proactive Adaptive Dynamic Resolution Scaling (steps down above `14.5 ms` GPU before frame drops and up below `12.0 ms` after `2.5 s`, staggered off CSM far-cascade frames) + automatic `setFastMode(bool)` broadcast:
 ```js
 import { QualityPlugin } from '@iamsopradayou/nano3d/quality';
 const quality = await engine.use(new QualityPlugin({
-  preset: 'auto',      // HiDPI/Retina -> 0.70 DRS + fastMode; 1x -> 0.90 DRS + fastMode
-  adaptiveDRS: true,   // smoothly scales renderScale to hold 60 FPS
+  preset: 'auto',      // targets ~1600x900 internal pixels across both 1x and Retina/4K displays
+  adaptiveDRS: true,   // proactive zero-hitch viewport scaling to hold 60 FPS
   targetFps: 60,
 }));
 quality.setPreset('ultra'); // live switch back to 100% native res + full-res GI/GTAO

@@ -388,11 +388,11 @@ fn gSmithSchlick(NdotV: f32, NdotL: f32, roughness: f32) -> f32 {
 @fragment
 fn ocean_fs(inp: OceanVOut) -> @location(0) vec4f {
   // 1. Hardware Reverse-Z early-Z rejects occluded water; read read-only depthTex for seabed depth reconstruction
-  let dDim = vec2i(textureDimensions(depthTex));
+  let dDim = vec2i(frame.screenParams.xy);
   let px = clamp(vec2i(inp.pos.xy), vec2i(0), dDim - vec2i(1));
   let sceneZ = textureLoad(depthTex, vec2u(px), 0);
 
-  let screenUV = inp.pos.xy / vec2f(dDim);
+  let screenUV = inp.pos.xy * frame.screenParams.zw;
   let hasSeabed = sceneZ > 1e-5;
   let seabedPos = worldFromDepth(screenUV, max(sceneZ, 1e-5));
   let waterDepth = select(45.0, max(0.0, inp.worldPos.y - seabedPos.y), hasSeabed);

@@ -1,18 +1,18 @@
 {
-  "minified_bytes": 66920,
-  "minified_kb": 65.35,
-  "gzip_bytes": 26348,
-  "gzip_kb": 25.73,
-  "brotli_bytes": 23250,
-  "brotli_kb": 22.71,
+  "minified_bytes": 68081,
+  "minified_kb": 66.49,
+  "gzip_bytes": 26749,
+  "gzip_kb": 26.12,
+  "brotli_bytes": 23644,
+  "brotli_kb": 23.09,
   "wasm_bytes": 0,
   "modern_pack": {
-    "minified_bytes": 150579,
-    "minified_kb": 147.05,
-    "gzip_bytes": 53081,
-    "gzip_kb": 51.84,
-    "brotli_bytes": 44259,
-    "brotli_kb": 43.22
+    "minified_bytes": 154868,
+    "minified_kb": 151.24,
+    "gzip_bytes": 54780,
+    "gzip_kb": 53.5,
+    "brotli_bytes": 45603,
+    "brotli_kb": 44.53
   },
   "inspector_devtools": {
     "minified_bytes": 18750,
@@ -24,20 +24,20 @@
   },
   "modules_kb": {
     "csm": {
-      "gzip_kb": 1.29,
-      "brotli_kb": 1.17
+      "gzip_kb": 1.31,
+      "brotli_kb": 1.18
     },
     "transparent": {
-      "gzip_kb": 3.45,
-      "brotli_kb": 3.15
+      "gzip_kb": 3.48,
+      "brotli_kb": 3.19
     },
     "particles": {
       "gzip_kb": 3.67,
       "brotli_kb": 3.36
     },
     "postfx": {
-      "gzip_kb": 4.79,
-      "brotli_kb": 4.39
+      "gzip_kb": 5.26,
+      "brotli_kb": 4.75
     },
     "physics": {
       "gzip_kb": 1.08,
@@ -52,16 +52,16 @@
       "brotli_kb": 4.66
     },
     "impostor": {
-      "gzip_kb": 5.12,
-      "brotli_kb": 4.7
+      "gzip_kb": 5.17,
+      "brotli_kb": 4.74
     },
     "gi": {
-      "gzip_kb": 4.04,
-      "brotli_kb": 3.71
+      "gzip_kb": 4.29,
+      "brotli_kb": 3.95
     },
     "quality": {
-      "gzip_kb": 1.27,
-      "brotli_kb": 1.19
+      "gzip_kb": 1.65,
+      "brotli_kb": 1.55
     },
     "inspector": {
       "gzip_kb": 6.5,
@@ -75,8 +75,8 @@
     "three_webgpu_min_kb": 1120.42,
     "three_webgpu_gzip_kb": 309.2,
     "three_webgpu_plus_gltf_gzip_kb": 322.69,
-    "ratio_core_vs_three_webgl_gzip": 7.37,
-    "ratio_core_vs_three_webgpu_plus_gltf_gzip": 12.54,
-    "ratio_modern_vs_three_webgpu_plus_gltf_gzip": 6.23
+    "ratio_core_vs_three_webgl_gzip": 7.26,
+    "ratio_core_vs_three_webgpu_plus_gltf_gzip": 12.35,
+    "ratio_modern_vs_three_webgpu_plus_gltf_gzip": 6.03
   }
 }

@@ -413,11 +413,11 @@ const IN_PAGE_AUDIT = `(async () => {
   expectAlpha('impostor', await hdrCentre(), 0.3);
   if (!(await impostorCount(imp3, dev3))) errors.push('HDR alpha: the impostor was not drawn');
 
-  // Stage 1: PostFX tonemaps once at internal resolution before FXAA (with GPU timestamp on pass 2), single-pass when fxaa=false
+  // Stage 1 & 3: PostFX tonemaps once at internal viewport before FXAA; targets stay allocated at max canvas size across setRenderScale
   eng3.renderer.setRenderScale(0.5);
   const pfx3 = await eng3.use(new mod.PostFXPlugin({ fxaa: true, gtao: false, contactShadows: false, bloom: false }));
-  if (!pfx3.toneTex || pfx3.toneTex.width !== eng3.renderer.renderW || pfx3.toneTex.height !== eng3.renderer.renderH) {
-    errors.push('PostFX toneTex missing or not internal renderW x renderH');
+  if (!pfx3.toneTex || pfx3.toneTex.width !== eng3.renderer.width || pfx3.toneTex.height !== eng3.renderer.height) {
+    errors.push('PostFX toneTex missing or not allocated at max canvas width x height');
   } else {
     const recPasses = (fxaa) => {
       pfx3.fxaa = fxaa;
@@ -525,10 +525,71 @@ const IN_PAGE_AUDIT = `(async () => {
   csm3.invalidate?.();
   if (moveCam(121.2, -181.2).draws !== 3) errors.push('CSM invalidate() did not trigger full 3-cascade reset');
 
+  // Stage 3: Hitch-free setRenderScale keeps all GPUTextures intact and clamps viewport edges with zero outside-viewport bleed
+  {
+    const r3 = eng3.renderer;
+    r3.setRenderScale(1.0);
+    eng3.step(0.016);
+    const snapTex = () => [r3.depthTex, r3.visTex, r3.hdrTex, r3.hizTex, pfx3.toneTex, pfx3.aoTex];
+    const tBefore = snapTex();
+    for (const sc of [0.5, 0.72, 0.4, 1.0]) {
+      r3.setRenderScale(sc);
+      eng3.step(0.016);
+      const tNow = snapTex();
+      if (tNow.some((t, i) => t !== tBefore[i])) {
+        errors.push('setRenderScale(' + sc + ') reallocated render target texture(s) instead of using viewport/scissor');
+        break;
+      }
+    }
+
+    // Fill full [width, height] hdrTex & toneTex with blazing white emissive [20, 20, 20] at scale 1.0,
+    // then switch to scale 0.5 with a dark scene + bloom + fxaa + gtao and verify bottom/right edge pixels do not bleed white!
+    pfx3.bloom = true; pfx3.gtao = true; pfx3.fxaa = true;
+    const blazingMat = r3.addMaterial({ ...plain, baseColor: [1, 1, 1, 1], emissive: [20, 20, 20] }, []);
+    const dimMat = r3.addMaterial({ ...plain, baseColor: [0.04, 0.04, 0.04, 1], emissive: [0, 0, 0] }, []);
+    eng3.camera.position.set([0, 6, 0]);
+    eng3.camera.target.set([0, 0, 0]);
+    r3.setRenderScale(1.0);
+    const bigWhite = eng3.spawn(whiteMesh, { position: [0, 0, 0], scale: 20, material: blazingMat });
+    eng3.step(0.016);
+    eng3.scene.despawn(bigWhite);
+
+    r3.setRenderScale(0.5);
+    const bigDim = eng3.spawn(whiteMesh, { position: [0, 0, 0], scale: 20, material: dimMat });
+    eng3.step(0.016);
+    eng3.step(0.016);
+    const pr = document.createElement('canvas'); pr.width = 32; pr.height = 24;
+    const prCtx = pr.getContext('2d', { willReadFrequently: true });
+    prCtx.drawImage(c3, 0, 0, 32, 24);
+    const centerL = prCtx.getImageData(16, 12, 1, 1).data[0];
+    const cornerL = prCtx.getImageData(31, 23, 1, 1).data[0];
+    const rightL = prCtx.getImageData(31, 12, 1, 1).data[0];
+    if (cornerL > centerL + 12 || rightL > centerL + 12) {
+      errors.push('Outside-viewport bright pixels bled into scaled edge: center=' + centerL + ', right=' + rightL + ', corner=' + cornerL);
+    }
+    eng3.scene.despawn(bigDim);
+  }
+
   eng3.step(0.016);
   await dev3.queue.onSubmittedWorkDone();
 
   eng3.dispose();
+
+  // Also instantiate unminified /src/ modules so WGSL reserved-keyword errors hidden by bundle minification are caught
+  {
+    const rawMod = await import('/src/modules/index.js');
+    const cRaw = document.createElement('canvas'); cRaw.width = 64; cRaw.height = 48;
+    const eRaw = await rawMod.createEngine(cRaw, { maxEntities: 16, maxBones: 8, maxClustersPerFrame: 1024, texSize: 64, maxTexLayers: 4, enableInput: false });
+    eRaw.renderer.device.addEventListener('uncapturederror', (e) => errors.push('raw: ' + (e.error?.message || String(e.error))));
+    await eRaw.use(new rawMod.CSMPlugin({ mapSize: 256 }));
+    await eRaw.use(new rawMod.TransparentPlugin({ maxClusters: 64 }));
+    await eRaw.use(new rawMod.ParticlePlugin({ maxParticles: 64 }));
+    await eRaw.use(new rawMod.ImpostorPlugin({ grid: 4, atlasSize: 128, maxSlots: 1, maxInstances: 8 }));
+    await eRaw.use(new rawMod.GIPlugin({ fastMode: true }));
+    await eRaw.use(new rawMod.PostFXPlugin({ fastMode: true }));
+    eRaw.step(0.016);
+    eRaw.dispose();
+  }
 
   return { skipped: false, errors, lostFiredOnDispose, shadersChecked: compShaders.length + 14 };
 })()`;

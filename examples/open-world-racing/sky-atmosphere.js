@@ -141,7 +141,7 @@ fn evalSkyColor(rd: vec3f, sunDir: vec3f, time: f32) -> vec3f {
 
 @fragment
 fn sky_fs(inp: VOut) -> @location(0) vec4f {
-  let dDim = vec2i(textureDimensions(depthTex));
+  let dDim = vec2i(frame.screenParams.xy);
   let px = clamp(vec2i(inp.pos.xy), vec2i(0), dDim - vec2i(1));
   let z = textureLoad(depthTex, vec2u(px), 0);
 

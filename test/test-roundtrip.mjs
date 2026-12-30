@@ -520,7 +520,7 @@ try {
     mockEngine.plugins.push(qp);
     await qp.init(mockEngine);
     assert.equal(qp.isHiDPI, true, '2880x1800 Retina canvas must detect isHiDPI=true');
-    assert.equal(mockRenderer.renderScale, 0.70, 'Auto HiDPI balanced preset must select 0.70 renderScale');
+    assert.equal(mockRenderer.renderScale, 0.53, 'Auto HiDPI balanced preset on 2880x1800 must target ~1600x900 pixels (0.53)');
     assert.equal(mockGI.fast, true, 'QualityPlugin must broadcast fastMode=true to existing plugins');
 
     // Late-attached plugin should also receive fastMode on next frame
@@ -530,7 +530,7 @@ try {
 
     // Simulate slow frames (~30 FPS) past warmup -> Adaptive DRS must step down renderScale
     for (let f = 0; f < 60; f++) qp.onBeforeRender(null, null, f * 0.033, 0.033);
-    assert.ok(mockRenderer.renderScale < 0.70, `Adaptive DRS failed to step down under 30 FPS (scale=${mockRenderer.renderScale})`);
+    assert.ok(mockRenderer.renderScale < 0.53, `Adaptive DRS failed to step down under 30 FPS (scale=${mockRenderer.renderScale})`);
     const droppedScale = mockRenderer.renderScale;
 
     // Simulate sustained 60 FPS past cooldown -> Adaptive DRS must smoothly recover upward
@@ -884,14 +884,14 @@ try {
     const qIdle = new QualityPlugin({ preset: 'auto', adaptiveDRS: true, targetFps: 60, sampleInterval: 0.5 });
     await qIdle.init({ renderer: rGpuIdle, plugins: [qIdle] });
     for (let f = 0; f < 180; f++) qIdle.onBeforeRender(null, null, f * 0.0333, 0.0333);
-    assert.equal(rGpuIdle.renderScale, 0.70, `CPU-bound / idle-GPU (gpuMs=2.5ms) must NOT drop renderScale (got ${rGpuIdle.renderScale})`);
+    assert.equal(rGpuIdle.renderScale, 0.53, `CPU-bound / idle-GPU (gpuMs=2.5ms) must NOT drop renderScale (got ${rGpuIdle.renderScale})`);
 
-    // Case B: No timestamp-query (gpuMs = 0), steady 30 Hz display cap over 300 frames (10s) -> probes once, rolls back to 0.70, NEVER hits minScale 0.55!
+    // Case B: No timestamp-query (gpuMs = 0), steady 30 Hz display cap over 300 frames (10s) -> probes once, rolls back to 0.53, NEVER hits minScale 0.35!
     const r30Hz = { width: 2880, height: 1800, renderScale: 1.0, lodErrorPx: 2.0, stats: { gpuMs: 0 }, setRenderScale(s) { this.renderScale = s; } };
-    const q30Hz = new QualityPlugin({ preset: 'auto', adaptiveDRS: true, targetFps: 60, minScale: 0.55, sampleInterval: 0.5 });
+    const q30Hz = new QualityPlugin({ preset: 'auto', adaptiveDRS: true, targetFps: 60, minScale: 0.35, sampleInterval: 0.5 });
     await q30Hz.init({ renderer: r30Hz, plugins: [q30Hz], lastFrameCpuMs: 1.5 });
     for (let f = 0; f < 300; f++) q30Hz.onBeforeRender(null, null, f * 0.0333, 0.0333);
-    assert.equal(r30Hz.renderScale, 0.70, `30 Hz VSync-capped display must roll back probe & hold 0.70 instead of spiraling to minScale (got ${r30Hz.renderScale})`);
+    assert.equal(r30Hz.renderScale, 0.53, `30 Hz VSync-capped display must roll back probe & hold 0.53 instead of spiraling to minScale (got ${r30Hz.renderScale})`);
   }
 
   // (21) Lifecycle & API: CSS-less resize() at DPR=2, dispose() vs onDeviceLost, unloadAsset + registerMesh + ImpostorPlugin.freeMesh, removePointLight & removeEmitter

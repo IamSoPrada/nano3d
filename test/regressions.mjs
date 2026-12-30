@@ -11,6 +11,7 @@ import { serializeN3D } from '../src/converter/cli.mjs';
 import { compileMesh } from '../src/converter/geom-pack.mjs';
 import { decodeN3D } from '../src/engine/format.js';
 import { SceneSoA } from '../src/engine/scene-soa.js';
+import { QualityPlugin } from '../src/modules/quality.js';
 import { upgradeN3DFile } from '../tools/upgrade-n3d.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -711,5 +712,54 @@ export const regressions = [
       const tags = [...fs.readFileSync(path.join(ROOT, doc), 'utf8').matchAll(/nano3d-release\.git#v([\w.-]+)/g)].map((m) => m[1]);
       assert.ok(tags.length > 0 && tags.every((t) => t === version), `${doc}: install tag ${tags}, package.json ${version}`);
     }
+  }],
+
+  ['QualityPlugin targets pixel budgets (1600x900 balanced, 960x540 floor) and adapts proactively before FPS drops', async () => {
+    const makeFake = (w, h) => {
+      const csm = { cacheFarCascades: true, stepIndex: 0, updateCascades() {} };
+      const r = {
+        width: w, height: h, renderW: w, renderH: h, renderScale: 1, lodErrorPx: 2,
+        stats: { gpuMs: 10 },
+        setRenderScale(s) {
+          const floor = w * h >= 960 * 540 ? Math.min(1, Math.sqrt((960 * 540) / (w * h))) : 0.25;
+          this.renderScale = Math.max(floor, Math.min(1, s));
+          this.renderW = Math.round(w * this.renderScale);
+          this.renderH = Math.round(h * this.renderScale);
+        },
+      };
+      return { renderer: r, plugins: [csm], csm, lastFrameCpuMs: 0.8 };
+    };
+
+    // On 3200x1800 Retina, balanced targets ~1600x900 (0.50), performance ~1280x720 (0.40), floor 960x540 (0.30)
+    const hi = makeFake(3200, 1800);
+    const qHi = new QualityPlugin({ preset: 'balanced', adaptiveDRS: true });
+    await qHi.init(hi);
+    assert.ok(Math.abs(hi.renderer.renderScale - 0.5) < 0.03, `3200x1800 balanced expected ~0.50 (1600x900), got ${hi.renderer.renderScale}`);
+    qHi.setPreset('performance');
+    assert.ok(Math.abs(hi.renderer.renderScale - 0.4) < 0.03, `3200x1800 performance expected ~0.40 (1280x720), got ${hi.renderer.renderScale}`);
+
+    // On 1600x900 1x monitor, balanced stays at 1.0 (1600x900, never 800x450!) and floor is 0.60 (960x540)
+    const lo = makeFake(1600, 900);
+    const qLo = new QualityPlugin({ preset: 'balanced', adaptiveDRS: true });
+    await qLo.init(lo);
+    assert.ok(Math.abs(lo.renderer.renderScale - 1.0) < 0.02, `1600x900 balanced expected 1.0, got ${lo.renderer.renderScale}`);
+
+    // Proactive drop BEFORE FPS drops: 60.0 FPS (dt = 1/60) but gpuMs = 15.2 (> 14.5 ms)
+    qHi.setPreset('balanced');
+    qHi._warmup = 0;
+    const beforeDrop = hi.renderer.renderScale;
+    hi.renderer.stats.gpuMs = 15.2;
+    for (let i = 0; i < 20; i++) qHi.onBeforeRender(null, null, i / 60, 1 / 60);
+    const afterDrop = hi.renderer.renderScale;
+    assert.ok(afterDrop < beforeDrop - 0.01, `Expected proactive scale drop at gpuMs=15.2 before FPS fell (${beforeDrop} -> ${afterDrop})`);
+
+    // Step-up waits >= 2.5 s at gpuMs < 12 ms AND avoids far-cascade CSM frames (only steps up when stepIndex & 3 === 3)
+    hi.renderer.stats.gpuMs = 10.2;
+    hi.csm.stepIndex = 1; // far cascade frame: must defer step-up
+    for (let i = 0; i < 165; i++) qHi.onBeforeRender(null, null, 1 + i / 60, 1 / 60);
+    assert.equal(hi.renderer.renderScale, afterDrop, 'Must defer step-up while CSM is on a far-cascade frame');
+    hi.csm.stepIndex = 3; // cascade-0-only frame: now step-up proceeds
+    qHi.onBeforeRender(null, null, 4, 1 / 60);
+    assert.ok(hi.renderer.renderScale > afterDrop + 0.01, 'Expected step-up on cascade-0-only frame once gpuMs < 12 ms');
   }],
 ];

@@ -979,7 +979,10 @@ export class TerrainRoadPlugin {
     this.bgRoadHdr = this.r._bg(this.pRoadHdr, 0, rEntries);
   }
 
-  onResize() { this._rebuildBindGroups(); }
+  onResize() {
+    this._depthView = this.r.depthTex?.createView() || null;
+    this._rebuildBindGroups();
+  }
 
   onBeforeRender() {
     if (this._dirty && this.skyUbo) {
@@ -992,11 +995,15 @@ export class TerrainRoadPlugin {
   onAfterOpaque(enc, targetView) {
     if (!this.enabled || !this.bgTerrHdr || !this.r.depthTex) return;
     if (this.r.debugMode === 1 || this.r.debugMode === 3 || this.r.debugMode === 4) return;
+    if (!this._depthView || this._boundDepth !== this.r.depthTex) {
+      this._depthView = this.r.depthTex.createView();
+      this._boundDepth = this.r.depthTex;
+    }
     const hdr = this.r.hdrMode;
     const rp = enc.beginRenderPass({
       colorAttachments: [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
       depthStencilAttachment: {
-        view: this.r.depthTex.createView(),
+        view: this._depthView,
         depthLoadOp: 'load',
         depthStoreOp: 'store',
       },

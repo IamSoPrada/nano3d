@@ -234,7 +234,7 @@ fn isHizOccluded(bounds: WorldAABB, vp: mat4x4f) -> bool {
   uvMin = clamp(uvMin, vec2f(0.0), vec2f(1.0));
   uvMax = clamp(uvMax, vec2f(0.0), vec2f(1.0));
   let mip = clamp(i32(ceil(log2(max(1.0, max((uvMax.x - uvMin.x) * hizW, (uvMax.y - uvMin.y) * hizH))))), 0, i32(frame.hizInfo.x) - 1);
-  let mipDim = vec2i(textureDimensions(hizPyramid, mip));
+  let mipDim = vec2i(max(vec2u(1u), frame.counts.zw >> vec2u(u32(mip))));
   let q0 = clamp(vec2i(floor(uvMin * vec2f(mipDim))), vec2i(0), mipDim - vec2i(1));
   let q1 = clamp(vec2i(floor(uvMax * vec2f(mipDim))), vec2i(0), mipDim - vec2i(1));
   let hizDepth = min(
@@ -335,9 +335,9 @@ fn shadow_cull_cs(@builtin(global_invocation_id) gid: vec3u) {
 
 @compute @workgroup_size(8, 8)
 fn hiz_copy_cs(@builtin(global_invocation_id) gid: vec3u) {
-  let dstDim = textureDimensions(dstHizMip);
+  let dstDim = cascadeParam.zw;
   if (gid.x >= dstDim.x || gid.y >= dstDim.y) { return; }
-  let srcDim = textureDimensions(srcDepthTex);
+  let srcDim = cascadeParam.xy;
   let q0 = (gid.xy * srcDim) / dstDim;
   let q1 = min(srcDim, max(q0 + vec2u(1u), ((gid.xy + vec2u(1u)) * srcDim + dstDim - vec2u(1u)) / dstDim));
   var minZ = 1.0;
@@ -349,9 +349,9 @@ fn hiz_copy_cs(@builtin(global_invocation_id) gid: vec3u) {
 
 @compute @workgroup_size(8, 8)
 fn hiz_reduce_cs(@builtin(global_invocation_id) gid: vec3u) {
-  let dstDim = textureDimensions(dstHizMip);
+  let dstDim = cascadeParam.zw;
   if (gid.x >= dstDim.x || gid.y >= dstDim.y) { return; }
-  let srcDim = textureDimensions(srcTex2D);
+  let srcDim = cascadeParam.xy;
   let p0 = gid.xy * 2u;
   let p1 = min(srcDim, select(p0 + vec2u(2u), srcDim, gid.xy + vec2u(1u) == dstDim));
   var minZ = 1.0;

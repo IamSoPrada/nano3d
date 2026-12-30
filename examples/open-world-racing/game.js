@@ -317,7 +317,10 @@ async function main() {
     }
 
     const drsInput = $('optDRS');
-    if (drsInput) drsInput.value = String(st.renderScale);
+    if (drsInput) {
+      if (st.minScale) drsInput.min = String(st.minScale);
+      drsInput.value = String(st.renderScale);
+    }
     const drsVal = $('optDRSVal');
     if (drsVal) drsVal.textContent = `${scalePct}%`;
     const adaptiveChk = $('optAdaptiveDRS');

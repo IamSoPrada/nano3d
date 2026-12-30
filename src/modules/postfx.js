@@ -17,7 +17,8 @@ struct FrameUniforms {
 struct PostParams {
   aoParams: vec4f,    // x=aoRadius, y=aoPower, z=contactStrength, w=enableAO
   bloomParams: vec4f, // x=threshold, y=knee, z=intensity, w=exposure
-  misc: vec4f,        // x=tonemap(0=AgX,1=ACES), y=fxaa(0/1), z=bloomEnabled, w=0
+  misc: vec4f,        // x=tonemap(0=AgX,1=ACES), y=fxaa(0/1), z=bloomEnabled, w=fastMode
+  dims: vec4f,        // x=renderW, y=renderH, z=aoW, w=aoH
 }
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -37,9 +38,9 @@ fn loadZ(p: vec2i, dim: vec2i) -> f32 {
 
 @compute @workgroup_size(8, 8)
 fn gtao_cs(@builtin(global_invocation_id) gid: vec3u) {
-  let outDim = textureDimensions(outAO);
+  let outDim = vec2u(post.dims.zw);
   if (gid.x >= outDim.x || gid.y >= outDim.y) { return; }
-  let dDim = vec2i(textureDimensions(depthTex));
+  let dDim = vec2i(frame.screenParams.xy);
   let fullP = vec2i(gid.xy) * 2 + vec2i(1);
   let zC = loadZ(fullP, dDim);
   if (zC <= 1e-5) {
@@ -119,12 +120,14 @@ fn gtao_cs(@builtin(global_invocation_id) gid: vec3u) {
 `;
 
 const SHADER_AO_BLUR = /* wgsl */ `
+struct PostParams { aoParams: vec4f, bloomParams: vec4f, misc: vec4f, dims: vec4f }
 @group(0) @binding(0) var srcAO: texture_2d<f32>;
 @group(0) @binding(1) var dstAO: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(2) var<uniform> post: PostParams;
 
 @compute @workgroup_size(8, 8)
 fn ao_blur_cs(@builtin(global_invocation_id) gid: vec3u) {
-  let dim = vec2i(textureDimensions(dstAO));
+  let dim = vec2i(post.dims.zw);
   if (i32(gid.x) >= dim.x || i32(gid.y) >= dim.y) { return; }
   let c = textureLoad(srcAO, vec2i(gid.xy), 0);
   var sum = c.rg * 2.0;
@@ -143,7 +146,10 @@ fn ao_blur_cs(@builtin(global_invocation_id) gid: vec3u) {
 `;
 
 const SHADER_BLOOM_DOWN = /* wgsl */ `
-struct BloomCfg { params: vec4f } // x=threshold, y=knee, z=isFirstPass, w=0
+struct BloomCfg {
+  params: vec4f, // x=threshold, y=knee, z=isFirstPass, w=0
+  dims: vec4f,   // x=srcActiveW, y=srcActiveH, z=dstActiveW, w=dstActiveH
+}
 @group(0) @binding(0) var<uniform> cfg: BloomCfg;
 @group(0) @binding(1) var srcTex: texture_2d<f32>;
 @group(0) @binding(2) var linSamp: sampler;
@@ -159,18 +165,25 @@ fn prefilter(c: vec3f) -> vec3f {
   return min(c * contrib, vec3f(12.0));
 }
 
+fn sampSrc(uv: vec2f, actDim: vec2f, texDim: vec2f) -> vec3f {
+  let tc = clamp(uv * (actDim / texDim), vec2f(0.5) / texDim, (actDim - 0.5) / texDim);
+  return textureSampleLevel(srcTex, linSamp, tc, 0.0).rgb;
+}
+
 @compute @workgroup_size(8, 8)
 fn bloom_down_cs(@builtin(global_invocation_id) gid: vec3u) {
-  let dstDim = textureDimensions(dstTex);
-  if (gid.x >= dstDim.x || gid.y >= dstDim.y) { return; }
-  let uv = (vec2f(gid.xy) + 0.5) / vec2f(dstDim);
-  let tx = 1.0 / vec2f(textureDimensions(srcTex));
-  // 5-tap Dual-Kawase downsample
-  var c = textureSampleLevel(srcTex, linSamp, uv, 0.0).rgb * 4.0;
-  c += textureSampleLevel(srcTex, linSamp, uv + vec2f(-tx.x, -tx.y), 0.0).rgb;
-  c += textureSampleLevel(srcTex, linSamp, uv + vec2f( tx.x, -tx.y), 0.0).rgb;
-  c += textureSampleLevel(srcTex, linSamp, uv + vec2f(-tx.x,  tx.y), 0.0).rgb;
-  c += textureSampleLevel(srcTex, linSamp, uv + vec2f( tx.x,  tx.y), 0.0).rgb;
+  let dstDim = cfg.dims.zw;
+  if (f32(gid.x) >= dstDim.x || f32(gid.y) >= dstDim.y) { return; }
+  let srcActive = cfg.dims.xy;
+  let srcAlloc = vec2f(textureDimensions(srcTex));
+  let uv = (vec2f(gid.xy) + 0.5) / dstDim;
+  let tx = 1.0 / srcActive;
+  // 5-tap Dual-Kawase downsample clamped strictly inside the active viewport
+  var c = sampSrc(uv, srcActive, srcAlloc) * 4.0;
+  c += sampSrc(uv + vec2f(-tx.x, -tx.y), srcActive, srcAlloc);
+  c += sampSrc(uv + vec2f( tx.x, -tx.y), srcActive, srcAlloc);
+  c += sampSrc(uv + vec2f(-tx.x,  tx.y), srcActive, srcAlloc);
+  c += sampSrc(uv + vec2f( tx.x,  tx.y), srcActive, srcAlloc);
   c *= 0.125;
   if (cfg.params.z > 0.5) { c = prefilter(c); }
   textureStore(dstTex, vec2u(gid.xy), vec4f(c, 1.0));
@@ -178,34 +191,43 @@ fn bloom_down_cs(@builtin(global_invocation_id) gid: vec3u) {
 `;
 
 const SHADER_BLOOM_UP = /* wgsl */ `
+struct BloomUpCfg { dims: vec4f } // x=lowActiveW, y=lowActiveH, z=dstActiveW, w=dstActiveH
 @group(0) @binding(0) var srcLow: texture_2d<f32>;
 @group(0) @binding(1) var srcHigh: texture_2d<f32>;
 @group(0) @binding(2) var linSamp: sampler;
 @group(0) @binding(3) var dstTex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(4) var<uniform> cfg: BloomUpCfg;
+
+fn sampLow(uv: vec2f, actDim: vec2f, texDim: vec2f) -> vec3f {
+  let tc = clamp(uv * (actDim / texDim), vec2f(0.5) / texDim, (actDim - 0.5) / texDim);
+  return textureSampleLevel(srcLow, linSamp, tc, 0.0).rgb;
+}
 
 @compute @workgroup_size(8, 8)
 fn bloom_up_cs(@builtin(global_invocation_id) gid: vec3u) {
-  let dstDim = textureDimensions(dstTex);
-  if (gid.x >= dstDim.x || gid.y >= dstDim.y) { return; }
-  let uv = (vec2f(gid.xy) + 0.5) / vec2f(dstDim);
-  let tx = 1.5 / vec2f(textureDimensions(srcLow));
-  // 9-tap tent filter upsample + accumulate with higher mip
-  var b = textureSampleLevel(srcLow, linSamp, uv, 0.0).rgb * 4.0;
-  b += (textureSampleLevel(srcLow, linSamp, uv + vec2f( tx.x, 0.0), 0.0).rgb +
-        textureSampleLevel(srcLow, linSamp, uv + vec2f(-tx.x, 0.0), 0.0).rgb +
-        textureSampleLevel(srcLow, linSamp, uv + vec2f(0.0,  tx.y), 0.0).rgb +
-        textureSampleLevel(srcLow, linSamp, uv + vec2f(0.0, -tx.y), 0.0).rgb) * 2.0;
-  b += textureSampleLevel(srcLow, linSamp, uv + vec2f( tx.x,  tx.y), 0.0).rgb +
-       textureSampleLevel(srcLow, linSamp, uv + vec2f(-tx.x,  tx.y), 0.0).rgb +
-       textureSampleLevel(srcLow, linSamp, uv + vec2f( tx.x, -tx.y), 0.0).rgb +
-       textureSampleLevel(srcLow, linSamp, uv + vec2f(-tx.x, -tx.y), 0.0).rgb;
+  let dstDim = cfg.dims.zw;
+  if (f32(gid.x) >= dstDim.x || f32(gid.y) >= dstDim.y) { return; }
+  let lowActive = cfg.dims.xy;
+  let lowAlloc = vec2f(textureDimensions(srcLow));
+  let uv = (vec2f(gid.xy) + 0.5) / dstDim;
+  let tx = 1.5 / lowActive;
+  // 9-tap tent filter upsample clamped inside the active mip viewport
+  var b = sampLow(uv, lowActive, lowAlloc) * 4.0;
+  b += (sampLow(uv + vec2f( tx.x, 0.0), lowActive, lowAlloc) +
+        sampLow(uv + vec2f(-tx.x, 0.0), lowActive, lowAlloc) +
+        sampLow(uv + vec2f(0.0,  tx.y), lowActive, lowAlloc) +
+        sampLow(uv + vec2f(0.0, -tx.y), lowActive, lowAlloc)) * 2.0;
+  b += sampLow(uv + vec2f( tx.x,  tx.y), lowActive, lowAlloc) +
+       sampLow(uv + vec2f(-tx.x,  tx.y), lowActive, lowAlloc) +
+       sampLow(uv + vec2f( tx.x, -tx.y), lowActive, lowAlloc) +
+       sampLow(uv + vec2f(-tx.x, -tx.y), lowActive, lowAlloc);
   let base = textureLoad(srcHigh, vec2u(gid.xy), 0).rgb;
   textureStore(dstTex, vec2u(gid.xy), vec4f(base + b * (1.0 / 16.0), 1.0));
 }
 `;
 
 const SHADER_COMPOSITE = /* wgsl */ `
-struct PostParams { aoParams: vec4f, bloomParams: vec4f, misc: vec4f }
+struct PostParams { aoParams: vec4f, bloomParams: vec4f, misc: vec4f, dims: vec4f }
 
 @group(0) @binding(0) var<uniform> post: PostParams;
 @group(0) @binding(1) var hdrTex: texture_2d<f32>;
@@ -255,10 +277,16 @@ fn acesTonemap(x: vec3f) -> vec3f {
 
 fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.299, 0.587, 0.114)); }
 
+fn toVpUv(uv: vec2f, actDim: vec2f, texDim: vec2f) -> vec2f {
+  return clamp(uv * (actDim / texDim), vec2f(0.5) / texDim, (actDim - 0.5) / texDim);
+}
+
 fn sampleTone(uv: vec2f) -> vec3f {
-  var hdr = textureSampleLevel(hdrTex, linSamp, uv, 0.0).rgb;
+  let hdrAlloc = vec2f(textureDimensions(hdrTex));
+  var hdr = textureSampleLevel(hdrTex, linSamp, toVpUv(uv, post.dims.xy, hdrAlloc), 0.0).rgb;
   if (post.aoParams.w > 0.5 || post.aoParams.z > 0.01) {
-    let aoVal = textureSampleLevel(aoTex, linSamp, uv, 0.0);
+    let aoAlloc = vec2f(textureDimensions(aoTex));
+    let aoVal = textureSampleLevel(aoTex, linSamp, toVpUv(uv, post.dims.zw, aoAlloc), 0.0);
     // Apply GTAO + Contact Shadow smoothly (works even when gtao: false & contactShadows: true!)
     let lum = max(hdr.r, max(hdr.g, hdr.b));
     let emissiveProtect = clamp(1.0 - max(0.0, lum - 1.2) * 0.5, 0.0, 1.0);
@@ -268,7 +296,8 @@ fn sampleTone(uv: vec2f) -> vec3f {
     hdr *= factor;
   }
   if (post.misc.z > 0.5) {
-    hdr += textureSampleLevel(bloomTex, linSamp, uv, 0.0).rgb * post.bloomParams.z;
+    let blAlloc = vec2f(textureDimensions(bloomTex));
+    hdr += textureSampleLevel(bloomTex, linSamp, toVpUv(uv, post.dims.zw, blAlloc), 0.0).rgb * post.bloomParams.z;
   }
   hdr *= post.bloomParams.w;
   return select(agxTonemap(hdr), acesTonemap(hdr), post.misc.x > 0.5);
@@ -287,8 +316,10 @@ fn tone_fs(inp: CompOut) -> @location(0) vec4f {
 `;
 
 const SHADER_AA = /* wgsl */ `
+struct PostParams { aoParams: vec4f, bloomParams: vec4f, misc: vec4f, dims: vec4f }
 @group(0) @binding(0) var toneTex: texture_2d<f32>;
 @group(0) @binding(1) var linSamp: sampler;
+@group(0) @binding(2) var<uniform> post: PostParams;
 
 struct AAOut {
   @builtin(position) pos: vec4f,
@@ -301,11 +332,16 @@ fn aa_vs(@builtin(vertex_index) vi: u32) -> AAOut {
   return AAOut(vec4f(xy, 0.0, 1.0), vec2f(xy.x * 0.5 + 0.5, 0.5 - xy.y * 0.5));
 }
 
-fn sampleAA(uv: vec2f) -> vec4f { return textureSampleLevel(toneTex, linSamp, uv, 0.0); }
+fn sampleAA(uv: vec2f) -> vec4f {
+  let actDim = post.dims.xy;
+  let texDim = vec2f(textureDimensions(toneTex));
+  let tc = clamp(uv * (actDim / texDim), vec2f(0.5) / texDim, (actDim - 0.5) / texDim);
+  return textureSampleLevel(toneTex, linSamp, tc, 0.0);
+}
 
 @fragment
 fn aa_fs(inp: AAOut) -> @location(0) vec4f {
-  let inv = 1.0 / vec2f(textureDimensions(toneTex));
+  let inv = 1.0 / post.dims.xy;
   let uv = inp.uv;
   let cM = sampleAA(uv);
   let lNW = sampleAA(uv - inv).a;
@@ -341,18 +377,19 @@ export class PostFXPlugin {
     this.exposure = opts.exposure ?? 0.96;
     this.tonemap = opts.tonemap === 'aces' ? 1 : 0; // 0 = AgX, 1 = ACES
     this.fastMode = !!opts.fastMode;
-    this._paramsF32 = new Float32Array(12);
+    this._paramsF32 = new Float32Array(16);
     this._bloomDownTex = [];
     this._bloomUpTex = [];
+    this._bloomDims = [];
   }
 
   async init(engine) {
     this.r = engine.renderer;
     const d = this.r.device;
     const U = GPUBufferUsage;
-    this.postUbo = d.createBuffer({ size: 48, usage: U.UNIFORM | U.COPY_DST });
-    this.bloomCfgFirst = d.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST });
-    this.bloomCfgNext = d.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST });
+    this.postUbo = d.createBuffer({ size: 64, usage: U.UNIFORM | U.COPY_DST });
+    this._downUbos = [0, 1, 2, 3].map(() => d.createBuffer({ size: 32, usage: U.UNIFORM | U.COPY_DST }));
+    this._upUbos = [0, 1, 2].map(() => d.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST }));
     this.linSamp = d.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
 
     const mkMod = async (label, code) => {
@@ -397,7 +434,7 @@ export class PostFXPlugin {
     ]);
 
     this._writeParams();
-    if (this.r.renderW) this.onResize(this.r.renderW, this.r.renderH);
+    if (this.r.allocW || this.r.renderW) this.onResize(this.r.allocW || this.r.renderW, this.r.allocH || this.r.renderH);
   }
 
   setFastMode(enabled) {
@@ -409,17 +446,42 @@ export class PostFXPlugin {
 
   _writeParams() {
     if (!this.r?.device) return;
+    const rw = this.r.renderW || 2, rh = this.r.renderH || 2;
+    const aoW = Math.max(2, rw >> 1), aoH = Math.max(2, rh >> 1);
+    this.aoW = aoW; this.aoH = aoH;
     const f = this._paramsF32;
     f[0] = this.aoRadius; f[1] = this.aoPower;
     f[2] = this.contactShadows ? this.contactStrength : 0; f[3] = this.gtao ? 1 : 0;
     f[4] = this.bloomThreshold; f[5] = this.bloomKnee; f[6] = this.bloomIntensity; f[7] = this.exposure;
     f[8] = this.tonemap; f[9] = this.fxaa ? 1 : 0; f[10] = this.bloom ? 1 : 0; f[11] = this.fastMode ? 1 : 0;
-    this.r.device.queue.writeBuffer(this.postUbo, 0, f);
-    this.r.device.queue.writeBuffer(this.bloomCfgFirst, 0, new Float32Array([this.bloomThreshold, this.bloomKnee, 1, 0]));
-    this.r.device.queue.writeBuffer(this.bloomCfgNext, 0, new Float32Array([this.bloomThreshold, this.bloomKnee, 0, 0]));
+    f[12] = rw; f[13] = rh; f[14] = aoW; f[15] = aoH;
+    const q = this.r.device.queue;
+    q.writeBuffer(this.postUbo, 0, f);
+
+    const bKey = `${rw}x${rh}:${this.bloomThreshold}:${this.bloomKnee}`;
+    if (this._bloomKey !== bKey) {
+      this._bloomKey = bKey;
+      let bw = aoW, bh = aoH;
+      this._bloomDims = [];
+      for (let i = 0; i < 4; i++) {
+        this._bloomDims.push([bw, bh]);
+        const sw = i === 0 ? rw : this._bloomDims[i - 1][0];
+        const sh = i === 0 ? rh : this._bloomDims[i - 1][1];
+        q.writeBuffer(this._downUbos[i], 0, new Float32Array([
+          this.bloomThreshold, this.bloomKnee, i === 0 ? 1 : 0, 0,
+          sw, sh, bw, bh,
+        ]));
+        bw = Math.max(2, bw >> 1); bh = Math.max(2, bh >> 1);
+      }
+      for (let idx = 0; idx < 3; idx++) {
+        const i = 2 - idx;
+        const low = this._bloomDims[i + 1], hi = this._bloomDims[i];
+        q.writeBuffer(this._upUbos[idx], 0, new Float32Array([low[0], low[1], hi[0], hi[1]]));
+      }
+    }
   }
 
-  onResize(rw, rh) {
+  onResize(allocW, allocH) {
     this.aoTex?.destroy(); this.aoBlurTex?.destroy(); this.toneTex?.destroy();
     for (const t of this._bloomDownTex) t.destroy();
     for (const t of this._bloomUpTex) t.destroy();
@@ -427,22 +489,20 @@ export class PostFXPlugin {
 
     const d = this.r.device;
     const u = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING;
-    this.aoW = Math.max(2, rw >> 1);
-    this.aoH = Math.max(2, rh >> 1);
-    this.aoTex = d.createTexture({ size: [this.aoW, this.aoH], format: 'rgba8unorm', usage: u });
-    this.aoBlurTex = d.createTexture({ size: [this.aoW, this.aoH], format: 'rgba8unorm', usage: u });
+    const maxAoW = Math.max(2, allocW >> 1);
+    const maxAoH = Math.max(2, allocH >> 1);
+    this.aoTex = d.createTexture({ size: [maxAoW, maxAoH], format: 'rgba8unorm', usage: u });
+    this.aoBlurTex = d.createTexture({ size: [maxAoW, maxAoH], format: 'rgba8unorm', usage: u });
     this.toneTex = d.createTexture({
-      size: [rw, rh],
+      size: [allocW, allocH],
       format: 'rgba8unorm',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
     this.toneView = this.toneTex.createView();
 
-    // 4-level Dual-Kawase bloom pyramid
-    let bw = this.aoW, bh = this.aoH;
-    this._bloomDims = [];
+    // 4-level Dual-Kawase bloom pyramid allocated at max canvas scale
+    let bw = maxAoW, bh = maxAoH;
     for (let i = 0; i < 4; i++) {
-      this._bloomDims.push([bw, bh]);
       this._bloomDownTex.push(d.createTexture({ size: [bw, bh], format: 'rgba16float', usage: u }));
       this._bloomUpTex.push(d.createTexture({ size: [bw, bh], format: 'rgba16float', usage: u }));
       bw = Math.max(2, bw >> 1); bh = Math.max(2, bh >> 1);
@@ -451,24 +511,25 @@ export class PostFXPlugin {
     this.bgAO = this.r._bg(this.pAO, 0, [
       [0, this.r.frameUbo], [1, this.postUbo], [2, this.r.depthTex.createView()], [3, this.aoTex.createView()],
     ]);
-    this.bgBlur = this.r._bg(this.pBlur, 0, [[0, this.aoTex.createView()], [1, this.aoBlurTex.createView()]]);
+    this.bgBlur = this.r._bg(this.pBlur, 0, [[0, this.aoTex.createView()], [1, this.aoBlurTex.createView()], [2, this.postUbo]]);
 
     this.bgDown = [];
     for (let i = 0; i < 4; i++) {
       const src = i === 0 ? this.r.hdrTex : this._bloomDownTex[i - 1];
       this.bgDown.push(this.r._bg(this.pDown, 0, [
-        [0, i === 0 ? this.bloomCfgFirst : this.bloomCfgNext],
+        [0, this._downUbos[i]],
         [1, src.createView()], [2, this.linSamp], [3, this._bloomDownTex[i].createView()],
       ]));
     }
     this.bgUp = [];
-    for (let i = 2; i >= 0; i--) {
+    for (let idx = 0; idx < 3; idx++) {
+      const i = 2 - idx;
       const lowSrc = i === 2 ? this._bloomDownTex[3] : this._bloomUpTex[i + 1];
       this.bgUp.push({
         level: i,
         bg: this.r._bg(this.pUp, 0, [
           [0, lowSrc.createView()], [1, this._bloomDownTex[i].createView()],
-          [2, this.linSamp], [3, this._bloomUpTex[i].createView()],
+          [2, this.linSamp], [3, this._bloomUpTex[i].createView()], [4, this._upUbos[idx]],
         ]),
       });
     }
@@ -478,13 +539,17 @@ export class PostFXPlugin {
     ];
     this.bgComp = this.r._bg(this.pComp, 0, compEntries);
     this.bgTone = this.r._bg(this.pTone, 0, compEntries);
-    this.bgAA = this.r._bg(this.pAA, 0, [[0, this.toneView], [1, this.linSamp]]);
+    this.bgAA = this.r._bg(this.pAA, 0, [[0, this.toneView], [1, this.linSamp], [2, this.postUbo]]);
+    this._bloomKey = '';
+    this._writeParams();
   }
 
   onBeforeRender() { this._writeParams(); }
 
   onPostProcess(enc, _hdrTex, _depthTex, swapView, _camera, timestampQuerySet) {
     if (!this.bgComp) return;
+    this._writeParams();
+    const rw = this.r.renderW || 2, rh = this.r.renderH || 2;
     // 1. Compute GTAO + Contact Shadows + Bilateral Blur + Dual-Kawase Bloom
     const cp = enc.beginComputePass();
     if (this.gtao || this.contactShadows) {
@@ -510,12 +575,14 @@ export class PostFXPlugin {
     }
     cp.end();
 
-    // 2. Final HDR -> AgX/ACES Tonemap (once at internal resolution) + FXAA to Swapchain
+    // 2. Final HDR -> AgX/ACES Tonemap (once at internal viewport) + FXAA to Swapchain
     const ts = timestampQuerySet ? { timestampWrites: { querySet: timestampQuerySet, endOfPassWriteIndex: 1 } } : {};
     if (this.fxaa) {
       const tp = enc.beginRenderPass({
         colorAttachments: [{ view: this.toneView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
       });
+      tp.setViewport(0, 0, rw, rh, 0, 1);
+      tp.setScissorRect(0, 0, rw, rh);
       tp.setPipeline(this.pTone);
       tp.setBindGroup(0, this.bgTone);
       tp.draw(3);
@@ -545,6 +612,8 @@ export class PostFXPlugin {
     this.aoTex?.destroy(); this.aoBlurTex?.destroy(); this.toneTex?.destroy();
     for (const t of this._bloomDownTex) t.destroy();
     for (const t of this._bloomUpTex) t.destroy();
-    this.postUbo?.destroy(); this.bloomCfgFirst?.destroy(); this.bloomCfgNext?.destroy();
+    this.postUbo?.destroy();
+    if (this._downUbos) for (const b of this._downUbos) b.destroy();
+    if (this._upUbos) for (const b of this._upUbos) b.destroy();
   }
 }

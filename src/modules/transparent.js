@@ -291,7 +291,10 @@ export class TransparentPlugin {
     const u = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
     this.accumTex = d.createTexture({ size: [rw, rh], format: 'rgba16float', usage: u });
     this.revealTex = d.createTexture({ size: [rw, rh], format: 'r8unorm', usage: u });
-    const views = [[0, this.accumTex.createView()], [1, this.revealTex.createView()]];
+    this._accumView = this.accumTex.createView();
+    this._revealView = this.revealTex.createView();
+    this._depthView = this.r.depthTex?.createView() || null;
+    const views = [[0, this._accumView], [1, this._revealView]];
     this.bgCompSdr = this.r._bg(this.pCompSdr, 0, views);
     this.bgCompHdr = this.r._bg(this.pCompHdr, 0, views);
   }
@@ -302,6 +305,7 @@ export class TransparentPlugin {
 
   onAfterOpaque(enc, targetView, depthTex) {
     if (!this.accumTex || !this.bgCull) return;
+    if (!this._depthView) this._depthView = depthTex.createView();
     // 1. Collect visible alphaMode==2 clusters on GPU
     const cp = enc.beginComputePass();
     cp.setPipeline(this.pCull);
@@ -312,10 +316,10 @@ export class TransparentPlugin {
     // 2. Render OIT accum + reveal targets testing against VisBuffer Reverse-Z depth
     const rp = enc.beginRenderPass({
       colorAttachments: [
-        { view: this.accumTex.createView(), clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
-        { view: this.revealTex.createView(), clearValue: { r: 1, g: 1, b: 1, a: 1 }, loadOp: 'clear', storeOp: 'store' },
+        { view: this._accumView, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
+        { view: this._revealView, clearValue: { r: 1, g: 1, b: 1, a: 1 }, loadOp: 'clear', storeOp: 'store' },
       ],
-      depthStencilAttachment: { view: depthTex.createView(), depthReadOnly: true },
+      depthStencilAttachment: { view: this._depthView, depthReadOnly: true },
     });
     rp.setPipeline(this.pDraw);
     rp.setBindGroup(0, this.bgDrawGeo);
