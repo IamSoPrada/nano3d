@@ -1012,4 +1012,138 @@ export const regressions = [
     assert.equal(quality.degradeLevel, 0);
     assert.equal(ssr.maxSteps, 28);
   }],
+
+  ['Stage 9: 120 FPS mode (2:1 120Hz frame pacing at 60 FPS, displayHz >= 110 detection, peak-1-cascade CSM, 960x540 -> 2240x1260 TSR, targetFps=120 thresholds)', async () => {
+    const { Nano3D } = await import('../src/engine/index.js');
+    const { Camera } = await import('../src/engine/camera.js');
+    const { CSMPlugin } = await import('../src/modules/csm.js');
+    const { QualityPlugin } = await import('../src/modules/quality.js');
+    const { SSRPlugin } = await import('../src/modules/ssr.js');
+
+    // 1. Peak-1-cascade CSM schedule (`maxCascadesPerFrame = 1`): strictly 1 cascade per frame in peak AND average after reset
+    const cam = new Camera({ mode: 'fps', fov: 60, near: 0.2, far: 1650, aspect: 16 / 9, position: [0, 3, 0], target: [0, 3, -20] });
+    cam.updateMatrices();
+    const csm = new CSMPlugin({ mapSize: 1536, splits: [22, 76, 210] });
+    csm.maxCascadesPerFrame = 1;
+    const mats = [new Float32Array(16), new Float32Array(16), new Float32Array(16)];
+    const splits = new Float32Array(4);
+    const popcount = (m) => (m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1);
+
+    const m0 = csm.updateCascades(cam, -0.5, 0.7, -0.5, mats, splits);
+    assert.equal(m0, 7, 'Initial reset frame must populate all 3 cascades');
+    const seenMasks = [];
+    for (let f = 1; f <= 24; f++) {
+      // Simulate 162 km/h driving (45 m/s * 1/120 s = 0.375 m/frame) + gentle cornering
+      const yaw = f * 0.008;
+      cam.position[0] += Math.sin(yaw) * 0.375;
+      cam.position[2] -= Math.cos(yaw) * 0.375;
+      cam.target[0] = cam.position[0] + Math.sin(yaw) * 20;
+      cam.target[2] = cam.position[2] - Math.cos(yaw) * 20;
+      cam.updateMatrices();
+      const mask = csm.updateCascades(cam, -0.5, 0.7, -0.5, mats, splits);
+      assert.equal(popcount(mask), 1, `Frame ${f} in 120 FPS mode rendered ${popcount(mask)} cascades (mask=${mask}), expected peak 1!`);
+      seenMasks.push(mask);
+    }
+    assert.ok(seenMasks.includes(1) && seenMasks.includes(2) && seenMasks.includes(4), `Expected all cascades 0,1,2 to rotate individually: ${seenMasks.join(',')}`);
+
+    // 2. 120 Hz rAF cadence: exact every-other-frame (2:1) pacing when maxFps=60, 1:1 when maxFps=120, and 1:1 on jittery 60 Hz
+    const origWin = globalThis.window, origRaf = globalThis.requestAnimationFrame, origCaf = globalThis.cancelAnimationFrame, origPerf = globalThis.performance, origGcs = globalThis.getComputedStyle;
+    try {
+      let rafCb = null, nowMs = 1000;
+      globalThis.performance = { now: () => nowMs };
+      globalThis.requestAnimationFrame = (cb) => { rafCb = cb; return 1; };
+      globalThis.cancelAnimationFrame = () => { rafCb = null; };
+      globalThis.window = { devicePixelRatio: 2 };
+      globalThis.getComputedStyle = () => ({ aspectRatio: '16 / 9' });
+
+      const fakeCanvas = { width: 1600, height: 900, style: {}, getBoundingClientRect: () => ({ width: 1600, height: 900 }) };
+      const eng = Object.create(Nano3D.prototype);
+      eng.canvas = fakeCanvas;
+      eng.camera = cam;
+      eng.plugins = [];
+      eng.maxFps = 60;
+      eng.maxCanvasPixels = 0;
+      eng.displayHz = 0;
+      eng._running = false;
+      eng._raf = 0;
+      eng._fpsFrames = 0;
+      eng._fpsTimer = 0;
+      eng.fps = 0;
+      const steppedDts = [];
+      eng.step = (dt) => { steppedDts.push(dt); };
+      eng.renderer = {
+        width: 3200, height: 1800, renderScale: 0.5, lodErrorPx: 2.2, stats: { gpuMs: 6.5 },
+        resize(w, h) { this.width = w; this.height = h; },
+        setRenderScale(s) { this.renderScale = s; },
+      };
+
+      // Simulate 120 Hz display (8.333 ms per rAF) while maxFps = 60 -> must render strictly every 2nd tick (24 of 48)!
+      eng.start();
+      for (let i = 0; i < 48; i++) {
+        nowMs += 1000 / 120;
+        const cb = rafCb;
+        cb(nowMs);
+      }
+      assert.equal(steppedDts.length, 24, `Expected exact 2:1 pacing (24 steps over 48 120Hz ticks), got ${steppedDts.length}`);
+      assert.ok(steppedDts.slice(1).every((dt) => Math.abs(dt - 1 / 60) < 0.001), `Expected uniform 16.67ms intervals, got ${steppedDts.slice(0, 6)}`);
+      assert.ok(eng.displayHz >= 115 && eng.displayHz <= 125, `Expected displayHz ~ 120 even while pacing at 60 FPS, got ${eng.displayHz}`);
+
+      // Switch to 120 FPS mode via QualityPlugin.setTargetFps(120):
+      // - canvas caps to 2240x1260, internal targets ~960x540 (scale ~ 0.43), csm.maxCascadesPerFrame = 1, maxFps = 120
+      const ssr = new SSRPlugin();
+      const quality = new QualityPlugin({ preset: 'balanced', sampleInterval: 0.2, cooldownSec: 1.0 });
+      eng.plugins.push(quality, csm, ssr);
+      csm.maxCascadesPerFrame = 2;
+      await quality.init(eng);
+      quality.setTargetFps(120);
+
+      assert.equal(eng.maxFps, 120);
+      assert.equal(csm.maxCascadesPerFrame, 1);
+      assert.equal(eng.renderer.width, 2240);
+      assert.equal(eng.renderer.height, 1260);
+      assert.ok(Math.abs(eng.renderer.renderScale - 960 / 2240) <= 0.015, `Expected ~960x540 scale (~0.43) on 2240x1260, got ${eng.renderer.renderScale}`);
+
+      // Verify 1:1 rAF pacing in 120 FPS mode on 120 Hz display
+      steppedDts.length = 0;
+      for (let i = 0; i < 24; i++) {
+        nowMs += 1000 / 120;
+        rafCb(nowMs);
+      }
+      assert.equal(steppedDts.length, 24, `Expected 1:1 120Hz rendering when maxFps=120, got ${steppedDts.length}`);
+
+      // Verify recalculated 120 FPS GPU threshold (~7.25 ms): 7.6 ms must trigger step-down rung 1!
+      quality.onBeforeRender(null, null, 1.1, 1.1);
+      eng.renderer.stats.gpuMs = 7.6;
+      for (let i = 0; i < 26; i++) quality.onBeforeRender(null, null, 2.0, 1 / 120);
+      assert.equal(quality.degradeLevel, 1, '7.6 ms GPU (> 7.25 ms 120FPS gate) must step down rung 1');
+
+      // Switching back to 60 FPS restores 3200x1800 canvas, 1600x900 internal (0.5), and 2-cascade CSM
+      quality.setTargetFps(60);
+      assert.equal(eng.maxFps, 60);
+      assert.equal(csm.maxCascadesPerFrame, 2);
+      assert.equal(eng.renderer.width, 3200);
+      assert.equal(eng.renderer.height, 1800);
+      assert.equal(eng.renderer.renderScale, 0.5);
+      eng.stop();
+
+      // Verify jittery 60 Hz display (15.4 ms / 17.9 ms alternating) renders 100% 1:1 at maxFps = 60 and detects ~60 Hz
+      eng.displayHz = 0;
+      eng._rafSamples = null;
+      steppedDts.length = 0;
+      eng.start();
+      for (let i = 0; i < 30; i++) {
+        nowMs += (i & 1) ? 15.4 : 17.93;
+        rafCb(nowMs);
+      }
+      assert.equal(steppedDts.length, 30, `Jittery 60 Hz must render 30/30 ticks without false skipping, got ${steppedDts.length}`);
+      assert.ok(eng.displayHz >= 56 && eng.displayHz <= 64, `Expected displayHz ~ 60, got ${eng.displayHz}`);
+      eng.stop();
+    } finally {
+      globalThis.window = origWin;
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCaf;
+      globalThis.performance = origPerf;
+      globalThis.getComputedStyle = origGcs;
+    }
+  }],
 ];

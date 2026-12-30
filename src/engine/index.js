@@ -25,10 +25,15 @@ export class Nano3D {
     this._updateCbs = [];
     this._postAnimCbs = [];
     this._lostCbs = [];
+    this._hzCbs = [];
     this._raf = 0;
     this._running = false;
     this._lastTime = 0;
     this._elapsed = 0;
+    this.maxFps = opts.maxFps ?? 60;
+    this.maxCanvasPixels = opts.maxCanvasPixels ?? 0;
+    this.displayHz = 0;
+    this._rafSamples = [];
     this.assets = [];
     this.plugins = [];
     this.fps = 0;
@@ -53,6 +58,7 @@ export class Nano3D {
     return () => { const i = arr.indexOf(fn); if (i >= 0) arr.splice(i, 1); };
   }
   onDeviceLost(fn) { return this._sub(this._lostCbs, fn); }
+  onDisplayHz(fn) { return this._sub(this._hzCbs, fn); }
 
   /**
    * Attaches a tree-shakeable Modern Game Pack plugin (CSM, PostFX, Particles, Transparent, etc.).
@@ -91,7 +97,14 @@ export class Nano3D {
     }
     const rect = c.getBoundingClientRect?.();
     const size = (css, shown, natural) => Math.max(1, Math.round((css || shown || natural) * dpr));
-    r.resize(size(cssWidth, rect?.width, n.css[0]), size(cssHeight, rect?.height, n.css[1]));
+    let bw = size(cssWidth, rect?.width, n.css[0]);
+    let bh = size(cssHeight, rect?.height, n.css[1]);
+    if (this.maxCanvasPixels > 0 && bw * bh > this.maxCanvasPixels) {
+      const k = Math.sqrt(this.maxCanvasPixels / (bw * bh));
+      bw = Math.max(1, Math.round(bw * k));
+      bh = Math.max(1, Math.round(bh * k));
+    }
+    r.resize(bw, bh);
     n.width = r.width;
     n.height = r.height;
     this.camera.aspect = r.width / r.height;
@@ -184,9 +197,30 @@ export class Nano3D {
     if (this._running) return;
     this._running = true;
     this._lastTime = performance.now();
+    let prevRaf = this._lastTime;
+    const samples = this._rafSamples || (this._rafSamples = []);
     const tick = (now) => {
       if (!this._running) return;
-      const dt = Math.min(0.05, Math.max(0.0001, (now - this._lastTime) * 0.001));
+      const rawMs = now - prevRaf;
+      prevRaf = now;
+      if (rawMs > 2.5 && rawMs < 40) {
+        samples.push(rawMs);
+        if (samples.length > 20) samples.shift();
+        if (samples.length >= 16) {
+          const med = samples.slice().sort((a, b) => a - b)[samples.length >> 1];
+          const hz = Math.round(1000 / med);
+          if (Math.abs(hz - this.displayHz) >= 4) {
+            this.displayHz = hz;
+            if (this._hzCbs) for (const cb of this._hzCbs) cb(hz);
+          }
+        }
+      }
+      const elapsedMs = now - this._lastTime;
+      if (this.maxFps > 0 && elapsedMs < (1000 / this.maxFps) * 0.80) {
+        this._raf = requestAnimationFrame(tick);
+        return;
+      }
+      const dt = Math.min(0.05, Math.max(0.0001, elapsedMs * 0.001));
       this._lastTime = now;
       this.step(dt);
       this._fpsFrames++;

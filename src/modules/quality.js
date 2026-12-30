@@ -14,6 +14,8 @@ export class QualityPlugin {
     this.adaptiveDRS = opts.adaptiveDRS !== false;
     this.targetFps = opts.targetFps ?? 60;
     this.minPixels = opts.minPixels ?? (960 * 540);
+    this.fps120Pixels = opts.fps120Pixels ?? (960 * 540);
+    this.fps120CanvasPixels = opts.fps120CanvasPixels ?? (2240 * 1260);
     this.perfPixels = opts.perfPixels ?? (1280 * 720);
     this.balancedPixels = opts.balancedPixels ?? (1600 * 900);
     this.balancedMaxPixels = opts.balancedMaxPixels ?? (2240 * 1260);
@@ -115,6 +117,26 @@ export class QualityPlugin {
     this._capFps = 0;
   }
 
+  setTargetFps(fps) {
+    const next = Math.max(30, Math.min(240, Number(fps) || 60));
+    this.targetFps = next;
+    const high = next >= 110;
+    if (this._engine) {
+      this._engine.maxFps = next;
+      const wantCap = high ? this.fps120CanvasPixels : 0;
+      if (this._engine.maxCanvasPixels !== wantCap) {
+        this._engine.maxCanvasPixels = wantCap;
+        if (typeof this._engine.resize === 'function') this._engine.resize();
+      }
+      const csm = this._engine.plugins?.find((p) => 'maxCascadesPerFrame' in p);
+      if (csm) {
+        csm.maxCascadesPerFrame = high ? 1 : 2;
+        csm.invalidate?.();
+      }
+    }
+    return this.setPreset(this.preset);
+  }
+
   _hasRung(rung) {
     const plugins = this._engine?.plugins;
     if (!plugins || this.resolvedPreset === 'performance') return false;
@@ -189,23 +211,30 @@ export class QualityPlugin {
     this.resolvedPreset = eff;
     this.degradeLevel = 0;
 
+    const high120 = this.targetFps >= 110;
+    if (this._engine) {
+      this._engine.maxFps = this.targetFps;
+      const csm = this._engine.plugins?.find((p) => 'maxCascadesPerFrame' in p);
+      if (csm) csm.maxCascadesPerFrame = high120 ? 1 : 2;
+    }
+
     let scale, fast, lodPx, maxPreset;
     if (eff === 'performance') {
       fast = true;
-      scale = this._scaleForPixels(this.perfPixels);
+      scale = this._scaleForPixels(high120 ? this.fps120Pixels : this.perfPixels);
       maxPreset = Math.min(this.maxScale, scale);
       lodPx = 3.2;
     } else if (eff === 'ultra') {
       fast = false;
-      scale = 1.0;
+      scale = high120 ? this._scaleForPixels(this.balancedPixels) : 1.0;
       maxPreset = this.maxScale;
       lodPx = 1.5;
     } else {
-      // 'balanced' (default & 'auto'): target ~1600x900 internal pixel count regardless of display DPI
+      // 'balanced' (default & 'auto'): ~1600x900 at 60 FPS, ~960x540 -> 2240x1260 TSR at 120 FPS
       fast = true;
-      scale = this._scaleForPixels(this.balancedPixels);
-      maxPreset = Math.min(this.maxScale, Math.max(scale, this._scaleForPixels(this.balancedMaxPixels)));
-      lodPx = 2.2;
+      scale = this._scaleForPixels(high120 ? this.fps120Pixels : this.balancedPixels);
+      maxPreset = Math.min(this.maxScale, Math.max(scale, this._scaleForPixels(high120 ? this.perfPixels : this.balancedMaxPixels)));
+      lodPx = high120 ? 2.6 : 2.2;
     }
 
     const clamped = +Math.max(this.minScale, Math.min(this.maxScale, scale)).toFixed(2);

@@ -34,6 +34,7 @@ Initializes WebGPU device, Visibility Buffer, Reverse-Z Hi-Z pyramid, `SceneSoA`
 - `engine.onUpdate(fn: (dt, elapsedSec) => void)` — Registers per-frame gameplay callback before animations (returns unsubscribe function).
 - `engine.onPostAnimate(fn: (dt, elapsedSec) => void)` — Registers post-animation callback for CPU IK / look-at / ragdoll overrides (`setBoneRotation` / `setBonePosition`) that automatically re-evaluate dirty rigs before rendering.
 - `engine.onDeviceLost(fn: (info) => void)` — Registers callback invoked if the WebGPU device is lost unexpectedly (not triggered by intentional `engine.dispose()`).
+- `engine.onDisplayHz(fn: (hz) => void)` — Measures live `requestAnimationFrame` refresh rate (`engine.displayHz`, e.g. `60` vs `120` Hz) while pacing `engine.start()` cleanly to `engine.maxFps` (default `60`, skipping every other rAF tick evenly on `120 Hz` ProMotion screens to eliminate `8 ms / 16 ms` judder).
 - `engine.start()` / `engine.stop()` / `engine.step(dt)` / `engine.getStats()` / `engine.dispose()`.
 - `engine.resize(cssWidth?, cssHeight?)` — Fits the drawing buffer to the displayed canvas size (called once at engine start; call it again when the window or the canvas layout changes). A canvas without CSS size keeps its original size (its `width` × `height` attributes, or the size you pass here) at any `devicePixelRatio`. The engine declares that size with inline `contain: size`, `contain-intrinsic-size`, and `aspect-ratio`, so any CSS size takes over while it is set, and the original size returns when it is removed.
 
@@ -160,6 +161,9 @@ const quality = await engine.use(new QualityPlugin({
   targetFps: 60,
 }));
 quality.setPreset('ultra'); // live switch back to 100% native res + full-res GI/GTAO
+// Opt-in 120 FPS mode (when engine.displayHz >= 110): caps canvas to 2240x1260, targets 960x540 internal TSR,
+// switches CSMPlugin to 1 cascade/frame in peak & average, and scales GPU step-down/up gates to 7.25 / 6.0 ms:
+quality.setTargetFps(120);
 ```
 
 ### `SpatialWorld`, `CapsuleController`, `syncRigidBodiesToSoA` (`@iamsopradayou/nano3d/physics`)

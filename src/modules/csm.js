@@ -12,6 +12,7 @@ export class CSMPlugin {
     this.splits = opts.splits || [18, 68, 220];
     this.backPadding = opts.backPadding ?? 90;
     this.cacheFarCascades = opts.cacheFarCascades !== false;
+    this.maxCascadesPerFrame = opts.maxCascadesPerFrame ?? 2;
     this.teleportDist = opts.teleportDist ?? 18;
     this.activeCascadeMask = 7;
     this.stepIndex = 0;
@@ -85,14 +86,21 @@ export class CSMPlugin {
     this._prevSun[0] = sx; this._prevSun[1] = sy; this._prevSun[2] = sz;
     this._prevAspect = camera.aspect;
 
+    const singleMode = this.cacheFarCascades && this.maxCascadesPerFrame <= 1;
     let mask;
     if (fullReset) {
       mask = 7;
       this._valid = true;
       this._step = 0;
       this.stepIndex = 0;
+    } else if (singleMode) {
+      // 6-frame 120 FPS schedule (strictly 1 cascade/frame in peak AND average): 0, 1, 0, 0, 2, 0
+      const s = this._step % 6;
+      this._step = (s + 1) % 6;
+      this.stepIndex = s === 3 ? 3 : (s & 3);
+      mask = s === 1 ? 2 : s === 4 ? 4 : 1;
     } else {
-      // 4-frame far-cascade schedule (at most 2 cascades/frame): 0+1, 0+2, 0+1, 0
+      // 4-frame 60 FPS far-cascade schedule (at most 2 cascades/frame): 0+1, 0+2, 0+1, 0
       const s = this._step & 3;
       this._step = (s + 1) & 3;
       this.stepIndex = this._step;
@@ -111,7 +119,9 @@ export class CSMPlugin {
       const farH = z1 * tanY, farW = z1 * tanX, dx = z1 - zMid;
       const baseR = Math.ceil(Math.sqrt(dx * dx + farW * farW + farH * farH) * 2) * 0.5;
       baseRadii[c] = baseR;
-      const pad = c === 0 || !this.cacheFarCascades ? 1.0 : (c === 1 ? 1.09 : 1.16);
+      const pad = !this.cacheFarCascades
+        ? 1.0
+        : (c === 0 ? (singleMode ? 1.08 : 1.0) : (c === 1 ? (singleMode ? 1.12 : 1.09) : (singleMode ? 1.18 : 1.16)));
       padRadii[c] = Math.ceil(baseR * pad * 2) * 0.5;
     }
 
@@ -121,9 +131,16 @@ export class CSMPlugin {
         const p = this._cPos[c], q = centers[c];
         return Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) + baseRadii[c] <= this._cRad[c];
       };
-      const c1Ok = covered(1), c2Ok = covered(2);
-      if (!(mask & 2) && !c1Ok) mask = (mask === 5 && c2Ok) ? 3 : (mask | 2);
-      if (!(mask & 4) && !c2Ok) mask = (mask === 3 && c1Ok) ? 5 : (mask | 4);
+      if (singleMode) {
+        // Keep peak strictly at 1 cascade/frame by prioritizing the nearest uncovered cascade
+        if (!covered(0)) mask = 1;
+        else if (!covered(1)) mask = 2;
+        else if (!covered(2)) mask = 4;
+      } else {
+        const c1Ok = covered(1), c2Ok = covered(2);
+        if (!(mask & 2) && !c1Ok) mask = (mask === 5 && c2Ok) ? 3 : (mask | 2);
+        if (!(mask & 4) && !c2Ok) mask = (mask === 3 && c1Ok) ? 5 : (mask | 4);
+      }
     }
 
     const upX = Math.abs(sy) > 0.98 ? 1 : 0;

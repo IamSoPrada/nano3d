@@ -228,8 +228,13 @@
         </label>
 
         <label class="race-setting-row" for="optAdaptiveDRS">
-          <span>Адаптивный DRS (удержание 60 FPS)</span>
+          <span>Адаптивный DRS (удержание 60 / 120 FPS)</span>
           <input id="optAdaptiveDRS" type="checkbox" checked class="race-check" />
+        </label>
+
+        <label id="row120Fps" class="race-setting-row" for="opt120Fps" hidden>
+          <span>Режим 120 FPS (<span id="optDisplayHz" class="mono">120 Гц</span> · 960×540 → 1260p TSR)</span>
+          <input id="opt120Fps" type="checkbox" class="race-check" />
         </label>
 
         <label class="race-setting-row" for="optDRS">

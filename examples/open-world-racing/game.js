@@ -368,8 +368,9 @@ async function main() {
     if (badge) {
       badge.dataset.mode = st.resolvedPreset;
       const drsMode = manualDRSOverride ? 'Ручной' : (st.adaptiveDRS ? 'Авто DRS' : 'Фикс');
+      const fpsTag = st.targetFps >= 110 ? ' · 120 FPS' : '';
       const presetLabel = st.preset === 'auto' ? `Авто (${resolvedMeta.label})` : presetMeta.label;
-      badge.textContent = `${presetLabel} · ${scalePct}% · ${drsMode}`;
+      badge.textContent = `${presetLabel} · ${scalePct}% · ${drsMode}${fpsTag}`;
     }
 
     const summary = $('optQualitySummary');
@@ -389,6 +390,8 @@ async function main() {
     if (drsVal) drsVal.textContent = `${scalePct}%`;
     const adaptiveChk = $('optAdaptiveDRS');
     if (adaptiveChk) adaptiveChk.checked = st.adaptiveDRS;
+    const fps120Chk = $('opt120Fps');
+    if (fps120Chk) fps120Chk.checked = st.targetFps >= 110;
   };
 
   // Register QualityPlugin FIRST so renderScale & fastMode apply before screen-sized GPU targets are allocated!
@@ -995,10 +998,40 @@ async function main() {
   };
   const applyHighOptimization = (enabled, notify = false) => setQualityPreset(enabled ? 'balanced' : 'ultra', notify);
 
+  const set120FpsMode = (enabled, notify = false) => {
+    const next = !!enabled;
+    manualDRSOverride = false;
+    const st = qualityPlugin.setTargetFps(next ? 120 : 60);
+    taaPlugin.resetHistory();
+    syncQualityUI(st);
+    if (notify) {
+      showBanner(
+        next ? 'Режим 120 FPS: ВКЛ' : 'Режим 120 FPS: ВЫКЛ (60 FPS)',
+        next ? '960×540 → 2240×1260 TSR · 1 каскад теней/кадр' : `1600×900 → ${engine.renderer.width}×${engine.renderer.height} TSR · 60 FPS`,
+        2.1,
+      );
+    }
+    return st;
+  };
+
+  // Offer 120 FPS opt-in toggle ONLY when measured requestAnimationFrame refresh rate reaches >= 110 Hz
+  engine.onDisplayHz((hz) => {
+    const row = $('row120Fps');
+    if (!row) return;
+    if (hz >= 110) {
+      row.hidden = false;
+      const lbl = $('optDisplayHz');
+      if (lbl) lbl.textContent = `${hz} Гц`;
+    } else if (qualityPlugin.targetFps < 110) {
+      row.hidden = true;
+    }
+  });
+
   document.querySelectorAll('[data-quality-preset]').forEach((btn) => {
     btn.addEventListener('click', () => setQualityPreset(btn.dataset.qualityPreset, true));
   });
   $('optAdaptiveDRS')?.addEventListener('change', (e) => setAdaptiveDRS(e.target.checked, true));
+  $('opt120Fps')?.addEventListener('change', (e) => set120FpsMode(e.target.checked, true));
   $('optDRS').addEventListener('input', (e) => {
     const s = Number(e.target.value);
     manualDRSOverride = true;
@@ -1282,6 +1315,7 @@ async function main() {
     applyHighOptimization,
     setQualityPreset,
     setAdaptiveDRS,
+    set120FpsMode,
     selectGarageCar,
     setCameraMode: (i) => { camIdx = i % CAMERA_MODES.length; taaPlugin.resetHistory(); $('btnCamLabel').textContent = CAMERA_MODES[camIdx].label; },
     startRace: () => toggleRace(true),

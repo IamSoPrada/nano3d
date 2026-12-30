@@ -44,6 +44,8 @@ export interface EngineOptions {
   minRenderPixels?: number;
   lodErrorPx?: number;
   shadowRadius?: number;
+  maxFps?: number;
+  maxCanvasPixels?: number;
   enableInput?: boolean;
   camera?: CameraOptions;
 }
@@ -446,6 +448,9 @@ export declare class Nano3D {
   renderer: WebGPURenderer;
   assets: AssetHandle[];
   plugins: Nano3DPlugin[];
+  maxFps: number;
+  maxCanvasPixels: number;
+  displayHz: number;
   fps: number;
   lastFrameCpuMs: number;
   constructor(canvas: HTMLCanvasElement, opts?: EngineOptions);
@@ -462,6 +467,7 @@ export declare class Nano3D {
   onUpdate(fn: (dt: number, elapsedSec: number) => void): () => void;
   onPostAnimate(fn: (dt: number, elapsedSec: number) => void): () => void;
   onDeviceLost(fn: (info: GPUDeviceLostInfo) => void): () => void;
+  onDisplayHz(fn: (hz: number) => void): () => void;
   step(dt: number): void;
   start(): void;
   stop(): void;

@@ -1,18 +1,18 @@
 {
-  "minified_bytes": 73615,
-  "minified_kb": 71.89,
-  "gzip_bytes": 28773,
-  "gzip_kb": 28.1,
-  "brotli_bytes": 25415,
-  "brotli_kb": 24.82,
+  "minified_bytes": 74278,
+  "minified_kb": 72.54,
+  "gzip_bytes": 29009,
+  "gzip_kb": 28.33,
+  "brotli_bytes": 25658,
+  "brotli_kb": 25.06,
   "wasm_bytes": 0,
   "modern_pack": {
-    "minified_bytes": 214548,
-    "minified_kb": 209.52,
-    "gzip_bytes": 73825,
-    "gzip_kb": 72.09,
-    "brotli_bytes": 61210,
-    "brotli_kb": 59.78
+    "minified_bytes": 216220,
+    "minified_kb": 211.15,
+    "gzip_bytes": 74486,
+    "gzip_kb": 72.74,
+    "brotli_bytes": 61592,
+    "brotli_kb": 60.15
   },
   "inspector_devtools": {
     "minified_bytes": 18750,
@@ -24,8 +24,8 @@
   },
   "modules_kb": {
     "csm": {
-      "gzip_kb": 1.31,
-      "brotli_kb": 1.18
+      "gzip_kb": 1.41,
+      "brotli_kb": 1.27
     },
     "transparent": {
       "gzip_kb": 3.48,
@@ -60,8 +60,8 @@
       "brotli_kb": 3.98
     },
     "quality": {
-      "gzip_kb": 2.22,
-      "brotli_kb": 2.06
+      "gzip_kb": 2.42,
+      "brotli_kb": 2.26
     },
     "taa": {
       "gzip_kb": 6.23,
@@ -91,8 +91,8 @@
     "three_webgpu_min_kb": 1120.42,
     "three_webgpu_gzip_kb": 309.2,
     "three_webgpu_plus_gltf_gzip_kb": 322.69,
-    "ratio_core_vs_three_webgl_gzip": 6.75,
-    "ratio_core_vs_three_webgpu_plus_gltf_gzip": 11.48,
-    "ratio_modern_vs_three_webgpu_plus_gltf_gzip": 4.48
+    "ratio_core_vs_three_webgl_gzip": 6.69,
+    "ratio_core_vs_three_webgpu_plus_gltf_gzip": 11.39,
+    "ratio_modern_vs_three_webgpu_plus_gltf_gzip": 4.44
   }
 }
