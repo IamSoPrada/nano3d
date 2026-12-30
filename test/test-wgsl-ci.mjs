@@ -424,18 +424,19 @@ const IN_PAGE_AUDIT = `(async () => {
       const passes = [], enc = dev3.createCommandEncoder(), orig = enc.beginRenderPass.bind(enc);
       enc.beginRenderPass = (desc) => { passes.push(desc); return orig(desc); };
       const sw = eng3.renderer.context.getCurrentTexture().createView();
-      const qs = eng3.renderer._querySet || { fake: true };
-      pfx3.onPostProcess(enc, eng3.renderer.hdrTex, eng3.renderer.depthTex, sw, eng3.camera, qs === eng3.renderer._querySet ? qs : null);
+      const qs = adapter.features.has('timestamp-query') ? dev3.createQuerySet({ type: 'timestamp', count: 2 }) : null;
+      pfx3.onPostProcess(enc, eng3.renderer.hdrTex, eng3.renderer.depthTex, sw, eng3.camera, qs);
       dev3.queue.submit([enc.finish()]);
-      return passes;
+      qs?.destroy();
+      return { passes, hasTs: !!qs };
     };
     const pOn = recPasses(true), pOff = recPasses(false);
-    if (pOn.length !== 2) errors.push('PostFX fxaa=true expected 2 render passes, got ' + pOn.length);
-    else if (eng3.renderer._querySet && (pOn[0].timestampWrites || pOn[1].timestampWrites?.endOfPassWriteIndex !== 1)) {
+    if (pOn.passes.length !== 2) errors.push('PostFX fxaa=true expected 2 render passes, got ' + pOn.passes.length);
+    else if (pOn.hasTs && (pOn.passes[0].timestampWrites || pOn.passes[1].timestampWrites?.endOfPassWriteIndex !== 1)) {
       errors.push('PostFX fxaa=true must record endOfPassWriteIndex=1 on pass 2 only');
     }
-    if (pOff.length !== 1) errors.push('PostFX fxaa=false expected 1 render pass, got ' + pOff.length);
-    else if (eng3.renderer._querySet && pOff[0].timestampWrites?.endOfPassWriteIndex !== 1) {
+    if (pOff.passes.length !== 1) errors.push('PostFX fxaa=false expected 1 render pass, got ' + pOff.passes.length);
+    else if (pOff.hasTs && pOff.passes[0].timestampWrites?.endOfPassWriteIndex !== 1) {
       errors.push('PostFX fxaa=false must record endOfPassWriteIndex=1 on its single pass');
     }
     const probe3 = document.createElement('canvas'); probe3.width = 16; probe3.height = 12;
@@ -471,6 +472,59 @@ const IN_PAGE_AUDIT = `(async () => {
   if (coastPasses.length !== 1 || !coastPasses[0].depthStencilAttachment?.depthReadOnly) {
     errors.push('OceanWaterPlugin coastal view expected 1 render pass with depthReadOnly=true');
   }
+  ocean.enabled = false;
+
+  // Stage 2: Far shadow cascade cache (0+1, 0+2, 0+1, 0), honest frozen UBO matrices on skipped cascades, and full resets
+  const csm3 = await eng3.use(new mod.CSMPlugin({ mapSize: 512, splits: [18, 68, 220] }));
+  eng3.renderer.setRenderScale(1.0);
+  eng3.camera.far = 400;
+  eng3.camera.fov = 60;
+  eng3.renderer.sunDir.set([0.4, 0.85, 0.35]);
+  const moveCam = (x, z, tx = x, tz = z - 40) => {
+    let uboF32 = null;
+    const origWB = dev3.queue.writeBuffer.bind(dev3.queue);
+    dev3.queue.writeBuffer = (buf, off, data, ...rest) => {
+      if (buf === eng3.renderer.frameUbo && off === 0) {
+        const ab = ArrayBuffer.isView(data) ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) : data.slice(0);
+        uboF32 = new Float32Array(ab);
+      }
+      return origWB(buf, off, data, ...rest);
+    };
+    eng3.camera.position.set([x, 6, z]);
+    eng3.camera.target.set([tx, 2, tz]);
+    eng3.step(0.016);
+    dev3.queue.writeBuffer = origWB;
+    return {
+      draws: eng3.renderer.stats.shadowDrawCalls,
+      m1: uboF32.slice(64, 80),
+      m2: uboF32.slice(80, 96),
+    };
+  };
+  const sameMat = (a, b) => a.every((v, i) => v === b[i]);
+  const f0 = moveCam(0, 0);
+  const f1 = moveCam(0.3, -0.4);   // 0+1: m1 updates, m2 stays frozen
+  const f2 = moveCam(0.6, -0.8);   // 0+2: m1 stays frozen, m2 updates
+  const f3 = moveCam(0.9, -1.2);   // 0+1: m1 updates, m2 stays frozen
+  const f4 = moveCam(1.2, -1.6);   // 0:   both m1 and m2 stay frozen
+  if (f0.draws !== 3) errors.push('CSM initial reset frame expected 3 cascade draws, got ' + f0.draws);
+  const sched = [f1.draws, f2.draws, f3.draws, f4.draws].join(',');
+  if (sched !== '2,2,2,1') errors.push('CSM 4-frame schedule expected 2,2,2,1 shadow draws, got ' + sched);
+  if (!sameMat(f0.m2, f1.m2) || sameMat(f0.m1, f1.m1)) errors.push('CSM step 0+1 must freeze cascade 2 UBO matrix and update cascade 1');
+  if (!sameMat(f1.m1, f2.m1) || sameMat(f1.m2, f2.m2)) errors.push('CSM step 0+2 must freeze cascade 1 UBO matrix and update cascade 2');
+  if (!sameMat(f3.m1, f4.m1) || !sameMat(f2.m2, f4.m2)) errors.push('CSM step 0-only must freeze both cascade 1 and cascade 2 UBO matrices');
+
+  // Reset checks: teleport, sun change, canvas resize, and shadow texture rebuild
+  if (moveCam(120, -180).draws !== 3) errors.push('CSM teleport did not trigger full 3-cascade reset');
+  moveCam(120.2, -180.2);
+  eng3.renderer.sunDir.set([-0.6, 0.5, -0.5]);
+  if (moveCam(120.4, -180.4).draws !== 3) errors.push('CSM sun direction change did not trigger full 3-cascade reset');
+  moveCam(120.6, -180.6);
+  eng3.resize(200, 140);
+  if (moveCam(120.8, -180.8).draws !== 3) errors.push('CSM canvas resize did not trigger full 3-cascade reset');
+  moveCam(121.0, -181.0);
+  csm3.invalidate?.();
+  if (moveCam(121.2, -181.2).draws !== 3) errors.push('CSM invalidate() did not trigger full 3-cascade reset');
+
   eng3.step(0.016);
   await dev3.queue.onSubmittedWorkDone();
 

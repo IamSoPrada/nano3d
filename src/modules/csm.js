@@ -11,12 +11,27 @@ export class CSMPlugin {
     this.mapSize = opts.mapSize ?? 1536;
     this.splits = opts.splits || [18, 68, 220];
     this.backPadding = opts.backPadding ?? 90;
+    this.cacheFarCascades = opts.cacheFarCascades !== false;
+    this.teleportDist = opts.teleportDist ?? 18;
+    this.activeCascadeMask = 7;
     this._lv = new Float32Array(16);
     this._lp = new Float32Array(16);
+    this._cached = [new Float32Array(16), new Float32Array(16), new Float32Array(16)];
+    this._cPos = [new Float32Array(3), new Float32Array(3), new Float32Array(3)];
+    this._cRad = new Float32Array(3);
+    this._prevCam = new Float32Array(3);
+    this._prevSun = new Float32Array(3);
+    this._prevAspect = 0;
+    this._lastW = 0;
+    this._lastH = 0;
+    this._valid = false;
+    this._step = 0;
   }
 
   async init(engine) {
     this.engine = engine;
+    this._lastW = engine.renderer.width || 0;
+    this._lastH = engine.renderer.height || 0;
     const d = engine.renderer.device;
     const tex = d.createTexture({
       size: [this.mapSize, this.mapSize, 3],
@@ -24,6 +39,23 @@ export class CSMPlugin {
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
     engine.renderer.setShadowTextureArray(tex, 3);
+    this._valid = false;
+  }
+
+  invalidate() {
+    this._valid = false;
+  }
+
+  onShadowRebuilt() {
+    this._valid = false;
+  }
+
+  onResize(_rw, _rh, w, h) {
+    if (w && h && (w !== this._lastW || h !== this._lastH)) {
+      this._lastW = w;
+      this._lastH = h;
+      this._valid = false;
+    }
   }
 
   updateCascades(camera, sx, sy, sz, outMatrices, outSplits) {
@@ -33,8 +65,6 @@ export class CSMPlugin {
 
     // Camera basis vectors in world space from view matrix (rows of view are right, up, -fwd)
     const v = camera.view;
-    const rx = v[0], ry = v[4], rz = v[8];
-    const ux = v[1], uy = v[5], uz = v[9];
     const fx = -v[2], fy = -v[6], fz = -v[10];
     const cx = camera.position[0], cy = camera.position[1], cz = camera.position[2];
 
@@ -44,20 +74,67 @@ export class CSMPlugin {
     outSplits[2] = this.splits[2];
     outSplits[3] = 3;
 
+    const camJump2 = (cx - this._prevCam[0]) ** 2 + (cy - this._prevCam[1]) ** 2 + (cz - this._prevCam[2]) ** 2;
+    const sunDiff2 = (sx - this._prevSun[0]) ** 2 + (sy - this._prevSun[1]) ** 2 + (sz - this._prevSun[2]) ** 2;
+    const aspectDiff = Math.abs(camera.aspect - this._prevAspect);
+    const fullReset = !this.cacheFarCascades || !this._valid ||
+      camJump2 > this.teleportDist * this.teleportDist || sunDiff2 > 1e-6 || aspectDiff > 1e-4;
+
+    this._prevCam[0] = cx; this._prevCam[1] = cy; this._prevCam[2] = cz;
+    this._prevSun[0] = sx; this._prevSun[1] = sy; this._prevSun[2] = sz;
+    this._prevAspect = camera.aspect;
+
+    let mask;
+    if (fullReset) {
+      mask = 7;
+      this._valid = true;
+      this._step = 0;
+    } else {
+      // 4-frame far-cascade schedule (at most 2 cascades/frame): 0+1, 0+2, 0+1, 0
+      const s = this._step & 3;
+      this._step = (s + 1) & 3;
+      mask = s === 0 ? 3 : s === 1 ? 5 : s === 2 ? 3 : 1;
+    }
+
+    const centers = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+    const baseRadii = [0, 0, 0];
+    const padRadii = [0, 0, 0];
     for (let c = 0; c < 3; c++) {
       const z0 = planes[c], z1 = planes[c + 1];
-      // Exact rotation-invariant bounding sphere of the frustum slice [z0, z1]
       const zMid = 0.5 * (z0 + z1);
-      const centerX = cx + fx * zMid;
-      const centerY = cy + fy * zMid;
-      const centerZ = cz + fz * zMid;
+      centers[c][0] = cx + fx * zMid;
+      centers[c][1] = cy + fy * zMid;
+      centers[c][2] = cz + fz * zMid;
+      const farH = z1 * tanY, farW = z1 * tanX, dx = z1 - zMid;
+      const baseR = Math.ceil(Math.sqrt(dx * dx + farW * farW + farH * farH) * 2) * 0.5;
+      baseRadii[c] = baseR;
+      const pad = c === 0 || !this.cacheFarCascades ? 1.0 : (c === 1 ? 1.09 : 1.16);
+      padRadii[c] = Math.ceil(baseR * pad * 2) * 0.5;
+    }
 
-      const farH = z1 * tanY, farW = z1 * tanX;
-      const dx = z1 - zMid;
-      const radius = Math.ceil(Math.sqrt(dx * dx + farW * farW + farH * farH) * 2) * 0.5;
+    // Coverage guard: if fast camera yaw/motion pushed a skipped slice outside its padded cached sphere, refresh it
+    if (!fullReset) {
+      const covered = (c) => {
+        const p = this._cPos[c], q = centers[c];
+        return Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) + baseRadii[c] <= this._cRad[c];
+      };
+      const c1Ok = covered(1), c2Ok = covered(2);
+      if (!(mask & 2) && !c1Ok) mask = (mask === 5 && c2Ok) ? 3 : (mask | 2);
+      if (!(mask & 4) && !c2Ok) mask = (mask === 3 && c1Ok) ? 5 : (mask | 4);
+    }
 
-      const upX = Math.abs(sy) > 0.98 ? 1 : 0;
-      const upY = Math.abs(sy) > 0.98 ? 0 : 1;
+    const upX = Math.abs(sy) > 0.98 ? 1 : 0;
+    const upY = Math.abs(sy) > 0.98 ? 0 : 1;
+    const halfTex = this.mapSize * 0.5;
+
+    for (let c = 0; c < 3; c++) {
+      if (!(mask & (1 << c))) {
+        // Keep the exact matrix with which this cached shadow layer was rendered (zero shadow swimming!)
+        outMatrices[c].set(this._cached[c]);
+        continue;
+      }
+      const centerX = centers[c][0], centerY = centers[c][1], centerZ = centers[c][2];
+      const radius = padRadii[c];
       const depthSpan = radius * 2 + this.backPadding;
       const eyeX = centerX + sx * (radius + this.backPadding);
       const eyeY = centerY + sy * (radius + this.backPadding);
@@ -69,10 +146,16 @@ export class CSMPlugin {
 
       // Texel snapping in NDC space (prevents shadow edge swimming during camera motion!)
       const m = outMatrices[c];
-      const halfTex = this.mapSize * 0.5;
       const ox = m[12] * halfTex, oy = m[13] * halfTex;
       m[12] += (Math.round(ox) - ox) / halfTex;
       m[13] += (Math.round(oy) - oy) / halfTex;
+
+      this._cached[c].set(m);
+      this._cPos[c][0] = centerX; this._cPos[c][1] = centerY; this._cPos[c][2] = centerZ;
+      this._cRad[c] = radius;
     }
+
+    this.activeCascadeMask = mask;
+    return mask;
   }
 }

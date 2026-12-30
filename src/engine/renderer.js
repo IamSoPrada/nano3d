@@ -241,6 +241,7 @@ export class WebGPURenderer {
     this._csmSplits[3] = cascadeCount;
     this.stats.shadowDrawCalls = cascadeCount;
     if (this.depthTex) this._rebuildScreenBindGroups();
+    for (const p of this.plugins) p.onShadowRebuilt?.();
   }
 
   setTextureArray(tex, format, dxt5nm = false) {
@@ -598,8 +599,9 @@ export class WebGPURenderer {
       if (p.updateCascades) csmPlugin = p;
     }
 
+    let cascadeMask = 1;
     if (csmPlugin) {
-      csmPlugin.updateCascades(camera, sx, sy, sz, this._csmMatrices, this._csmSplits);
+      cascadeMask = csmPlugin.updateCascades(camera, sx, sy, sz, this._csmMatrices, this._csmSplits) ?? 7;
     } else {
       const r = this.shadowRadius, cx = camera.target[0], cy = camera.target[1], cz = camera.target[2];
       const upZ = Math.abs(sy) > 0.99 ? 1 : 0;
@@ -645,6 +647,7 @@ export class WebGPURenderer {
       stepC(cp, this._pClP1, this._bgClP1, 0, 0);
       cp.setPipeline(this._pShCull); cp.setBindGroup(0, this._bgShCull);
       for (let c = 0; c < numCascades; c++) {
+        if (!(cascadeMask & (1 << c))) continue;
         cp.setBindGroup(1, this._bgShCascadeCull[c]);
         cp.dispatchWorkgroupsIndirect(this.dispArgs, 24);
       }
@@ -654,7 +657,10 @@ export class WebGPURenderer {
     const cAtt = (view, clearValue) => ({ view, ...(clearValue ? { clearValue, loadOp: 'clear' } : { loadOp: 'load' }), storeOp: 'store' });
     const dAtt = (view, depthClearValue) => ({ view, ...(depthClearValue != null ? { depthClearValue, depthLoadOp: 'clear' } : { depthLoadOp: 'load' }), depthStoreOp: 'store' });
     const shArgOffsets = [32, 128, 144], shMaskOffsets = [160, 176, 192], vv = this._v(this.visTex), dv = this._v(this.depthTex);
+    let shDraws = 0;
     for (let c = 0; c < numCascades; c++) {
+      if (!(cascadeMask & (1 << c))) continue;
+      shDraws++;
       const sp = enc.beginRenderPass({
         colorAttachments: [],
         depthStencilAttachment: dAtt(this._v(this.shadowTex, { dimension: '2d', baseArrayLayer: c, arrayLayerCount: 1 }), 1),
@@ -663,6 +669,7 @@ export class WebGPURenderer {
       stepR(sp, this._pShadowMask, this._bgShadowMask, this._bgShMaskDraw[c], shMaskOffsets[c]);
       sp.end();
     }
+    this.stats.shadowDrawCalls = shDraws;
 
     {
       const vp1 = enc.beginRenderPass({

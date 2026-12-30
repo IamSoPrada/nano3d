@@ -8,12 +8,20 @@ export * from './index.js';
 export interface CSMOptions {
   mapSize?: number;
   splits?: [number, number, number];
+  backPadding?: number;
+  cacheFarCascades?: boolean;
+  teleportDist?: number;
 }
 export declare class CSMPlugin implements Nano3DPlugin {
   mapSize: number;
   splits: [number, number, number];
+  backPadding: number;
+  cacheFarCascades: boolean;
+  teleportDist: number;
+  activeCascadeMask: number;
   constructor(opts?: CSMOptions);
   init(engine: Nano3D): Promise<void>;
+  invalidate(): void;
 }
 
 export interface TransparentOptions {

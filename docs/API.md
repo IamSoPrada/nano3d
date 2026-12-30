@@ -66,10 +66,10 @@ await engine.use(new GPUBlockCompressor({ format: 'auto' })); // 'auto' | 'bc3' 
 ```
 
 ### `CSMPlugin` (`@iamsopradayou/nano3d/csm`)
-3-Cascade texel-snapped directional shadows (`texture_depth_2d_array`) with 8-tap rotated Vogel-disk PCF:
+3-Cascade texel-snapped directional shadows (`texture_depth_2d_array`) with 8-tap rotated Vogel-disk PCF and interleaved far-cascade caching (`0+1, 0+2, 0+1, 0`, `cacheFarCascades: true` by default; call `csm.invalidate()` to force an immediate 3-cascade refresh, also triggered automatically on teleports, sun changes, and canvas resizes):
 ```js
 import { CSMPlugin } from '@iamsopradayou/nano3d/csm';
-await engine.use(new CSMPlugin({ mapSize: 1536, splits: [20, 72, 220] }));
+const csm = await engine.use(new CSMPlugin({ mapSize: 1536, splits: [20, 72, 220], cacheFarCascades: true }));
 ```
 
 ### `ImpostorPlugin` (`@iamsopradayou/nano3d/impostor`)
