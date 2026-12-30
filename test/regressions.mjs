@@ -822,4 +822,33 @@ export const regressions = [
     assert.ok(Math.hypot(cl.packedLightData[8], cl.packedLightData[9], cl.packedLightData[10]) > 1.0, 'Headlight must encode non-zero scaled spotlight axis');
     assert.equal(cl.packedLightData[19], 1.0, 'Omni point light must encode spotOffset = 1.0');
   }],
+
+  ['WeatherSystem wets in ~20s, dries in ~120s with puddles drying last, and SSRPlugin exports 28-step config', async () => {
+    const { WeatherSystem } = await import('../examples/open-world-racing/weather.js');
+    const { SSRPlugin } = await import('../src/modules/ssr.js');
+
+    const w = new WeatherSystem('auto');
+    assert.ok(w.wetness > 0.85, `Expected post-rain wet start on boot, got ${w.wetness}`);
+
+    w.setWeather('clear', { instant: true });
+    assert.equal(w.wetness, 0);
+    assert.equal(w.filmWetness, 0);
+    assert.equal(w.puddleWetness, 0);
+
+    w.setWeather('rain', { instant: false });
+    for (let s = 0; s < 22; s++) w.step(1.0);
+    assert.ok(w.wetness > 0.9, `Expected wet road after ~20s of rain, got ${w.wetness}`);
+
+    w.setWeather('clear', { instant: false });
+    for (let s = 0; s < 75; s++) w.step(1.0);
+    assert.ok(w.puddleWetness > w.filmWetness + 0.15, `Puddles must dry after asphalt film (film=${w.filmWetness}, puddle=${w.puddleWetness})`);
+    for (let s = 0; s < 55; s++) w.step(1.0);
+    assert.equal(w.wetness, 0, 'Road must be completely dry after ~120-130s of clear weather');
+
+    const ssr = new SSRPlugin();
+    assert.equal(ssr.requiresHDR, true);
+    assert.equal(ssr.requiresNormals, true);
+    assert.equal(ssr.maxSteps, 28);
+    assert.equal(ssr.maxRadiance, 14);
+  }],
 ];

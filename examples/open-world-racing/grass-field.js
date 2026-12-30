@@ -760,8 +760,12 @@ fn acesFilm(x: vec3f) -> vec3f {
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
 }
 
-@fragment
-fn grass_fs(inp: VOut, @builtin(front_facing) frontFacing: bool) -> @location(0) vec4f {
+struct GrassMRT {
+  @location(0) color: vec4f,
+  @location(1) normal: vec4f,
+}
+
+fn evalGrassPixel(inp: VOut, frontFacing: bool) -> vec4f {
   let t = clamp(inp.bladeParams.x, 0.0, 1.0);
   let side = inp.bladeParams.y;
   let gust = inp.bladeParams.z;
@@ -885,6 +889,16 @@ fn grass_fs(inp: VOut, @builtin(front_facing) frontFacing: bool) -> @location(0)
   // HDR alpha: diffuse albedo luminance for GIPlugin
   return vec4f(select(acesFilm(color), color, hdrLinear), select(1.0, dot(albedo, vec3f(0.2126, 0.7152, 0.0722)), hdrLinear));
 }
+
+@fragment
+fn grass_fs(inp: VOut, @builtin(front_facing) frontFacing: bool) -> @location(0) vec4f {
+  return evalGrassPixel(inp, frontFacing);
+}
+
+@fragment
+fn grass_mrt_fs(inp: VOut, @builtin(front_facing) frontFacing: bool) -> GrassMRT {
+  return GrassMRT(evalGrassPixel(inp, frontFacing), vec4f(128.0 / 255.0, 128.0 / 255.0, 0.85, 0.0));
+}
 `;
 
 // ============================================================================
@@ -981,13 +995,13 @@ export class GrassFieldPlugin {
       mkMod('grassDraw', SHADER_GRASS_DRAW),
     ]);
 
-    const mkDrawPipe = (format) => d.createRenderPipelineAsync({
+    const mkDrawPipe = (format, mrt = false) => d.createRenderPipelineAsync({
       layout: 'auto',
       vertex: { module: modDraw, entryPoint: 'grass_vs' },
       fragment: {
         module: modDraw,
-        entryPoint: 'grass_fs',
-        targets: [{ format }],
+        entryPoint: mrt ? 'grass_mrt_fs' : 'grass_fs',
+        targets: mrt ? [{ format }, { format: 'rgba8unorm' }] : [{ format }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: {
@@ -997,13 +1011,14 @@ export class GrassFieldPlugin {
       },
     });
 
-    [this.pCull, this.pSdr, this.pHdr] = await Promise.all([
+    [this.pCull, this.pSdr, this.pHdr, this.pHdrNrm] = await Promise.all([
       d.createComputePipelineAsync({
         layout: 'auto',
         compute: { module: modCull, entryPoint: 'grass_cull_cs' },
       }),
       mkDrawPipe(this.r.format),
       mkDrawPipe('rgba16float'),
+      mkDrawPipe('rgba16float', true),
     ]);
 
     // 4. Create compute bind group & lazy draw bind groups
@@ -1034,6 +1049,7 @@ export class GrassFieldPlugin {
     ];
     this.bgDrawSdr = this.r._bg(this.pSdr, 0, entries);
     this.bgDrawHdr = this.r._bg(this.pHdr, 0, entries);
+    this.bgDrawHdrNrm = this.r._bg(this.pHdrNrm, 0, entries);
     this._boundShadow = this.r.shadowTex;
     this._boundCluster = this.r.clusterLightBuf;
   }
@@ -1049,6 +1065,8 @@ export class GrassFieldPlugin {
   onResize() {
     this._boundDepthTex = null;
     this._depthView = null;
+    this._boundNormalTex = null;
+    this._normalView = null;
   }
 
   onBeforeRender(scene, camera) {
@@ -1129,10 +1147,17 @@ export class GrassFieldPlugin {
     cp.end();
 
     // 2. Single Indirect Render Pass into Reverse-Z depth + HDR/SDR color target
-    const pipe = this.r.hdrMode ? this.pHdr : this.pSdr;
-    const bg = this.r.hdrMode ? this.bgDrawHdr : this.bgDrawSdr;
+    const useNrm = this.r.hdrMode && this.r.normalMode && this.r.normalTex;
+    if (useNrm && this._boundNormalTex !== this.r.normalTex) {
+      this._normalView = this.r.normalTex.createView();
+      this._boundNormalTex = this.r.normalTex;
+    }
+    const pipe = useNrm ? this.pHdrNrm : (this.r.hdrMode ? this.pHdr : this.pSdr);
+    const bg = useNrm ? this.bgDrawHdrNrm : (this.r.hdrMode ? this.bgDrawHdr : this.bgDrawSdr);
     const rp = enc.beginRenderPass({
-      colorAttachments: [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
+      colorAttachments: useNrm
+        ? [{ view: targetView, loadOp: 'load', storeOp: 'store' }, { view: this._normalView, loadOp: 'load', storeOp: 'store' }]
+        : [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
       depthStencilAttachment: {
         view: this._depthView,
         depthLoadOp: 'load',

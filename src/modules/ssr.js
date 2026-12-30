@@ -1,0 +1,514 @@
+/**
+ * Nano3D Module: Tile-Culled Screen-Space Reflections (`@iamsopradayou/nano3d/ssr`).
+ *
+ * - 8x8 GPU compute tile classification + single `drawIndirect` render pass (`firstInstance = 0`):
+ *   evaluates rays ONLY on screen tiles containing wet/reflective pixels (`normalTex.a > 0.015`)
+ *   and skips the pass completely on dry frames (`wetness == 0` with no dry clearcoat active).
+ * - Reprojected previous-frame linear HDR reflection (`TAAPlugin.outputTex` or self-history fallback):
+ *   28-step geometric ray march (`step *= 1.21` up to `9 m`) + 5-step binary hit refinement,
+ *   radiance clamped to `<= 14.0` to prevent neon fireflies, smooth screen-edge fade to analytical sky,
+ *   and per-frame IGN roughness jitter temporally resolved by `TAAPlugin`.
+ * - Hardware RGB-only color write mask (`0x7`) preserves `hdrTex.a` (diffuse albedo luminance for `GIPlugin`).
+ */
+import { WGSL_OCT_NORMAL } from '../engine/shaders.wgsl.js';
+
+const SHADER_SSR_CULL = /* wgsl */ `
+struct SSRParams {
+  unjitVP: mat4x4f,
+  prevUnjitVP: mat4x4f,
+  skyZenith: vec4f,
+  skyHorizon: vec4f,
+  skyGlow: vec4f,
+  dims: vec4f,    // x=rw, y=rh, z=histActW, w=histActH
+  march: vec4f,   // x=maxSteps, y=stepGrow, z=maxStep, w=maxDist
+  misc: vec4f,    // x=maxRadiance, y=frameIdx, z=hasValidHist, w=minReflThreshold
+}
+
+@group(0) @binding(0) var<uniform> ssr: SSRParams;
+@group(0) @binding(1) var depthTex: texture_depth_2d;
+@group(0) @binding(2) var normalTex: texture_2d<f32>;
+@group(0) @binding(3) var<storage, read_write> indirectArgs: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read_write> tileList: array<u32>;
+
+var<workgroup> wgActive: atomic<u32>;
+
+@compute @workgroup_size(8, 8)
+fn ssr_cull_cs(
+  @builtin(global_invocation_id) gid: vec3u,
+  @builtin(workgroup_id) wid: vec3u,
+  @builtin(local_invocation_index) lid: u32,
+) {
+  if (lid == 0u) {
+    atomicStore(&wgActive, 0u);
+  }
+  workgroupBarrier();
+
+  let rw = u32(ssr.dims.x);
+  let rh = u32(ssr.dims.y);
+  if (gid.x < rw && gid.y < rh) {
+    let z = textureLoad(depthTex, gid.xy, 0);
+    if (z > 0.0) {
+      let reflW = textureLoad(normalTex, gid.xy, 0).a;
+      if (reflW > ssr.misc.w) {
+        atomicOr(&wgActive, 1u);
+      }
+    }
+  }
+  workgroupBarrier();
+
+  if (lid == 0u && atomicLoad(&wgActive) != 0u) {
+    let slot = atomicAdd(&indirectArgs[1], 1u);
+    tileList[slot] = (wid.x & 0xffffu) | ((wid.y & 0xffffu) << 16u);
+  }
+}
+`;
+
+const SHADER_SSR_DRAW = /* wgsl */ `
+struct FrameUniforms {
+  viewProj: mat4x4f, prevViewProj: mat4x4f, invViewProj: mat4x4f,
+  csmViewProj: array<mat4x4f, 3>, csmSplits: vec4f, frustumPlanes: array<vec4f, 6>,
+  camPosTime: vec4f, screenParams: vec4f, sunDirInt: vec4f, sunColorAmb: vec4f, counts: vec4u, hizInfo: vec4u,
+}
+struct SSRParams {
+  unjitVP: mat4x4f,
+  prevUnjitVP: mat4x4f,
+  skyZenith: vec4f,
+  skyHorizon: vec4f,
+  skyGlow: vec4f,
+  dims: vec4f,    // x=rw, y=rh, z=histActW, w=histActH
+  march: vec4f,   // x=maxSteps, y=stepGrow, z=maxStep, w=maxDist
+  misc: vec4f,    // x=maxRadiance, y=frameIdx, z=hasValidHist, w=minReflThreshold
+}
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<uniform> ssr: SSRParams;
+@group(0) @binding(2) var depthTex: texture_depth_2d;
+@group(0) @binding(3) var normalTex: texture_2d<f32>;
+@group(0) @binding(4) var histTex: texture_2d<f32>;
+@group(0) @binding(5) var linSamp: sampler;
+@group(0) @binding(6) var<storage, read> tileList: array<u32>;
+
+${WGSL_OCT_NORMAL}
+
+struct TileVOut {
+  @builtin(position) pos: vec4f,
+}
+
+@vertex
+fn ssr_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> TileVOut {
+  let packed = tileList[ii];
+  let tx = f32(packed & 0xffffu);
+  let ty = f32((packed >> 16u) & 0xffffu);
+
+  var c = vec2f(0.0);
+  switch (vi) {
+    case 0u: { c = vec2f(0.0, 0.0); }
+    case 1u: { c = vec2f(1.0, 0.0); }
+    case 2u: { c = vec2f(1.0, 1.0); }
+    case 3u: { c = vec2f(0.0, 0.0); }
+    case 4u: { c = vec2f(1.0, 1.0); }
+    default: { c = vec2f(0.0, 1.0); }
+  }
+
+  let px = min((tx + c.x) * 8.0, ssr.dims.x);
+  let py = min((ty + c.y) * 8.0, ssr.dims.y);
+  let uv = vec2f(px / ssr.dims.x, py / ssr.dims.y);
+  return TileVOut(vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0));
+}
+
+fn ignNoise(p: vec2f, frameIdx: f32) -> f32 {
+  let q = p + 5.588238 * f32(u32(frameIdx) & 63u);
+  return fract(52.9829189 * fract(dot(q, vec2f(0.06711056, 0.00583715))));
+}
+
+fn loadDepth(ip: vec2i) -> f32 {
+  let rMax = vec2i(ssr.dims.xy) - vec2i(1);
+  return textureLoad(depthTex, clamp(ip, vec2i(0), rMax), 0);
+}
+
+fn unprojPoint(uv: vec2f, z: f32) -> vec4f {
+  return frame.invViewProj * vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, z, 1.0);
+}
+
+fn worldFromDepth(uv: vec2f, z: f32) -> vec3f {
+  let w = unprojPoint(uv, z);
+  return w.xyz / max(abs(w.w), 1e-6);
+}
+
+fn viewW(uv: vec2f, z: f32) -> f32 {
+  return 1.0 / max(unprojPoint(uv, z).w, 1e-7);
+}
+
+fn toHistVpUv(uv: vec2f) -> vec2f {
+  let texDim = vec2f(textureDimensions(histTex));
+  let actDim = ssr.dims.zw;
+  return clamp(uv * (actDim / texDim), vec2f(0.5) / texDim, (actDim - 0.5) / texDim);
+}
+
+fn sampleHistoryClamped(uv: vec2f) -> vec3f {
+  let raw = max(textureSampleLevel(histTex, linSamp, toHistVpUv(uv), 0.0).rgb, vec3f(0.0));
+  return min(raw, vec3f(ssr.misc.x));
+}
+
+fn evalAnalyticSky(rd: vec3f) -> vec3f {
+  let up = max(rd.y, 0.0);
+  var c = mix(ssr.skyZenith.rgb, ssr.skyHorizon.rgb, pow(1.0 - up, 3.2));
+  let sunDir = normalize(frame.sunDirInt.xyz);
+  let s = max(dot(rd, sunDir), 0.0);
+  c += ssr.skyGlow.rgb * (pow(s, 8.0) * 0.35 + pow(s, 64.0) * 0.8);
+  return min(mix(c * 0.14, c, smoothstep(-0.06, 0.05, rd.y)), vec3f(ssr.misc.x));
+}
+
+fn traceSSR(ro: vec3f, rd: vec3f, j: f32, rough: f32) -> vec4f {
+  if (ssr.misc.z < 0.5) { return vec4f(0.0); }
+  let isGlossyFilm = rough > 0.18;
+  let maxSteps = select(i32(ssr.march.x), min(i32(ssr.march.x), 16), isGlossyFilm);
+  let stepGrow = select(ssr.march.y, max(ssr.march.y, 1.30), isGlossyFilm);
+  let refineSteps = select(5, 3, isGlossyFilm);
+  let maxStep = ssr.march.z;
+  let maxDist = ssr.march.w;
+
+  var t = 0.12 + 0.20 * j;
+  var st = select(0.16, 0.22, isGlossyFilm);
+  var tp = 0.04;
+
+  for (var i = 0; i < 48; i++) {
+    if (i >= maxSteps) { break; }
+    let p = ro + rd * t;
+    let q = frame.viewProj * vec4f(p, 1.0);
+    if (q.w < 0.2) { break; }
+    let uv = vec2f(q.x / q.w * 0.5 + 0.5, 0.5 - q.y / q.w * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) { break; }
+
+    let z = loadDepth(vec2i(uv * ssr.dims.xy));
+    if (z > 0.0) {
+      let w = viewW(uv, z);
+      if (w < q.w - 0.02 && q.w - w < st * 1.45 + 0.35) {
+        var a = tp;
+        var b = t;
+        for (var k = 0; k < 5; k++) {
+          if (k >= refineSteps) { break; }
+          let m = (a + b) * 0.5;
+          let pm = frame.viewProj * vec4f(ro + rd * m, 1.0);
+          let um = vec2f(pm.x / pm.w * 0.5 + 0.5, 0.5 - pm.y / pm.w * 0.5);
+          let zm = max(loadDepth(vec2i(um * ssr.dims.xy)), 1e-6);
+          if (viewW(um, zm) < pm.w - 0.01) {
+            b = m;
+          } else {
+            a = m;
+          }
+        }
+        let pf = ro + rd * b;
+        let qp = ssr.prevUnjitVP * vec4f(pf, 1.0);
+        if (qp.w <= 0.05) { return vec4f(0.0); }
+        let prevUv = vec2f(qp.x / qp.w * 0.5 + 0.5, 0.5 - qp.y / qp.w * 0.5);
+        if (prevUv.x <= 0.0 || prevUv.x >= 1.0 || prevUv.y <= 0.0 || prevUv.y >= 1.0) {
+          return vec4f(0.0);
+        }
+        let e = min(prevUv, vec2f(1.0) - prevUv);
+        let fade = smoothstep(0.0, 0.08, e.x) * smoothstep(0.0, 0.06, e.y);
+        return vec4f(sampleHistoryClamped(prevUv), fade);
+      }
+    }
+
+    tp = t;
+    t += st;
+    st = min(st * stepGrow, maxStep);
+    if (t > maxDist) { break; }
+  }
+
+  // On-screen distant sky / cloud reflection fallback before analytical sky miss
+  let qs = ssr.prevUnjitVP * vec4f(frame.camPosTime.xyz + rd * 900.0, 1.0);
+  if (qs.w > 0.0) {
+    let uvs = vec2f(qs.x / qs.w * 0.5 + 0.5, 0.5 - qs.y / qs.w * 0.5);
+    let qCur = frame.viewProj * vec4f(rd, 0.0);
+    if (qCur.w > 0.0) {
+      let uvCur = vec2f(qCur.x / qCur.w * 0.5 + 0.5, 0.5 - qCur.y / qCur.w * 0.5);
+      if (all(uvCur > vec2f(0.0)) && all(uvCur < vec2f(1.0)) && all(uvs > vec2f(0.0)) && all(uvs < vec2f(1.0))) {
+        if (loadDepth(vec2i(uvCur * ssr.dims.xy)) <= 0.0) {
+          let e = min(uvs, vec2f(1.0) - uvs);
+          let fade = smoothstep(0.0, 0.08, e.x) * smoothstep(0.0, 0.06, e.y);
+          return vec4f(sampleHistoryClamped(uvs), fade);
+        }
+      }
+    }
+  }
+  return vec4f(0.0);
+}
+
+@fragment
+fn ssr_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
+  let ip = vec2i(fragCoord.xy);
+  let nrmVal = textureLoad(normalTex, ip, 0);
+  let reflW = nrmVal.a;
+  if (reflW <= ssr.misc.w) {
+    return vec4f(0.0);
+  }
+  let z = loadDepth(ip);
+  if (z <= 0.0) {
+    return vec4f(0.0);
+  }
+
+  let uv = fragCoord.xy / ssr.dims.xy;
+  let P = worldFromDepth(uv, z);
+  let toCam = frame.camPosTime.xyz - P;
+  let dist = length(toCam);
+  if (dist > 255.0) {
+    return vec4f(0.0);
+  }
+  let V = toCam / max(dist, 1e-4);
+  let N = decodeNormalOctY(nrmVal.rg);
+  let rough = nrmVal.b;
+
+  let j1 = ignNoise(fragCoord.xy, ssr.misc.y);
+  let j2 = ignNoise(fragCoord.yx + vec2f(17.0, 31.0), ssr.misc.y);
+  let spread = clamp((rough - 0.07) * 0.40, 0.0, 0.105);
+  let Nr = normalize(N + vec3f(j1 - 0.5, 0.0, j2 - 0.5) * spread);
+  let R0 = reflect(-V, Nr);
+  let isRoad = N.y > 0.85;
+  let R = normalize(vec3f(R0.x, select(R0.y, max(R0.y, 0.014), isRoad), R0.z));
+
+  let hit = traceSSR(P + N * (0.022 + dist * 0.0012), R, j2, rough);
+  let missSky = evalAnalyticSky(R) * select(0.90, 0.78, isRoad);
+  let reflCol = mix(missSky, hit.rgb, hit.w);
+  let distFade = 1.0 - smoothstep(190.0, 255.0, dist);
+  return vec4f(reflCol, clamp(reflW * distFade, 0.0, 0.94));
+}
+`;
+
+export class SSRPlugin {
+  constructor(opts = {}) {
+    this.enabled = opts.enabled !== false;
+    this.requiresHDR = true;
+    this.requiresNormals = true;
+
+    this.maxSteps = opts.maxSteps ?? 28;
+    this.stepGrow = opts.stepGrow ?? 1.21;
+    this.maxStep = opts.maxStep ?? 9.0;
+    this.maxDist = opts.maxDist ?? 220.0;
+    this.maxRadiance = opts.maxRadiance ?? 14.0;
+    this.minReflThreshold = opts.minReflThreshold ?? 0.026;
+    this.wetness = opts.wetness ?? 1.0;
+    this.allowDryClearcoat = opts.allowDryClearcoat ?? false;
+
+    this.skyZenith = new Float32Array(opts.skyZenith || [0.07, 0.12, 0.28, 1.0]);
+    this.skyHorizon = new Float32Array(opts.skyHorizon || [0.42, 0.34, 0.30, 1.0]);
+    this.skyGlow = new Float32Array(opts.skyGlow || [1.0, 0.62, 0.32, 1.0]);
+
+    this.lastActive = false;
+    this.indirectArgsBuf = null;
+    this.tileListBuf = null;
+
+    this._frameIdx = 0;
+    this._hasSelfHist = false;
+    this._selfHistTex = null;
+    this._resetIndirect = new Uint32Array([6, 0, 0, 0]);
+    this._uboF32 = new Float32Array(56); // 224 bytes
+    this._cullBg = null;
+    this._drawBgCache = new WeakMap();
+  }
+
+  setSkyColors(zenith, horizon, sunGlow) {
+    if (zenith) this.skyZenith.set(zenith.subarray ? zenith.subarray(0, 3) : zenith.slice(0, 3));
+    if (horizon) this.skyHorizon.set(horizon.subarray ? horizon.subarray(0, 3) : horizon.slice(0, 3));
+    if (sunGlow) this.skyGlow.set(sunGlow.subarray ? sunGlow.subarray(0, 3) : sunGlow.slice(0, 3));
+  }
+
+  async init(engine) {
+    this.engine = engine;
+    this.r = engine.renderer;
+    const d = this.r.device;
+    const U = GPUBufferUsage, T = GPUTextureUsage;
+
+    this.ssrUbo = d.createBuffer({ size: 224, usage: U.UNIFORM | U.COPY_DST });
+    this.indirectArgsBuf = d.createBuffer({
+      size: 16,
+      usage: U.STORAGE | U.INDIRECT | U.COPY_DST | U.COPY_SRC,
+    });
+    d.queue.writeBuffer(this.indirectArgsBuf, 0, this._resetIndirect);
+    this.linSamp = d.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
+
+    this._blackTex = d.createTexture({ size: [1, 1], format: 'rgba16float', usage: T.TEXTURE_BINDING });
+
+    const mkMod = async (label, code) => {
+      const m = d.createShaderModule({ label, code });
+      const info = await m.getCompilationInfo();
+      const errs = info.messages.filter((x) => x.type === 'error');
+      if (errs.length) throw new Error(`WGSL [${label}]: ` + errs.map((e) => `L${e.lineNum}:${e.linePos} ${e.message}`).join(' | '));
+      return m;
+    };
+    const [mCull, mDraw] = await Promise.all([
+      mkMod('ssrCull', SHADER_SSR_CULL),
+      mkMod('ssrDraw', SHADER_SSR_DRAW),
+    ]);
+
+    [this.pCull, this.pDraw] = await Promise.all([
+      d.createComputePipelineAsync({ layout: 'auto', compute: { module: mCull, entryPoint: 'ssr_cull_cs' } }),
+      d.createRenderPipelineAsync({
+        layout: 'auto',
+        vertex: { module: mDraw, entryPoint: 'ssr_vs' },
+        fragment: {
+          module: mDraw,
+          entryPoint: 'ssr_fs',
+          targets: [{
+            format: 'rgba16float',
+            blend: {
+              color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
+            writeMask: 0x7, // RED | GREEN | BLUE — preserves HDR alpha for GIPlugin
+          }],
+        },
+        primitive: { topology: 'triangle-list' },
+      }),
+    ]);
+
+    if (this.r.allocW && this.r.allocH) {
+      this.onResize(this.r.allocW, this.r.allocH);
+    }
+  }
+
+  onResize(allocW, allocH) {
+    this.tileListBuf?.destroy();
+    this._selfHistTex?.destroy();
+    this._selfHistTex = null;
+    this._hasSelfHist = false;
+
+    const maxTiles = Math.max(16, Math.ceil(allocW / 8) * Math.ceil(allocH / 8));
+    this.tileListBuf = this.r.device.createBuffer({
+      size: maxTiles * 4,
+      usage: GPUBufferUsage.STORAGE,
+    });
+    this._allocW = allocW;
+    this._allocH = allocH;
+    this._cullBg = null;
+    this._drawBgCache = new WeakMap();
+  }
+
+  _getCullBg() {
+    const r = this.r;
+    if (this._cullBg && this._lastDepth === r.depthTex && this._lastNorm === r.normalTex) {
+      return this._cullBg;
+    }
+    this._lastDepth = r.depthTex;
+    this._lastNorm = r.normalTex;
+    this._cullBg = r._bg(this.pCull, 0, [
+      [0, this.ssrUbo],
+      [1, r.depthTex.createView()],
+      [2, r.normalTex.createView()],
+      [3, this.indirectArgsBuf],
+      [4, this.tileListBuf],
+    ]);
+    return this._cullBg;
+  }
+
+  _getDrawBg(histTex) {
+    const r = this.r;
+    let slot = this._drawBgCache.get(histTex);
+    if (slot && slot.depth === r.depthTex && slot.norm === r.normalTex) {
+      return slot.bg;
+    }
+    const bg = r._bg(this.pDraw, 0, [
+      [0, r.frameUbo],
+      [1, this.ssrUbo],
+      [2, r.depthTex.createView()],
+      [3, r.normalTex.createView()],
+      [4, histTex.createView()],
+      [5, this.linSamp],
+      [6, this.tileListBuf],
+    ]);
+    this._drawBgCache.set(histTex, { depth: r.depthTex, norm: r.normalTex, bg });
+    return bg;
+  }
+
+  onAfterOpaque(enc, targetView, _depthTex, _scene, camera) {
+    const r = this.r;
+    if (!this.enabled || !this.pCull || !r.normalTex || !r.hdrMode) {
+      this.lastActive = false;
+      return;
+    }
+    // Completely skip SSR pass when road is dry and no dry clearcoat reflections are active
+    if (this.wetness <= 0.005 && !this.allowDryClearcoat) {
+      this.lastActive = false;
+      return;
+    }
+    if (r.debugMode !== 0) {
+      this.lastActive = false;
+      return;
+    }
+
+    this.lastActive = true;
+    this._frameIdx = (this._frameIdx + 1) >>> 0;
+    const rw = r.renderW || 2, rh = r.renderH || 2;
+    const q = r.device.queue;
+
+    // Prefer TAAPlugin's resolved full-canvas HDR history (zero extra copy); fall back to self-history when TAA is absent
+    const taa = r.plugins.find((p) => p.onResolveTAA && p.enabled !== false);
+    let histTex = this._blackTex;
+    let histActW = 1, histActH = 1, hasValidHist = 0;
+
+    if (taa?.outputTex) {
+      histTex = taa.outputTex;
+      histActW = histTex.width;
+      histActH = histTex.height;
+      hasValidHist = taa.needsReset ? 0 : 1;
+    } else {
+      if (!this._selfHistTex && this._allocW && this._allocH) {
+        this._selfHistTex = r.device.createTexture({
+          size: [this._allocW, this._allocH],
+          format: 'rgba16float',
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        });
+      }
+      if (this._selfHistTex && this._hasSelfHist) {
+        histTex = this._selfHistTex;
+        histActW = rw;
+        histActH = rh;
+        hasValidHist = 1;
+      }
+    }
+
+    const f = this._uboF32;
+    f.set(r.unjitViewProj || camera.viewProj, 0);
+    f.set(r.prevUnjitViewProj || camera.viewProj, 16);
+    f.set(this.skyZenith, 32);
+    f.set(this.skyHorizon, 36);
+    f.set(this.skyGlow, 40);
+    f[44] = rw; f[45] = rh; f[46] = histActW; f[47] = histActH;
+    f[48] = this.maxSteps; f[49] = this.stepGrow; f[50] = this.maxStep; f[51] = this.maxDist;
+    f[52] = this.maxRadiance; f[53] = this._frameIdx; f[54] = hasValidHist; f[55] = this.minReflThreshold;
+
+    q.writeBuffer(this.ssrUbo, 0, f);
+    q.writeBuffer(this.indirectArgsBuf, 0, this._resetIndirect);
+
+    // 1. Classify 8x8 screen tiles that contain at least 1 reflective pixel
+    const cp = enc.beginComputePass();
+    cp.setPipeline(this.pCull);
+    cp.setBindGroup(0, this._getCullBg());
+    cp.dispatchWorkgroups(Math.ceil(rw / 8), Math.ceil(rh / 8), 1);
+    cp.end();
+
+    // 2. Indirectly shade & blend ONLY active reflective 8x8 tiles (RGB writeMask preserves HDR alpha)
+    const rp = enc.beginRenderPass({
+      colorAttachments: [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
+    });
+    rp.setPipeline(this.pDraw);
+    rp.setBindGroup(0, this._getDrawBg(histTex));
+    rp.drawIndirect(this.indirectArgsBuf, 0);
+    rp.end();
+
+    // Populate self-history fallback only when TAAPlugin is not attached
+    if (!taa?.outputTex && this._selfHistTex) {
+      enc.copyTextureToTexture({ texture: r.hdrTex }, { texture: this._selfHistTex }, [rw, rh, 1]);
+      this._hasSelfHist = true;
+    }
+  }
+
+  dispose() {
+    this.ssrUbo?.destroy();
+    this.indirectArgsBuf?.destroy();
+    this.tileListBuf?.destroy();
+    this._selfHistTex?.destroy();
+    this._blackTex?.destroy();
+  }
+}

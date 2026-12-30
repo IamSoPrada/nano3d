@@ -9,6 +9,27 @@
  * Readable source identifiers are automatically minified at build time by `tools/build-bundle.mjs`.
  */
 
+export const WGSL_OCT_NORMAL = /* wgsl */ `
+fn encodeNormalOctY(nIn: vec3f) -> vec2f {
+  let n = normalize(nIn);
+  let invL1 = 1.0 / max(abs(n.x) + abs(n.y) + abs(n.z), 1e-6);
+  var p = n.xz * invL1;
+  if (n.y < 0.0) {
+    p = (1.0 - abs(p.yx)) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0));
+  }
+  return clamp((p * 127.0 + 128.0) / 255.0, vec2f(0.0), vec2f(1.0));
+}
+
+fn decodeNormalOctY(e: vec2f) -> vec3f {
+  let f = clamp((e * 255.0 - 128.0) / 127.0, vec2f(-1.0), vec2f(1.0));
+  var n = vec3f(f.x, 1.0 - abs(f.x) - abs(f.y), f.y);
+  let t = max(-n.y, 0.0);
+  n.x += select(t, -t, n.x >= 0.0);
+  n.z += select(t, -t, n.z >= 0.0);
+  return normalize(n);
+}
+`;
+
 export const WGSL_CLUSTER_LIGHTS = /* wgsl */ `
 struct ClusterLightSample {
   dir: vec3f,
@@ -128,6 +149,7 @@ struct PulledCorner { worldPos: vec4f, uv: vec2f, matId: u32, triLocal: u32, val
 @group(1) @binding(4) var shadowSampler: sampler_comparison;
 @group(1) @binding(5) var<storage, read> clusterData: array<vec4f>;
 
+${WGSL_OCT_NORMAL}
 ${WGSL_CLUSTER_LIGHTS}
 
 fn unpackSnorm8(val: u32) -> f32 {
@@ -592,18 +614,23 @@ fn perspInterpUv(lam1: f32, lam2: f32, invW0: f32, invW1: f32, invW2: f32, uv0: 
   return (uv0 * lam0 * invW0 + uv1 * lam1 * invW1 + uv2 * lam2 * invW2) / max(1e-8, lam0 * invW0 + lam1 * invW1 + lam2 * invW2);
 }
 
-@fragment
-fn resolve_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
+struct ResolveMRT {
+  @location(0) color: vec4f,
+  @location(1) normal: vec4f,
+}
+
+fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
   let visId = textureLoad(visBufferTex, vec2u(fragCoord.xy), 0).r;
   let modeFlags = frame.hizInfo.y;
   let debugMode = modeFlags & 15u;
   let hdrOut = (modeFlags & 16u) != 0u;
+  let nrmDefault = vec4f(128.0 / 255.0, 128.0 / 255.0, 1.0, 0.0);
   let ndcPos = vec2f(fragCoord.x * frame.screenParams.z * 2.0 - 1.0, 1.0 - fragCoord.y * frame.screenParams.w * 2.0);
   if (visId == ~0u) {
     let wNear = frame.invViewProj * vec4f(ndcPos, 1.0, 1.0);
     let wFar = frame.invViewProj * vec4f(ndcPos, 0.001, 1.0);
     let skyCol = evalProceduralSky(normalize(wFar.xyz / wFar.w - wNear.xyz / wNear.w));
-    return vec4f(select(acesToSrgb(skyCol), skyCol, hdrOut), 1.0);
+    return ResolveMRT(vec4f(select(acesToSrgb(skyCol), skyCol, hdrOut), 1.0), nrmDefault);
   }
   let pair = drawQueue[visId >> 7u];
   let inst = instances[pair.x];
@@ -693,10 +720,11 @@ fn resolve_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
   if (frame.csmSplits.w > 1.5) {
     cascadeLayer = select(select(2, 1, viewDist < frame.csmSplits.y), 0, viewDist < frame.csmSplits.x);
   }
-  if (debugMode == 1u) { return vec4f(debugHashColor(pair.y * 19u + pair.x * 7u), 1.0); }
-  if (debugMode == 2u) { return vec4f(N * 0.5 + 0.5, 1.0); }
-  if (debugMode == 3u) { return vec4f(mix(albedo, array<vec3f, 3>(vec3f(1, 0.35, 0.2), vec3f(0.2, 0.9, 0.3), vec3f(0.2, 0.5, 1))[cascadeLayer], 0.45), 1.0); }
-  if (debugMode == 4u) { return vec4f(mix(albedo, array<vec3f, 3>(vec3f(0.14, 0.9, 0.38), vec3f(0.98, 0.8, 0.14), vec3f(0.98, 0.32, 0.12))[min(cl.extra.z, 2u)], 0.62), 1.0); }
+  let nrmPacked = vec4f(encodeNormalOctY(N), roughness, 0.0);
+  if (debugMode == 1u) { return ResolveMRT(vec4f(debugHashColor(pair.y * 19u + pair.x * 7u), 1.0), nrmPacked); }
+  if (debugMode == 2u) { return ResolveMRT(vec4f(N * 0.5 + 0.5, 1.0), nrmPacked); }
+  if (debugMode == 3u) { return ResolveMRT(vec4f(mix(albedo, array<vec3f, 3>(vec3f(1, 0.35, 0.2), vec3f(0.2, 0.9, 0.3), vec3f(0.2, 0.5, 1))[cascadeLayer], 0.45), 1.0), nrmPacked); }
+  if (debugMode == 4u) { return ResolveMRT(vec4f(mix(albedo, array<vec3f, 3>(vec3f(0.14, 0.9, 0.38), vec3f(0.98, 0.8, 0.14), vec3f(0.98, 0.32, 0.12))[min(cl.extra.z, 2u)], 0.62), 1.0), nrmPacked); }
   let V = (frame.camPosTime.xyz - worldPos) / max(viewDist, 1e-4);
   let L = normalize(frame.sunDirInt.xyz);
   var radiance = evalGgxBrdf(N, V, L, albedo, roughness, metallic) * frame.sunColorAmb.rgb * frame.sunDirInt.w * sampleShadowPcf(worldPos, N, L, cascadeLayer, fragCoord.xy);
@@ -730,6 +758,17 @@ fn resolve_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
   let fogT = clamp((viewDist - 135.0) / 400.0, 0.0, 0.85);
   radiance = mix(radiance, evalProceduralSky(-V), fogT * fogT);
   // HDR alpha: diffuse albedo luminance after fog, read by the GI pass
-  return select(vec4f(acesToSrgb(radiance), 1.0), vec4f(radiance, dot(albedo, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - metallic) * (1.0 - fogT * fogT)), hdrOut);
+  let colOut = select(vec4f(acesToSrgb(radiance), 1.0), vec4f(radiance, dot(albedo, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - metallic) * (1.0 - fogT * fogT)), hdrOut);
+  return ResolveMRT(colOut, nrmPacked);
+}
+
+@fragment
+fn resolve_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
+  return evalResolveCore(fragCoord).color;
+}
+
+@fragment
+fn resolve_mrt_fs(@builtin(position) fragCoord: vec4f) -> ResolveMRT {
+  return evalResolveCore(fragCoord);
 }
 `;

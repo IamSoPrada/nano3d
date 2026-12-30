@@ -14,3 +14,4 @@ export { GIPlugin } from './gi.js';
 export { QualityPlugin } from './quality.js';
 export { TAAPlugin } from './taa.js';
 export { ClusteredLightsPlugin } from './clustered-lights.js';
+export { SSRPlugin } from './ssr.js';

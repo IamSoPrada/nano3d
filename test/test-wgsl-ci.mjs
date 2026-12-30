@@ -713,6 +713,114 @@ const IN_PAGE_AUDIT = `(async () => {
     }
   }
 
+  // Stage 6: SSRPlugin tile-culls 8x8 reflective tiles, skips dry frames, reflects previous HDR <= 14.0, and preserves HDR alpha
+  {
+    if (!mod.SSRPlugin) {
+      errors.push('SSRPlugin not exported from Modern Pack');
+    } else {
+      const ssr3 = await eng3.use(new mod.SSRPlugin());
+      if (!eng3.renderer.normalTex) {
+        errors.push('requiresNormals did not allocate renderer.normalTex');
+      }
+      const readSsrTiles = async () => {
+        const b = dev3.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+        const enc = dev3.createCommandEncoder();
+        enc.copyBufferToBuffer(ssr3.indirectArgsBuf, 0, b, 0, 16);
+        dev3.queue.submit([enc.finish()]);
+        await b.mapAsync(GPUMapMode.READ);
+        const cnt = new Uint32Array(b.getMappedRange())[1];
+        b.unmap(); b.destroy();
+        return cnt;
+      };
+
+      eng3.renderer.sunIntensity = 1.0;
+      eng3.renderer.ambientIntensity = 0.2;
+      eng3.camera.position.set([80, 2.0, 5.5]);
+      eng3.camera.target.set([80, 0.4, -2.0]);
+      const dryFloor = eng3.spawn(whiteMesh, { position: [80, 0, 0], scale: 3.0, castShadow: false });
+      const neonWall = eng3.spawn(whiteMesh, {
+        position: [80, 2.0, -3.2], euler: [Math.PI / 2, 0, 0], scale: 1.5,
+        material: eng3.renderer.addMaterial({ ...plain, baseColor: [0, 0, 0, 1], emissive: [40, 0.5, 0.5] }, []),
+        castShadow: false,
+      });
+
+      // Dry state (wetness = 0, no reflective materials): SSR pass must skip completely
+      ssr3.wetness = 0;
+      ssr3.allowDryClearcoat = false;
+      eng3.step(0.016);
+      if (ssr3.lastActive !== false) {
+        errors.push('SSRPlugin did not skip pass when dry (wetness=0)');
+      }
+
+      // Wet state (wetness = 1), but matte mesh has reflWeight=0: tile-cull compute must emit 0 active tiles!
+      ssr3.wetness = 1;
+      eng3.step(0.016);
+      const matteTiles = await readSsrTiles();
+      if (matteTiles !== 0) {
+        errors.push('SSRPlugin tile cull emitted active tiles on matte mesh with reflWeight=0: ' + matteTiles);
+      }
+      const readFloorPx = async (frames = 1) => {
+        for (let i = 0; i < frames; i++) eng3.step(0.016);
+        const buf = dev3.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+        const enc = dev3.createCommandEncoder();
+        enc.copyTextureToBuffer({ texture: eng3.renderer.hdrTex, origin: [80, 94] }, { buffer: buf, bytesPerRow: 256 }, [1, 1]);
+        dev3.queue.submit([enc.finish()]);
+        await buf.mapAsync(GPUMapMode.READ);
+        const px = [...new Uint16Array(buf.getMappedRange()).slice(0, 4)].map(half);
+        buf.unmap(); buf.destroy();
+        return px;
+      };
+      const baseFloorPx = await readFloorPx(1);
+
+      // Now write reflective puddle normal (upward +Y, rough=0.06, reflWeight=0.82) on lower half of screen via custom road-like pass
+      const wetRoadPipe = await dev3.createRenderPipelineAsync({
+        layout: 'auto',
+        vertex: {
+          module: dev3.createShaderModule({ code: '@vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{let p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,0.15));return vec4f(p[i],0.5,1);}' }),
+          entryPoint: 'vs',
+        },
+        fragment: {
+          module: dev3.createShaderModule({ code: '@fragment fn fs()->@location(0) vec4f{return vec4f(128.0/255.0,128.0/255.0,0.06,0.82);}' }),
+          entryPoint: 'fs',
+          targets: [{ format: 'rgba8unorm' }],
+        },
+        primitive: { topology: 'triangle-list' },
+      });
+      const fakeWetMask = {
+        enabled: true,
+        onAfterOpaque(enc) {
+          if (!this.enabled) return;
+          const rp = enc.beginRenderPass({
+            colorAttachments: [{ view: eng3.renderer.normalTex.createView(), loadOp: 'load', storeOp: 'store' }],
+          });
+          rp.setPipeline(wetRoadPipe); rp.draw(3); rp.end();
+        },
+      };
+      // Insert fakeWetMask BEFORE ssr3 in plugins list so ssr3 sees its normalTex output
+      const ssrIdx = eng3.renderer.plugins.indexOf(ssr3);
+      eng3.renderer.plugins.splice(ssrIdx, 0, fakeWetMask);
+
+      const reflPx = await readFloorPx(3);
+      const activeTiles = await readSsrTiles();
+      const totalTiles = Math.ceil(eng3.renderer.renderW / 8) * Math.ceil(eng3.renderer.renderH / 8);
+      if (!(activeTiles > 0 && activeTiles < totalTiles)) {
+        errors.push('SSRPlugin expected partial 8x8 tile culling (0 < ' + activeTiles + ' < ' + totalTiles + ')');
+      }
+      if (!(reflPx[0] > baseFloorPx[0] + 0.35 && reflPx[0] <= 14.5)) {
+        errors.push('SSRPlugin did not reflect red emissive wall onto wet floor: before=' + baseFloorPx[0].toFixed(3) + ', after=' + reflPx[0].toFixed(3));
+      }
+      if (Math.abs(reflPx[3] - baseFloorPx[3]) > 0.01) {
+        errors.push('SSRPlugin corrupted HDR alpha needed by GI: before=' + baseFloorPx[3].toFixed(3) + ', after=' + reflPx[3].toFixed(3));
+      }
+
+      fakeWetMask.enabled = false;
+      eng3.renderer.plugins.splice(eng3.renderer.plugins.indexOf(fakeWetMask), 1);
+      ssr3.wetness = 0;
+      eng3.scene.despawn(dryFloor);
+      eng3.scene.despawn(neonWall);
+    }
+  }
+
   eng3.step(0.016);
   await dev3.queue.onSubmittedWorkDone();
 
@@ -729,6 +837,7 @@ const IN_PAGE_AUDIT = `(async () => {
     await eRaw.use(new rawMod.TransparentPlugin({ maxClusters: 64 }));
     await eRaw.use(new rawMod.ParticlePlugin({ maxParticles: 64 }));
     await eRaw.use(new rawMod.ImpostorPlugin({ grid: 4, atlasSize: 128, maxSlots: 1, maxInstances: 8 }));
+    await eRaw.use(new rawMod.SSRPlugin());
     await eRaw.use(new rawMod.GIPlugin({ fastMode: true }));
     await eRaw.use(new rawMod.TAAPlugin());
     await eRaw.use(new rawMod.PostFXPlugin({ fastMode: true }));

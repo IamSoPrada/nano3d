@@ -23,6 +23,7 @@ import {
   GIPlugin,
   TAAPlugin,
   ClusteredLightsPlugin,
+  SSRPlugin,
   PostFXPlugin,
   QualityPlugin,
   Audio3D,
@@ -34,10 +35,11 @@ import {
 } from './world-data.mjs';
 import { PlayerVehicle, TrafficSystem } from './vehicle.js';
 import { RacingAudio } from './audio-engine.js';
-import { SkyAtmospherePlugin } from './sky-atmosphere.js';
+import { SkyAtmospherePlugin, SKY_PRESETS } from './sky-atmosphere.js';
 import { TerrainRoadPlugin } from './terrain-road.js';
 import { GrassFieldPlugin } from './grass-field.js';
 import { OceanWaterPlugin } from './ocean-water.js';
+import { WeatherSystem } from './weather.js';
 
 const TIME_PRESETS = [
   {
@@ -356,10 +358,24 @@ async function main() {
   await engine.use(new CSMPlugin({ mapSize: 1536, splits: [22, 76, 210] }));
   const clusteredLights = await engine.use(new ClusteredLightsPlugin({ maxLights: 2048 }));
   const impostors = await engine.use(new ImpostorPlugin({ grid: 8, atlasSize: 1024, maxSlots: 14 }));
+  const weather = new WeatherSystem('auto');
   const terrainRoad = await engine.use(new TerrainRoadPlugin('sunset'));
   const grassField = await engine.use(new GrassFieldPlugin());
   const skyPlugin = await engine.use(new SkyAtmospherePlugin('sunset'));
   const oceanWater = await engine.use(new OceanWaterPlugin('sunset'));
+  const ssrPlugin = await engine.use(new SSRPlugin({
+    maxSteps: 28,
+    maxRadiance: 14.0,
+    wetness: weather.wetness,
+  }));
+  const syncWeatherToPlugins = () => {
+    const ws = weather.getState();
+    const ssrOn = ssrPlugin.enabled && ws.wetness > 0.005;
+    terrainRoad.setWetness(ws.filmWetness, ws.puddleWetness, ssrOn);
+    ssrPlugin.wetness = ws.wetness;
+    return ws;
+  };
+  syncWeatherToPlugins();
   await engine.use(new TransparentPlugin({ maxClusters: 32768 }));
   const particles = await engine.use(new ParticlePlugin({ maxParticles: 8192 }));
   const giPlugin = await engine.use(new GIPlugin({
@@ -668,6 +684,9 @@ async function main() {
     skyPlugin.setPreset(tp.id);
     terrainRoad.setPreset(tp.id);
     oceanWater.setPreset(tp.id);
+    const sp = SKY_PRESETS[tp.id] || SKY_PRESETS.sunset;
+    ssrPlugin.setSkyColors(sp.zenith, sp.horizon, sp.sunGlow);
+    syncWeatherToPlugins();
     for (const li of neonArchLightIndices) {
       if (engine.renderer.lights[li]) engine.renderer.lights[li].intensity = 24 * tp.neonBoost;
     }
@@ -845,11 +864,23 @@ async function main() {
     populateWorldProps(currentDensity);
     showBanner(`Мир: ${engine.scene.count.toLocaleString('ru-RU')} объектов`, 'QEM Cluster-LOD + 8×8 Impostors', 1.8);
   });
+  const setWeather = (name, opts = {}) => {
+    const st = weather.setWeather(name, opts);
+    const sel = $('optWeather');
+    if (sel && sel.value !== st.mode) sel.value = st.mode;
+    syncWeatherToPlugins();
+    taaPlugin.resetHistory();
+    if (opts.notify) {
+      showBanner(`Погода: ${st.label}`, `Влажность дороги ${Math.round(st.wetness * 100)}%`, 1.7);
+    }
+    return st;
+  };
+
   $('optGI').addEventListener('change', (e) => { giPlugin.enabled = e.target.checked; });
   $('optBloom').addEventListener('change', (e) => { postfx.bloom = e.target.checked; });
   $('optGTAO').addEventListener('change', (e) => { postfx.gtao = e.target.checked; postfx.contactShadows = e.target.checked; });
   $('optGrass')?.addEventListener('change', (e) => { grassField.enabled = e.target.checked; });
-  $('optPuddles')?.addEventListener('change', (e) => { terrainRoad.setPuddlesEnabled(e.target.checked); });
+  $('optWeather')?.addEventListener('change', (e) => { setWeather(e.target.value, { instant: false, notify: true }); });
   $('optOcean')?.addEventListener('change', (e) => { oceanWater.enabled = e.target.checked; });
   $('optDebug').addEventListener('change', (e) => { engine.renderer.debugMode = Number(e.target.value) || 0; });
   // Quality presets & Adaptive DRS controls powered by `@iamsopradayou/nano3d/quality`
@@ -928,6 +959,8 @@ async function main() {
     };
 
     traffic.step(dt);
+    weather.step(dt);
+    syncWeatherToPlugins();
     car.step(dt, ctrl, traffic.cars);
     car.syncSceneEntities(engine.scene, carIds);
     grassField.setCarState(car.x, car.y, car.z, car.vx, car.vz);
@@ -1159,8 +1192,9 @@ async function main() {
   });
 
   window.__NANO_HORIZON__ = {
-    engine, car, traffic, raceState, terrainRoad, grassField, skyPlugin, oceanWater, giPlugin, taaPlugin, postfx, qualityPlugin, impostors, particles, inspector, compressor, garageCars, racingAudio,
+    engine, car, traffic, raceState, weather, terrainRoad, grassField, skyPlugin, oceanWater, ssrPlugin, giPlugin, taaPlugin, postfx, qualityPlugin, impostors, particles, inspector, compressor, garageCars, racingAudio,
     applyTimePreset,
+    setWeather,
     applyHighOptimization,
     setQualityPreset,
     setAdaptiveDRS,

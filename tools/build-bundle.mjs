@@ -17,7 +17,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST_DIR = path.join(ROOT, 'dist');
 
 /** KB gzip. `budget` is the approved size, raised together with the feature that needs it. `ceiling` keeps both bundles below the smallest three.js scene (133 KB). */
-export const SIZE_LIMITS = { core: { budget: 28, ceiling: 75 }, modern: { budget: 63, ceiling: 130 } };
+export const SIZE_LIMITS = { core: { budget: 28, ceiling: 75 }, modern: { budget: 67, ceiling: 130 } };
 
 /** Returns one message per bundle that is too big. */
 export function sizeErrors(sizes, limits = SIZE_LIMITS) {
@@ -145,7 +145,7 @@ function squeezeWgslPlugin() {
         if (args.path.endsWith('shaders.wgsl.js')) {
           const mod = await import(`${args.path}?t=${Date.now()}`);
           const out = Object.entries(mod)
-            .map(([k, v]) => `export const ${k}=${JSON.stringify(squeezeWgslStr(v))};`)
+            .map(([k, v]) => `export const ${k}=${JSON.stringify(squeezeWgslStr(v, !k.startsWith('WGSL_')))};`)
             .join('\n');
           return { contents: out, loader: 'js' };
         }
@@ -195,7 +195,7 @@ export async function buildBundle() {
 
   // Measure individual standalone module sizes (pure incremental cost)
   const moduleSizes = {};
-  for (const mod of ['csm.js', 'transparent.js', 'particles.js', 'postfx.js', 'physics.js', 'audio.js', 'gpu-compress.js', 'impostor.js', 'gi.js', 'quality.js', 'taa.js', 'clustered-lights.js', 'inspector.js']) {
+  for (const mod of ['csm.js', 'transparent.js', 'particles.js', 'postfx.js', 'physics.js', 'audio.js', 'gpu-compress.js', 'impostor.js', 'gi.js', 'quality.js', 'taa.js', 'clustered-lights.js', 'ssr.js', 'inspector.js']) {
     const res = await esbuild.build({
       entryPoints: [path.join(ROOT, 'src', 'modules', mod)],
       bundle: false, minify: true, mangleProps: /^_/, legalComments: 'none', write: false,

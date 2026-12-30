@@ -95,6 +95,10 @@
       "types": "./types/modules.d.ts",
       "import": "./src/modules/clustered-lights.js"
     },
+    "./ssr": {
+      "types": "./types/modules.d.ts",
+      "import": "./src/modules/ssr.js"
+    },
     "./inspector": {
       "types": "./types/modules.d.ts",
       "import": "./src/modules/inspector.js"

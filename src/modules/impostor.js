@@ -243,8 +243,12 @@ fn acesFilm(x: vec3f) -> vec3f {
   return select(1.055 * pow(a, vec3f(1.0 / 2.4)) - 0.055, a * 12.92, a <= vec3f(0.0031308));
 }
 
-@fragment
-fn imp_fs(inp: ImpOut) -> @location(0) vec4f {
+struct ImpMRT {
+  @location(0) color: vec4f,
+  @location(1) normal: vec4f,
+}
+
+fn evalImpostorPixel(inp: ImpOut) -> vec4f {
   let invG = gridParam.y;
   let padUV = clamp(inp.localUV, vec2f(0.01), vec2f(0.99));
   let uv0 = (inp.cell01.xy + padUV) * invG;
@@ -300,6 +304,16 @@ fn imp_fs(inp: ImpOut) -> @location(0) vec4f {
   // shade metal as a diffuse surface, and their alpha matches that
   return select(vec4f(acesFilm(col), 1.0), vec4f(col, dot(albLin, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - fogAmt * fogAmt)), hdrLinear);
 }
+
+@fragment
+fn imp_fs(inp: ImpOut) -> @location(0) vec4f {
+  return evalImpostorPixel(inp);
+}
+
+@fragment
+fn imp_mrt_fs(inp: ImpOut) -> ImpMRT {
+  return ImpMRT(evalImpostorPixel(inp), vec4f(128.0 / 255.0, 128.0 / 255.0, 1.0, 0.0));
+}
 `;
 
 function hemiOctDecode(u, v) {
@@ -352,15 +366,19 @@ export class ImpostorPlugin {
       mkMod('impDraw', SHADER_IMP_DRAW),
     ]);
 
-    const mkDraw = (format) => d.createRenderPipelineAsync({
+    const mkDraw = (format, mrt = false) => d.createRenderPipelineAsync({
       layout: 'auto',
       vertex: { module: mDraw, entryPoint: 'imp_vs' },
-      fragment: { module: mDraw, entryPoint: 'imp_fs', targets: [{ format }] },
+      fragment: {
+        module: mDraw,
+        entryPoint: mrt ? 'imp_mrt_fs' : 'imp_fs',
+        targets: mrt ? [{ format }, { format: 'rgba8unorm' }] : [{ format }],
+      },
       primitive: { topology: 'triangle-list' },
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
     });
 
-    [this.pBake, this.pCull, this.pDrawSdr, this.pDrawHdr] = await Promise.all([
+    [this.pBake, this.pCull, this.pDrawSdr, this.pDrawHdr, this.pDrawHdrNrm] = await Promise.all([
       d.createRenderPipelineAsync({
         layout: 'auto',
         vertex: { module: mBake, entryPoint: 'bake_vs' },
@@ -371,6 +389,7 @@ export class ImpostorPlugin {
       d.createComputePipelineAsync({ layout: 'auto', compute: { module: mCull, entryPoint: 'imp_cull_cs' } }),
       mkDraw(this.r.format),
       mkDraw('rgba16float'),
+      mkDraw('rgba16float', true),
     ]);
 
     const atlasEntries = [
@@ -380,6 +399,7 @@ export class ImpostorPlugin {
     ];
     this.bgDrawTexSdr = this.r._bg(this.pDrawSdr, 1, atlasEntries);
     this.bgDrawTexHdr = this.r._bg(this.pDrawHdr, 1, atlasEntries);
+    this.bgDrawTexHdrNrm = this.r._bg(this.pDrawHdrNrm, 1, atlasEntries);
     this.onTextureArrayRebuilt();
     this.onMegaRebuilt();
   }
@@ -402,6 +422,7 @@ export class ImpostorPlugin {
     const drawGeo = [[0, r.frameUbo], [1, r.instanceBuf], [2, r.meshMetaBuf], [3, this.impQueue], [4, this.gridUbo]];
     this.bgDrawGeoSdr = r._bg(this.pDrawSdr, 0, drawGeo);
     this.bgDrawGeoHdr = r._bg(this.pDrawHdr, 0, drawGeo);
+    this.bgDrawGeoHdrNrm = r._bg(this.pDrawHdrNrm, 0, drawGeo);
     this.bgBakeGeo = r._bg(this.pBake, 0, [
       [0, this.bakeUbo], [1, r.megaPhysBuf], [2, r.megaCornerBuf], [3, r.megaIndexBuf], [4, r.clusterBuf],
     ]);
@@ -525,13 +546,20 @@ export class ImpostorPlugin {
 
     // 2. Render all visible Octahedral 3D Impostors in 1 single drawIndirect over Reverse-Z depth!
     const hdr = this.r.hdrMode;
+    const useNrm = hdr && this.r.normalMode && this.r.normalTex;
+    if (useNrm && this._boundNrm !== this.r.normalTex) {
+      this._nrmView = this.r.normalTex.createView();
+      this._boundNrm = this.r.normalTex;
+    }
     const rp = enc.beginRenderPass({
-      colorAttachments: [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
+      colorAttachments: useNrm
+        ? [{ view: targetView, loadOp: 'load', storeOp: 'store' }, { view: this._nrmView, loadOp: 'load', storeOp: 'store' }]
+        : [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
       depthStencilAttachment: { view: this._depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
     });
-    rp.setPipeline(hdr ? this.pDrawHdr : this.pDrawSdr);
-    rp.setBindGroup(0, hdr ? this.bgDrawGeoHdr : this.bgDrawGeoSdr);
-    rp.setBindGroup(1, hdr ? this.bgDrawTexHdr : this.bgDrawTexSdr);
+    rp.setPipeline(useNrm ? this.pDrawHdrNrm : (hdr ? this.pDrawHdr : this.pDrawSdr));
+    rp.setBindGroup(0, useNrm ? this.bgDrawGeoHdrNrm : (hdr ? this.bgDrawGeoHdr : this.bgDrawGeoSdr));
+    rp.setBindGroup(1, useNrm ? this.bgDrawTexHdrNrm : (hdr ? this.bgDrawTexHdr : this.bgDrawTexSdr));
     rp.drawIndirect(this.impArgs, 0);
     rp.end();
   }

@@ -33,6 +33,8 @@ export class WebGPURenderer {
     this.lodErrorPx = opts.lodErrorPx ?? 2.0;
     this.debugMode = 0;
     this.hdrMode = false;
+    this.normalMode = false;
+    this.normalTex = null;
     this.dxt5nm = false;
     this.texFormat = FMT_RGBA;
     this.texCompressor = null;
@@ -185,10 +187,14 @@ export class WebGPURenderer {
       primitive: primBack,
       depthStencil: { format: FMT_DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
     });
-    const mkRes = (format) => d.createRenderPipelineAsync({
+    const mkRes = (format, mrt = false) => d.createRenderPipelineAsync({
       layout: 'auto',
       vertex: { module: mod, entryPoint: 'resolve_vs' },
-      fragment: { module: mod, entryPoint: 'resolve_fs', targets: [{ format }] },
+      fragment: {
+        module: mod,
+        entryPoint: mrt ? 'resolve_mrt_fs' : 'resolve_fs',
+        targets: mrt ? [{ format }, { format: 'rgba8unorm' }] : [{ format }],
+      },
       primitive: { topology: 'triangle-list' },
     });
     const shDepth = { format: FMT_DEPTH, depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 1.5 };
@@ -196,7 +202,7 @@ export class WebGPURenderer {
     [
       this._pInstCull, this._pPrepP1, this._pPrepP2, this._pClP1, this._pClP2, this._pShCull,
       this._pHizCopy, this._pHizRed, this._pMipGen, this._pVis, this._pVisMask, this._pShadow, this._pShadowMask,
-      this._pResolveSdr, this._pResolveHdr,
+      this._pResolveSdr, this._pResolveHdr, this._pResolveHdrNrm,
     ] = await Promise.all([
       ...[
         'instance_cull_cs', 'prepare_p1_cs', 'prepare_p2_cs', 'cluster_cull_p1_cs', 'cluster_cull_p2_cs',
@@ -216,7 +222,7 @@ export class WebGPURenderer {
         primitive: { topology: 'triangle-list', cullMode: 'none', frontFace: 'ccw' },
         depthStencil: shDepth,
       }),
-      mkRes(this.format), mkRes(FMT_HDR),
+      mkRes(this.format), mkRes(FMT_HDR), mkRes(FMT_HDR, true),
     ]);
     this._pResolve = this._pResolveSdr;
 
@@ -240,9 +246,26 @@ export class WebGPURenderer {
 
   attachPlugin(plugin) {
     this.plugins.push(plugin);
-    if (plugin.requiresHDR) {
+    let needRebuild = false;
+    if (plugin.requiresNormals && !this.normalMode) {
+      this.normalMode = true;
       this.hdrMode = true;
-      this._pResolve = this._pResolveHdr;
+      if (this.allocW && this.allocH) {
+        this.normalTex?.destroy();
+        this.normalTex = this.device.createTexture({
+          size: [this.allocW, this.allocH],
+          format: 'rgba8unorm',
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
+        });
+      }
+      needRebuild = true;
+    }
+    if (plugin.requiresHDR && !this.hdrMode) {
+      this.hdrMode = true;
+      needRebuild = true;
+    }
+    if (needRebuild) {
+      this._pResolve = this.normalMode ? this._pResolveHdrNrm : (this.hdrMode ? this._pResolveHdr : this._pResolveSdr);
       this._rebuildScreenBindGroups();
       this._rebuildMegaBindGroups();
     }
@@ -328,13 +351,14 @@ export class WebGPURenderer {
     this.allocW = w; this.allocH = h;
     this.canvas.width = w; this.canvas.height = h;
 
-    for (const t of [this.depthTex, this.visTex, this.hizTex, this.hdrTex]) t?.destroy();
+    for (const t of [this.depthTex, this.visTex, this.hizTex, this.hdrTex, this.normalTex]) t?.destroy();
 
     const d = this.device, T = GPUTextureUsage, TA = T.RENDER_ATTACHMENT | T.TEXTURE_BINDING;
     const u = (size, format, usage = TA) => d.createTexture({ size, format, usage });
     this.depthTex = u([w, h], FMT_DEPTH);
     this.visTex = u([w, h], 'r32uint');
     this.hdrTex = u([w, h], FMT_HDR, TA | T.STORAGE_BINDING | T.COPY_SRC);
+    this.normalTex = this.normalMode ? u([w, h], 'rgba8unorm', TA | T.COPY_SRC) : null;
 
     const maxHizW = Math.max(2, 1 << lg2(Math.max(2, w >> 1)));
     const maxHizH = Math.max(2, 1 << lg2(Math.max(2, h >> 1)));
@@ -366,6 +390,7 @@ export class WebGPURenderer {
     this._dv = this._v(this.depthTex);
     this._vv = this._v(this.visTex);
     this._hv = this._v(this.hdrTex);
+    this._nv = this.normalTex ? this._v(this.normalTex) : null;
     this._bgHizCopy = this._bg(this._pHizCopy, 0, [this._dv, hm(0)]);
     this._bgHizReduce = [];
     for (let m = 1; m < this._hizMaxMips; m++) this._bgHizReduce.push(this._bg(this._pHizRed, 0, [hm(m - 1), hm(m)]));
@@ -804,9 +829,10 @@ export class WebGPURenderer {
     const colorTargetView = this.hdrMode ? this._hv : swapView;
     const hasPostFX = this.plugins.some((p) => p.onPostProcess);
     {
-      const rp = enc.beginRenderPass({
-        colorAttachments: [cAtt(colorTargetView, { r: 0.05, g: 0.07, b: 0.1, a: 1 })],
-      });
+      const cols = this.normalMode && this._nv
+        ? [cAtt(colorTargetView, { r: 0.05, g: 0.07, b: 0.1, a: 1 }), cAtt(this._nv, { r: 128 / 255, g: 128 / 255, b: 1, a: 0 })]
+        : [cAtt(colorTargetView, { r: 0.05, g: 0.07, b: 0.1, a: 1 })];
+      const rp = enc.beginRenderPass({ colorAttachments: cols });
       setVp(rp);
       rp.setPipeline(this._pResolve);
       rp.setBindGroup(0, this._bgResolveGeo);
@@ -900,6 +926,6 @@ export class WebGPURenderer {
 
   dispose() {
     this._disposed = true;
-    for (const x of [this.depthTex, this.prevInstanceBuf, this._dummyClusterBuf, this.visTex, this.hizTex, this.hdrTex, this.texArray, this.shadowTex, this.device]) x?.destroy();
+    for (const x of [this.depthTex, this.normalTex, this.prevInstanceBuf, this._dummyClusterBuf, this.visTex, this.hizTex, this.hdrTex, this.texArray, this.shadowTex, this.device]) x?.destroy();
   }
 }

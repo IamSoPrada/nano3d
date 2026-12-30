@@ -280,6 +280,8 @@ export interface EngineStats extends RendererStats {
 
 export interface Nano3DPlugin {
   requiresHDR?: boolean;
+  requiresNormals?: boolean;
+  requiresMotion?: boolean;
   init?(engine: Nano3D): Promise<void> | void;
   onResize?(renderW: number, renderH: number, width: number, height: number): void;
   onMegaRebuilt?(): void;
@@ -390,6 +392,8 @@ export declare class WebGPURenderer {
   lodErrorPx: number;
   debugMode: number;
   hdrMode: boolean;
+  normalMode: boolean;
+  normalTex: GPUTexture | null;
   dxt5nm: boolean;
   texFormat: string;
   supportsBC: boolean;

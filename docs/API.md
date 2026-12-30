@@ -126,6 +126,14 @@ engine.addPointLight([10, 8.85, -20], [1.0, 0.68, 0.36], 950, 46, {
 });
 ```
 
+### `SSRPlugin` (`@iamsopradayou/nano3d/ssr`)
+Tile-culled (`8×8` compute + `drawIndirect`) screen-space reflections reading `renderer.normalTex` (`requiresNormals: true`) and reprojected previous-frame linear HDR (`TAAPlugin.outputTex`), with 28-step geometric ray marching (`×1.21` up to `9 m`), radiance clamped `<= 14.0`, smooth screen-edge fade to analytical sky, complete pass skip when dry, and RGB-only `writeMask` preserving HDR alpha for `GIPlugin`:
+```js
+import { SSRPlugin } from '@iamsopradayou/nano3d/ssr';
+const ssr = await engine.use(new SSRPlugin({ maxSteps: 28, maxRadiance: 14.0, wetness: 1.0 }));
+ssr.wetness = 0.0; // dry weather: skips SSR compute & indirect draw passes completely
+```
+
 ### `PostFXPlugin` (`@iamsopradayou/nano3d/postfx`)
 Half-res Reverse-Z GTAO + 5-step Screen-Space Contact Shadows + 4-level Dual-Kawase HDR Bloom + AgX Punchy / ACES + FXAA (`postfx.setFastMode(true)` switches GTAO & contact shadows to fast HiDPI mode):
 ```js

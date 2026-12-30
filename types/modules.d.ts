@@ -346,6 +346,40 @@ export declare class ClusteredLightsPlugin implements Nano3DPlugin {
   dispose(): void;
 }
 
+export interface SSROptions {
+  enabled?: boolean;
+  maxSteps?: number;
+  stepGrow?: number;
+  maxStep?: number;
+  maxDist?: number;
+  maxRadiance?: number;
+  minReflThreshold?: number;
+  wetness?: number;
+  allowDryClearcoat?: boolean;
+  skyZenith?: number[] | Float32Array;
+  skyHorizon?: number[] | Float32Array;
+  skyGlow?: number[] | Float32Array;
+}
+export declare class SSRPlugin implements Nano3DPlugin {
+  enabled: boolean;
+  requiresHDR: true;
+  requiresNormals: true;
+  maxSteps: number;
+  stepGrow: number;
+  maxStep: number;
+  maxDist: number;
+  maxRadiance: number;
+  minReflThreshold: number;
+  wetness: number;
+  allowDryClearcoat: boolean;
+  lastActive: boolean;
+  indirectArgsBuf: GPUBuffer | null;
+  constructor(opts?: SSROptions);
+  init(engine: Nano3D): Promise<void>;
+  setSkyColors(zenith?: ArrayLike<number>, horizon?: ArrayLike<number>, sunGlow?: ArrayLike<number>): void;
+  dispose(): void;
+}
+
 export interface InspectorOptions {
   open?: boolean;
   hotkey?: string;
