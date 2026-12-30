@@ -7,6 +7,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from '../src/converter/cli-entry.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT || 4173);
@@ -77,7 +78,7 @@ export function startServer(port = PORT, opts = {}) {
   });
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const racingMode = process.argv.includes('--racing');
   const defaultRoute = racingMode ? '/examples/open-world-racing/index.html' : '/demo/index.html';
   const server = await startServer(PORT, { defaultRoute });

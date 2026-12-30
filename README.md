@@ -1,6 +1,6 @@
 # Nano3D — Zero-WASM WebGPU 3D Game Engine
 
-> **21.98 KB gzip** micro-kernel · **0 bytes WASM** · **50,000+ objects at 60 FPS** · **4×–8× less VRAM** · **100% GPU-driven Visibility Buffer** · **AOT `glTF/GLB/OBJ → .n3d` compiler**
+> **25.70 KB gzip** micro-kernel · **0 bytes WASM** · **50,000+ objects at 60 FPS** · **4×–8× less VRAM** · **100% GPU-driven Visibility Buffer** · **AOT `glTF/GLB/OBJ → .n3d` compiler**
 
 [Русская версия документации (Russian Docs)](./docs/README.ru.md) · [Full Benchmarks vs Three.js](./docs/BENCHMARKS.md) · [API Reference](./docs/API.md) · [Model Converter Guide](./docs/CONVERTER.md) · [`.n3d` Binary Spec](./spec/n3d-format.md)
 
@@ -20,11 +20,11 @@ All numbers below were measured on real **Google Chrome (Apple Silicon Metal Web
 
 | Package / Payload | **Nano3D Core** | **Nano3D Full Modern Pack** *(all 10 runtime modules)* | **Three.js WebGL + GLTF** (`r188`) | **Three.js WebGPU + GLTF** (`r188`) |
 |---|---:|---:|---:|---:|
-| **Engine JS (gzip)** | **21.97 KB** | **47.14 KB** | 203.06 KB *(9.2× larger)* | 322.69 KB *(**14.7× / 6.9× larger**)* |
-| **Engine JS (brotli)** | **19.37 KB** | **38.86 KB** | — | — |
+| **Engine JS (gzip)** | **25.70 KB** | **51.12 KB** | 203.06 KB *(7.9× larger)* | 322.69 KB *(**12.6× / 6.3× larger**)* |
+| **Engine JS (brotli)** | **22.72 KB** | **42.60 KB** | — | — |
 | **WASM Decoders (Draco/Basis)** | **0 B** | **0 B** | +150–450 KB *(when using Draco/KTX2)* | +150–450 KB *(when using Draco/KTX2)* |
-| **Scene Assets** *(6 meshes × 3 LODs + 14 × 512² PBR + 2 anims)* | **116.93 KB** (`.n3d`) | **116.93 KB** (`.n3d`) | 1,021.5 KB raw / 808.0 KB gz (uncompressed `.glb`) | 1,021.5 KB raw / 808.0 KB gz (uncompressed `.glb`) |
-| **Total Game Download (gzip)** | **138.9 KB** | **162.7 KB** | **1,011.1 KB** *(6.2×–7.3× larger)* | **1,130.7 KB** *(**6.9×–8.1× larger**)* |
+| **Scene Assets** *(6 meshes × 3 LODs + 14 × 512² PBR + 2 anims)* | **118.48 KB** (`.n3d`) | **118.48 KB** (`.n3d`) | 1,021.5 KB raw / 808.0 KB gz (uncompressed `.glb`) | 1,021.5 KB raw / 808.0 KB gz (uncompressed `.glb`) |
+| **Total Game Download (gzip)** | **144.2 KB** | **169.6 KB** | **1,011.1 KB** *(6.0×–7.0× larger)* | **1,130.7 KB** *(**6.7×–7.8× larger**)* |
 
 ### 2. Live Chrome Scaling: 2,000 → 50,044 Objects at 60 FPS
 
@@ -46,7 +46,7 @@ Measured on Apple Metal WebGPU across all 14 × `512²` full mip-chain textures 
 | Format | VRAM (14 maps) | VRAM Reduction | Hardware-Decoded PSNR (avg / min) | Module Cost |
 |---|---:|---:|---:|---:|
 | Uncompressed `rgba8unorm` | 18.67 MB | 1.0× | Reference | — |
-| **`bc3-rgba-unorm`** *(Desktop + DXT5nm normals)* | **4.67 MB** | **4.00× less VRAM** (−14.0 MB) | **42.21 dB / 36.82 dB** *(foliage 48.48 dB)* | **5.14 KB gz** *(0 B WASM)* |
+| **`bc3-rgba-unorm`** *(Desktop + DXT5nm normals)* | **4.67 MB** | **4.00× less VRAM** (−14.0 MB) | **42.21 dB / 36.82 dB** *(foliage 48.48 dB)* | **5.15 KB gz** *(0 B WASM)* |
 | **`etc2-rgba8unorm`** *(Mobile Android/iOS + T-Mode)* | **4.67 MB** | **4.00× less VRAM** (−14.0 MB) | **39.85 dB / 35.47 dB** | *(included)* |
 | **`bc1-rgba-unorm`** *(Opaque-only mode)* | **2.33 MB** | **8.01× less VRAM** (−16.33 MB) | **40.93 dB / 34.09 dB** | *(included)* |
 
@@ -68,7 +68,7 @@ Measured on Apple Metal WebGPU across all 14 × `512²` full mip-chain textures 
   <tr>
     <td colspan="2">
       <img src="./docs/images/screenshot-inspector.png" alt="Live GPU Profiler & Scene Inspector (F1)" />
-      <br /><sub><b>Built-In Live GPU Profiler & Scene Inspector (<code>F1</code>, 6.7 KB dev-only module, 0 B in production):</b> Real hardware WebGPU per-pass millisecond timings across all 10 stages, exact VRAM accounting, live lighting/FX sliders with 1-click code export, and <code>Alt+Click</code> entity picker.</sub>
+      <br /><sub><b>Built-In Live GPU Profiler & Scene Inspector (<code>F1</code>, 6.5 KB dev-only module, 0 B in production):</b> Real hardware WebGPU per-pass millisecond timings across all 10 stages, exact VRAM accounting, live lighting/FX sliders with 1-click code export, and <code>Alt+Click</code> entity picker.</sub>
     </td>
   </tr>
 </table>
@@ -77,23 +77,23 @@ Measured on Apple Metal WebGPU across all 14 × `512²` full mip-chain textures 
 
 ## Tree-Shakeable Modular Architecture
 
-Import only the core micro-kernel (`21.98 KB gz`) or compose any combination of modules:
+Import only the core micro-kernel (`25.70 KB gz`) or compose any combination of modules:
 
 | Subpath Import | Export | Standalone Size (gzip / br) | What It Provides |
 |---|---|---:|---|
-| `@iamsopradayou/nano3d` | `createEngine`, `Nano3D`, `SceneSoA`, `Camera`, `Input` | **21.98 / 19.47 KB** | WebGPU Mega-Buffer, Two-Phase Reverse-Z Hi-Z VisBuffer, Analytic GGX PBR, Alpha-Mask, QEM LOD GPU selection, Animation Blending + Upper/Lower Body Masks + Events + Bone Recycling |
+| `@iamsopradayou/nano3d` | `createEngine`, `Nano3D`, `SceneSoA`, `Camera`, `Input` | **25.70 / 22.72 KB** | WebGPU Mega-Buffer, Two-Phase Reverse-Z Hi-Z VisBuffer, Analytic GGX PBR, Alpha-Mask, QEM LOD GPU selection, Animation Blending + Upper/Lower Body Masks + Events + Bone Recycling |
 | `@iamsopradayou/nano3d/csm` | `CSMPlugin` | **0.75 / 0.66 KB** | 3-Cascade texel-snapped Directional Shadow Array (`1536² × 3`) + 8-tap rotated Vogel-disk PCF |
-| `@iamsopradayou/nano3d/quality` | `QualityPlugin` | **1.13 / 1.05 KB** | Retina/HiDPI smart presets (`auto`/`performance`/`balanced`/`ultra`) + Adaptive 60 FPS DRS + plugin `fastMode` broadcast |
+| `@iamsopradayou/nano3d/quality` | `QualityPlugin` | **1.27 / 1.19 KB** | Retina/HiDPI smart presets (`auto`/`performance`/`balanced`/`ultra`) + Adaptive 60 FPS DRS + plugin `fastMode` broadcast |
 | `@iamsopradayou/nano3d/audio` | `Audio3D` | **1.04 / 0.92 KB** | WebAudio 3D HRTF spatial sound + camera listener sync + procedural synth SFX |
-| `@iamsopradayou/nano3d/physics` | `SpatialWorld`, `CapsuleController`, `syncRigidBodiesToSoA` | **0.95 / 0.87 KB** | Zero-WASM 3D character controller (gravity, jump, coyote time, wall slide, auto stair step-up) + Rapier/Jolt bridge |
-| `@iamsopradayou/nano3d/particles` | `ParticlePlugin` | **3.35 / 3.10 KB** | 100% GPU Compute particle system up to 100k live particles (`burst()`, curl swirl, bounce, soft Reverse-Z depth fade, HDR glow) |
-| `@iamsopradayou/nano3d/transparent` | `TransparentPlugin` | **3.49 / 3.20 KB** | Weighted Blended OIT (McGuire & Bavoil) for glass, water, energy shields & skinned holograms — zero CPU sorting |
+| `@iamsopradayou/nano3d/physics` | `SpatialWorld`, `CapsuleController`, `syncRigidBodiesToSoA` | **1.08 / 1.01 KB** | Zero-WASM 3D character controller (gravity, jump, coyote time, wall slide, auto stair step-up) + Rapier/Jolt bridge |
+| `@iamsopradayou/nano3d/particles` | `ParticlePlugin` | **3.67 / 3.36 KB** | 100% GPU Compute particle system up to 100k live particles (`burst()`, curl swirl, bounce, soft Reverse-Z depth fade, HDR glow) |
+| `@iamsopradayou/nano3d/transparent` | `TransparentPlugin` | **3.45 / 3.15 KB** | Weighted Blended OIT (McGuire & Bavoil) for glass, water, energy shields & skinned holograms — zero CPU sorting |
 | `@iamsopradayou/nano3d/gi` | `GIPlugin` | **4.04 / 3.71 KB** | Real-Time 32-bit Visibility-Bitmask SSGI + Temporal Multi-Bounce + 2-pass À-Trous Denoiser + `GI Only` debug view |
-| `@iamsopradayou/nano3d/postfx` | `PostFXPlugin` | **4.77 / 4.32 KB** | Half-res Reverse-Z GTAO + 5-step Screen-Space Contact Shadows + 4-level Dual-Kawase HDR Bloom + AgX Punchy / ACES + FXAA |
-| `@iamsopradayou/nano3d/compress` | `GPUBlockCompressor` | **5.14 / 4.68 KB** | Zero-WASM GPU Compute AVIF → `bc3-rgba-unorm` (with DXT5nm) / `etc2-rgba8unorm` / `bc1-rgba-unorm` (4×–8× less VRAM) |
-| `@iamsopradayou/nano3d/impostor` | `ImpostorPlugin` | **5.25 / 4.84 KB** | Automatic GPU-baked 8×8 Hemi-Octahedral 3D Impostors (~2 ms bake, 0 KB in `.n3d`) + 1-draw 3-angle blended rendering |
-| `@iamsopradayou/nano3d/inspector` | `InspectorPlugin` | **6.70 / 5.91 KB** | Dev-only `F1` Live GPU Profiler (`timestamp-query` per-pass breakdown), VRAM breakdown, Live FX/Lighting sliders & `Alt+Click` picker |
-| `@iamsopradayou/nano3d/modern` | *(all runtime modules)* | **47.14 / 38.86 KB** | Barrel export of Core + all 10 runtime modules (excludes dev-only `InspectorPlugin`) |
+| `@iamsopradayou/nano3d/postfx` | `PostFXPlugin` | **4.60 / 4.22 KB** | Half-res Reverse-Z GTAO + 5-step Screen-Space Contact Shadows + 4-level Dual-Kawase HDR Bloom + AgX Punchy / ACES + FXAA |
+| `@iamsopradayou/nano3d/compress` | `GPUBlockCompressor` | **5.15 / 4.66 KB** | Zero-WASM GPU Compute AVIF → `bc3-rgba-unorm` (with DXT5nm) / `etc2-rgba8unorm` / `bc1-rgba-unorm` (4×–8× less VRAM) |
+| `@iamsopradayou/nano3d/impostor` | `ImpostorPlugin` | **5.12 / 4.70 KB** | Automatic GPU-baked 8×8 Hemi-Octahedral 3D Impostors (~2 ms bake, 0 KB in `.n3d`) + 1-draw 3-angle blended rendering |
+| `@iamsopradayou/nano3d/inspector` | `InspectorPlugin` | **6.50 / 5.72 KB** | Dev-only `F1` Live GPU Profiler (`timestamp-query` per-pass breakdown), VRAM breakdown, Live FX/Lighting sliders & `Alt+Click` picker |
+| `@iamsopradayou/nano3d/modern` | *(all runtime modules)* | **51.12 / 42.60 KB** | Barrel export of Core + all 10 runtime modules (excludes dev-only `InspectorPlugin`) |
 
 ---
 
@@ -101,7 +101,7 @@ Import only the core micro-kernel (`21.98 KB gz`) or compose any combination of 
 
 ```bash
 # Requires an active commercial subscription with access to the private release repository:
-npm install git+https://github.com/IamSoPrada/nano3d-release.git#v1.1.0
+npm install git+https://github.com/IamSoPrada/nano3d-release.git#v1.1.4
 ```
 
 ### 1. Convert any 3D model (`glTF`, `GLB`, `OBJ + MTL`) to `.n3d`

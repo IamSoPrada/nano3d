@@ -4,6 +4,29 @@ All notable changes to **Nano3D** (`@iamsopradayou/nano3d`) are documented in th
 
 > **License:** Proprietary Commercial License (All Rights Reserved) © 2026 Tarasevich Rustem. See [LICENSE](./LICENSE).
 
+## [1.1.4] - 2026-12-30
+
+### Added
+- **Regression Tests (`test/regressions.mjs`, `test/test-wgsl-ci.mjs`):** Checks for every fix below, including random clip changes and group moves against independent reference math, the packed and installed npm package, canvas sizes at `devicePixelRatio` 1 and 2, and GI bounce and the HDR alpha of the opaque, glass, particle, and impostor passes read back from the GPU.
+
+### Fixed
+- **Command-Line Tools (`npx nano3d-convert`, `npx nano3d-upgrade`):** Both did nothing and exited with code `0` when started through `node_modules/.bin`.
+- **`nano3d-upgrade` Backups:** A second run no longer replaces the backup of the original file; later backups are `.bak1`, `.bak2`, and so on.
+- **Old Multi-Skin Files (`format.js`, `upgrade-n3d.mjs`):** In files from `v1.1.2` and earlier, a clip without skin information drives only skins with the same skeleton, not every skin. The upgrader warns when the file cannot say which skin was meant.
+- **Zero Scale (`math.js`, `scene-soa.js`):** Scale `0` on a node, parent, or group hides it. It was turned into `1`.
+- **Animation Mixer (`scene-soa.js`):**
+  - `setBonePosition` / `setBoneRotation` on a joint that no clip drives survives crossfades and overlays. The rest pose of the rig stays unchanged.
+  - A joint driven only by the old clip fades back to its rest pose after a crossfade.
+  - Replacing or stopping an overlay releases the joints of its mask.
+  - A crossfade started during another crossfade no longer jumps.
+  - Changing `rig.time` of a paused rig updates the pose while an overlay plays.
+  - Assigning `rig.anim` directly releases the joints of the old clip.
+- **Asset Groups (`scene-soa.js`):** Edits of single entities are kept when the group moves. Moving one node of an animated asset re-evaluates only its subtree (300 nodes: 27 ms → 0.5 ms for moving all of them). Rotating or scaling a node under a non-uniformly scaled parent every frame no longer distorts it. Edits under a parent flattened on one axis are dropped; they could store coordinates around 10¹¹.
+- **Skins (`scene-soa.js`):** `attachSkin` on an entity that already has a skin frees the old bones. When there is no room for the new skin, it throws `Max bones` and keeps the old one. A skinned entity of a node-animated asset keeps following the asset.
+- **Canvas Without CSS (`index.js`):** CSS sizes set after engine start, such as fullscreen styles or `max-width`, now take effect, and the original size returns when they are removed. When the page changes `canvas.width` / `canvas.height` and creates the engine again, the new size is used.
+- **`GIPlugin` (`gi.js`):** Bounce light on a surface no longer depends on whether direct light reaches it, and colored sunlight no longer tints it. The albedo now comes from the material instead of an estimate from brightness: every opaque pass writes it to the alpha channel of the HDR target. Custom `onAfterOpaque` passes must do the same (see `docs/API.md`); the road, terrain, and grass of the racing example do.
+- **Docs:** Updated the install tag and all bundle sizes.
+
 ## [1.1.3] - 2026-12-30
 
 ### Added

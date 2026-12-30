@@ -12,6 +12,7 @@ import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { convertFile } from '../src/converter/cli.mjs';
+import { isMain } from '../src/converter/cli-entry.mjs';
 import { computeMissingNormals } from '../src/converter/parse-gltf.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -826,6 +827,6 @@ export async function generateAllAssets() {
   return summary;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   await generateAllAssets();
 }

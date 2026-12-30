@@ -25,6 +25,7 @@ import { SHADER_CORE } from '../src/engine/shaders.wgsl.js';
 import { SceneSoA } from '../src/engine/scene-soa.js';
 import { mat4FromTRS, mat4Mul } from '../src/engine/math.js';
 import { serializeN3D } from '../src/converter/cli.mjs';
+import { regressions } from './regressions.mjs';
 import { upgradeN3DFile } from '../tools/upgrade-n3d.mjs';
 import { SpatialWorld, CapsuleController } from '../src/modules/physics.js';
 import { Audio3D } from '../src/modules/audio.js';
@@ -181,7 +182,7 @@ for (let f = 0; f < 30; f++) wallCtrl.step(0.016, 0, -1, false);
 assert.ok(wallCtrl.position[2] >= -9.0 + wallCtrl.radius - 0.02, `CapsuleController walked through tall wall: z=${wallCtrl.position[2]}`);
 console.log(`  PASS: Anim events (${eventHits} hits), crossfade, upper-body mask, bone recycling, Capsule step-up (y=${ctrl.position[1].toFixed(2)}m), wall stop & jump!`);
 
-console.log('\n=== [6/6] Deterministic Edge-Case & Compliance Regression Suite (22 Checks) ===');
+console.log(`\n=== [6/6] Deterministic Edge-Case & Compliance Regression Suite (${29 + regressions.length} Checks) ===`);
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'n3d-reg-'));
 try {
   // Helper: build a valid minimal GLB from glTF JSON + binary buffers
@@ -892,22 +893,21 @@ try {
 
   // (21) Lifecycle & API: CSS-less resize() at DPR=2, dispose() vs onDeviceLost, unloadAsset + registerMesh + ImpostorPlugin.freeMesh, removePointLight & removeEmitter
   {
-    // CSS-less canvas (getBoundingClientRect mirrors canvas.width/height unless style.width pins it!) at DPR = 2 must keep CSS 300x150 & backing 600x300 from first resize()!
-    const prevWin = globalThis.window;
+    // CSS-less canvas at DPR = 2 must keep CSS 300x150 & backing 600x300 from first resize()!
+    // Browser layout: the buffer size, or contain-intrinsic-size once `contain: size` is set (test-wgsl-ci.mjs checks the same in Chrome)
+    const prevWin = globalThis.window, prevStyle = globalThis.getComputedStyle;
     globalThis.window = { devicePixelRatio: 2 };
+    globalThis.getComputedStyle = (c) => ({ aspectRatio: c.style.aspectRatio || 'auto' });
     try {
       const mockCanvas = {
         width: 300, height: 150, style: {},
         getBoundingClientRect() {
-          return {
-            width: this.style.width ? parseFloat(this.style.width) : this.width,
-            height: this.style.height ? parseFloat(this.style.height) : this.height,
-          };
+          const [width, height] = this.style.contain === 'size' ? this.style.containIntrinsicSize.split(' ').map(parseFloat) : [this.width, this.height];
+          return { width, height };
         },
       };
       const eng = Object.create(Nano3D.prototype);
       eng.canvas = mockCanvas;
-      eng._initW = 300; eng._initH = 150; eng._lockCss = null; eng._pinnedCss = false;
       eng.camera = { aspect: 1, updateMatrices() {} };
       eng.renderer = { width: 0, height: 0, resize(w, h) { this.width = w; this.height = h; mockCanvas.width = w; mockCanvas.height = h; } };
       eng.resize();
@@ -919,6 +919,7 @@ try {
       assert.equal(mockCanvas.getBoundingClientRect().width, 300, 'CSS-less canvas CSS size did not remain 300px!');
     } finally {
       globalThis.window = prevWin;
+      globalThis.getComputedStyle = prevStyle;
     }
 
     // PointLight & ParticleEmitter removal + slot recycling
@@ -1054,7 +1055,7 @@ try {
     });
 
     const decLegacy = await decodeN3D(legacyBuf);
-    assert.equal(decLegacy.animations[0]._legacySkin, true, 'Legacy multi-skin .n3d must set _legacySkin=true');
+    assert.deepEqual(decLegacy.animations[0]._legacySkin, [true, true], 'A legacy clip must drive every skin with the same skeleton');
     const fakeEng = Object.create(Nano3D.prototype);
     fakeEng.scene = new SceneSoA(8, 16);
     const ids = fakeEng.spawnAssetNodes({ meshIds: [0, 1], nodes: decLegacy.nodes, skins: decLegacy.skins, animations: decLegacy.animations });
@@ -1211,9 +1212,19 @@ try {
     assert.ok(pkg.files.includes('tools/upgrade-n3d.mjs'), 'package.json files must include tools/upgrade-n3d.mjs');
     assert.ok(!pkg.files.includes('tools/') && !pkg.files.includes('tools/sync-release.mjs'), 'Internal tools/sync-release.mjs must not be shipped');
   }
+
+  // (30+) Scene graph, animation mixer, legacy files and packaged command-line tools
+  for (const [name, check] of regressions) {
+    try {
+      await check(tmpDir);
+    } catch (e) {
+      e.message = `${name}: ${e.message}`;
+      throw e;
+    }
+  }
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
-console.log('  PASS: All 29 edge-case, audit & WebGPU compliance regression checks passed!');
+console.log(`  PASS: All ${29 + regressions.length} edge-case, audit & WebGPU compliance regression checks passed!`);
 
 console.log('\nALL PRODUCTION TESTS PASSED!');

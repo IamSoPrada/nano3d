@@ -9,6 +9,12 @@ import { WebGPURenderer } from './renderer.js';
 
 export { decodeN3D, SceneSoA, Camera, Input, WebGPURenderer };
 
+/**
+ * Canvas property with the CSS size the canvas has without page styles and the buffer size an engine gave it last.
+ * Kept on the canvas, so later engines see it, including those of another copy of this module.
+ */
+const SIZE = Symbol.for('nano3d.size');
+
 export class Nano3D {
   constructor(canvas, opts = {}) {
     this.canvas = canvas;
@@ -29,10 +35,6 @@ export class Nano3D {
     this._fpsFrames = 0;
     this._fpsTimer = 0;
     this.lastFrameCpuMs = 0;
-    this._initW = canvas?.width || 1280;
-    this._initH = canvas?.height || 720;
-    this._lockCss = null;
-    this._pinnedCss = false;
   }
 
   async init() {
@@ -40,6 +42,7 @@ export class Nano3D {
       this.stop();
       for (const cb of this._lostCbs) cb(info);
     };
+    this._naturalSize(); // before the renderer changes the buffer size
     await this.renderer.init();
     this.resize();
     return this;
@@ -61,31 +64,37 @@ export class Nano3D {
     return plugin;
   }
 
+  /** A buffer size that no engine has set comes from the page and is the new natural size. */
+  _naturalSize() {
+    const c = this.canvas, n = c[SIZE], isBuffer = (o) => c.width === o.width && c.height === o.height;
+    return n && (isBuffer(this.renderer) || isBuffer(n)) ? n : (c[SIZE] = { css: [c.width || 1280, c.height || 720], ratio: n?.ratio });
+  }
+
+  /**
+   * Matches the drawing buffer to the canvas's CSS size × devicePixelRatio. Call it after any layout or style change.
+   * A canvas without CSS size is laid out at its buffer size and would grow on every call, so its natural size is
+   * declared with inline `contain-intrinsic-size`. That only replaces the buffer size in layout: page CSS still wins.
+   */
   resize(cssWidth, cssHeight) {
+    const c = this.canvas, st = c.style, r = this.renderer, n = this._naturalSize();
     const dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
-    const rect = this.canvas.getBoundingClientRect?.() || { width: 0, height: 0 };
-    if (this._lockCss && !this._pinnedCss && rect.width > 0 && Math.round(rect.width) !== this.renderer.width) this._lockCss = null;
-    const cw = cssWidth || (this._lockCss ? this._lockCss[0] : rect.width) || this._initW;
-    const ch = cssHeight || (this._lockCss ? this._lockCss[1] : rect.height) || this._initH;
-    const w = Math.max(1, Math.round(cw * dpr));
-    const h = Math.max(1, Math.round(ch * dpr));
-    this.renderer.resize(w, h);
-    if (cssWidth && this._pinnedCss && this.canvas.style) {
-      this._lockCss = [cw, ch];
-      this.canvas.style.width = `${cw}px`;
-      this.canvas.style.height = `${ch}px`;
-    } else if (!cssWidth && !this._lockCss && rect.width > 0) {
-      const after = this.canvas.getBoundingClientRect?.();
-      if (after && Math.round(after.width) === w && w !== Math.round(rect.width)) {
-        this._lockCss = [rect.width, rect.height];
-        if (this.canvas.style) {
-          this.canvas.style.width = `${rect.width}px`;
-          this.canvas.style.height = `${rect.height}px`;
-          this._pinnedCss = true;
-        }
+    n.css = [cssWidth || n.css[0], cssHeight || n.css[1]];
+    if (st) {
+      if (st.aspectRatio === n.ratio) st.aspectRatio = '';
+      st.contain = 'size';
+      st.containIntrinsicSize = `${n.css[0]}px ${n.css[1]}px`;
+      n.ratio = null;
+      if (getComputedStyle(c).aspectRatio.startsWith('auto')) {
+        st.aspectRatio = n.css.join(' / ');
+        n.ratio = st.aspectRatio;
       }
     }
-    this.camera.aspect = w / h;
+    const rect = c.getBoundingClientRect?.();
+    const size = (css, shown, natural) => Math.max(1, Math.round((css || shown || natural) * dpr));
+    r.resize(size(cssWidth, rect?.width, n.css[0]), size(cssHeight, rect?.height, n.css[1]));
+    n.width = r.width;
+    n.height = r.height;
+    this.camera.aspect = r.width / r.height;
     this.camera.updateMatrices();
   }
 

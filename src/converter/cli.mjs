@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './cli-entry.mjs';
 import { parseGLTF } from './parse-gltf.mjs';
 import { parseOBJ } from './parse-obj.mjs';
 import { compileMesh } from './geom-pack.mjs';
@@ -299,7 +299,7 @@ export function convertFile(inputPath, outputPath, options = {}) {
   return report;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const args = process.argv.slice(2);
   if (args.length < 1 || args.includes('--help')) {
     console.log('Usage: nano3d-convert <input.glb|gltf|obj> -o <output.n3d> [--tex-size 512] [--q 8..14] [--quality 40] [--audit]');

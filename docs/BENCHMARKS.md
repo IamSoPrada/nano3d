@@ -18,11 +18,11 @@ Every number in this report is measured directly by automated test scripts in th
 
 | Target | Minified | Gzip | Brotli | WASM | Ratio vs Three.js WebGPU+GLTF (gz) |
 |---|---:|---:|---:|---:|---:|
-| **Nano3D Core (`dist/nano3d.min.js`)** | 65.15 KB | **21.98 KB** | **19.47 KB** | **0 B** | **14.68× smaller** |
-| **Nano3D Full Modern Pack (`dist/nano3d-modern.min.js`, 9 modules)** | 144.49 KB | **45.33 KB** | **36.40 KB** | **0 B** | **7.12× smaller** |
-| **Nano3D DevTools Inspector (`dist/nano3d-inspector.min.js`, dev-only)** | 19.74 KB | **6.70 KB** | **5.91 KB** | **0 B** | *(not shipped in prod)* |
+| **Nano3D Core (`dist/nano3d.min.js`)** | 65.22 KB | **25.70 KB** | **22.72 KB** | **0 B** | **12.56× smaller** |
+| **Nano3D Full Modern Pack (`dist/nano3d-modern.min.js`, 10 modules)** | 143.90 KB | **51.12 KB** | **42.60 KB** | **0 B** | **6.31× smaller** |
+| **Nano3D DevTools Inspector (`dist/nano3d-inspector.min.js`, dev-only)** | 18.31 KB | **6.49 KB** | **5.70 KB** | **0 B** | *(not shipped in prod)* |
 | Three.js WebGL (`three.module.js`) | 742.74 KB | 189.56 KB | — | 0 B | — |
-| Three.js WebGL + `GLTFLoader` | ~790 KB | **203.06 KB** | — | 0 B | *(9.24× larger than Nano3D Core)* |
+| Three.js WebGL + `GLTFLoader` | ~790 KB | **203.06 KB** | — | 0 B | *(7.90× larger than Nano3D Core)* |
 | Three.js WebGPU (`three.webgpu.js`) | 1,120.42 KB | 309.20 KB | — | 0 B | — |
 | Three.js WebGPU + `GLTFLoader` | ~1,170 KB | **322.69 KB** | — | 0 B | 1.00× |
 
@@ -31,23 +31,24 @@ Every number in this report is measured directly by automated test scripts in th
 | Module | Subpath | Gzip | Brotli |
 |---|---|---:|---:|
 | 3-Cascade CSM Shadows | `nano3d/csm` | 0.75 KB | 0.66 KB |
-| 3D HRTF Spatial Audio | `nano3d/audio` | 0.80 KB | 0.71 KB |
-| SpatialHash + CapsuleController + Rapier Bridge | `nano3d/physics` | 0.95 KB | 0.87 KB |
-| 100k GPU Compute Particles | `nano3d/particles` | 3.35 KB | 3.10 KB |
-| Weighted Blended OIT Transparency | `nano3d/transparent` | 3.49 KB | 3.20 KB |
+| Retina Presets + Adaptive DRS | `nano3d/quality` | 1.27 KB | 1.19 KB |
+| 3D HRTF Spatial Audio | `nano3d/audio` | 1.04 KB | 0.92 KB |
+| SpatialHash + CapsuleController + Rapier Bridge | `nano3d/physics` | 1.08 KB | 1.01 KB |
+| 100k GPU Compute Particles | `nano3d/particles` | 3.67 KB | 3.36 KB |
+| Weighted Blended OIT Transparency | `nano3d/transparent` | 3.45 KB | 3.15 KB |
 | Real-Time Multi-Bounce Visibility-Bitmask GI | `nano3d/gi` | 4.04 KB | 3.71 KB |
-| PostFX (GTAO + Contact + Dual-Kawase Bloom + AgX + FXAA) | `nano3d/postfx` | 4.77 KB | 4.32 KB |
-| GPU Compute BC3/BC1/ETC2 Block-Compressor | `nano3d/compress` | 5.14 KB | 4.68 KB |
-| GPU-Baked 8×8 Octahedral 3D Impostors | `nano3d/impostor` | 5.25 KB | 4.84 KB |
-| Live GPU Profiler & Scene Inspector (dev-only) | `nano3d/inspector` | 6.72 KB | 5.93 KB |
+| PostFX (GTAO + Contact + Dual-Kawase Bloom + AgX + FXAA) | `nano3d/postfx` | 4.60 KB | 4.22 KB |
+| GPU Compute BC3/BC1/ETC2 Block-Compressor | `nano3d/compress` | 5.15 KB | 4.66 KB |
+| GPU-Baked 8×8 Octahedral 3D Impostors | `nano3d/impostor` | 5.12 KB | 4.70 KB |
+| Live GPU Profiler & Scene Inspector (dev-only) | `nano3d/inspector` | 6.50 KB | 5.72 KB |
 
 ---
 
 ## 2. Asset Compression & Geometry Fidelity (`npm test`)
 
 - **Source GLB (`scene_pack.glb`):** `1,021.50 KB` raw / `808.03 KB` gzip
-- **Compiled `.n3d` (`scene_pack.n3d`, WITH 3-level QEM Cluster-LODs!):** **`116.93 KB`** (`8.74×` smaller than raw GLB / `6.91×` smaller than gzipped GLB)
-- **Geometry stream:** `7.93 B/tri` (including LOD 0 + LOD 1 + LOD 2 clusters), **0.000% seam cracks**, **0.000% collapsed tris**, Hausdorff `<= 0.05%` diag, Normal P99 `< 1.0°`.
+- **Compiled `.n3d` (`scene_pack.n3d`, WITH 3-level QEM Cluster-LODs!):** **`118.48 KB`** (`8.62×` smaller than raw GLB / `6.82×` smaller than gzipped GLB)
+- **Geometry stream:** `8.2 B/tri` (including LOD 0 + LOD 1 + LOD 2 clusters), **0.000% seam cracks**, **0.000% collapsed tris**, Hausdorff `<= 0.05%` diag, Normal P99 `< 1.0°`.
 - **Automatic QEM Half-Edge LOD reduction (0 extra vertices):**
   - `hero_mech` (skinned): `3,140 → 1,413 → 565` tris (`25 → 12 → 5` clusters)
   - `citadel_tower`: `772 → 346 → 138` tris (`7 → 3 → 2` clusters)
@@ -55,7 +56,7 @@ Every number in this report is measured directly by automated test scripts in th
   - `energy_shield`: `1,104 → 496 → 198` tris (`9 → 4 → 2` clusters)
 - **Skinned Bone-AABB Exhaustive Stress Audit (1.2 rad FK + 1.15× bone stretch across all 12 joints):** **`0 / 15,354` escaped vertices** across all 42 skinned clusters (LOD 0 + LOD 1 + LOD 2).
 - **14 × `512²` AVIF PBR Textures (verified via `avifdec`):** `69.87 KB` total, PSNR **`39.03 dB – 47.35 dB`** (including RGBA alpha cutout foliage `47.35 dB` and OIT hex dome `43.47 dB`).
-- **Wavefront OBJ + MTL roundtrip:** `44.67 KB → 7.06 KB` (`PSNR 40.85 dB`).
+- **Wavefront OBJ + MTL roundtrip:** `44.67 KB → 7.08 KB` (`PSNR 40.85 dB`).
 
 ---
 

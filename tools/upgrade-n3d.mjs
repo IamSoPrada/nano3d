@@ -11,15 +11,16 @@
  * - Upgrades shared-skeleton legacy multi-skin animations and warns when source `.glb`/`.obj` re-conversion is required
  *   (e.g. pre-v1.1.1 ORM without occlusionTexture, discarded emissiveTexture, or disjoint multi-skin rigs).
  * - Writes a `<file>.bak` backup by default on in-place CLI runs (`--no-backup` to skip, or `-o <out.n3d>`).
+ *   An earlier backup is never replaced: the next ones are `<file>.bak1`, `<file>.bak2`, ...
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { fileURLToPath } from 'node:url';
 import { decodeN3D } from '../src/engine/format.js';
 import { computeTangents } from '../src/converter/parse-gltf.mjs';
 import { compileMesh } from '../src/converter/geom-pack.mjs';
 import { serializeN3D } from '../src/converter/cli.mjs';
+import { isMain } from '../src/converter/cli-entry.mjs';
 
 function decodeOctNormal(pk) {
   const rx = pk & 255, ry = (pk >>> 8) & 255;
@@ -452,6 +453,18 @@ export function straightenWheelRawMesh(rawMesh) {
   };
 }
 
+/** Saves `buf` next to `filePath` without ever replacing an earlier backup: .bak, .bak1, .bak2, ... */
+function writeBackup(filePath, buf) {
+  for (let i = 0; ; i++) {
+    const bak = `${filePath}.bak${i || ''}`;
+    if (!fs.existsSync(bak)) {
+      fs.writeFileSync(bak, buf, { flag: 'wx' });
+      return bak;
+    }
+    if (fs.readFileSync(bak).equals(buf)) return bak;
+  }
+}
+
 export async function upgradeN3DFile(filePath, outPath = filePath, { straightenWheels = false, keepTangents = false, backup = false } = {}) {
   const inBuf = fs.readFileSync(filePath);
   const perMeshQuant = readPerMeshQuantBits(inBuf);
@@ -460,30 +473,22 @@ export async function upgradeN3DFile(filePath, outPath = filePath, { straightenW
   const warnings = [];
 
   const isLegacyFile = !(dec.header.flags & 8);
-  let explicitSkinIdx = true;
-  let animations = dec.animations;
-
-  if (isLegacyFile && dec.skins.length > 1 && dec.animations.some((a) => a._legacySkin)) {
+  // Write out per skin what the engine plays for a file without explicit skin indices (see decodeN3D)
+  const animations = dec.animations.map((an) => !an._legacySkin ? an : {
+    name: an.name,
+    duration: an.duration,
+    channels: an.channels.flatMap((ch) => dec.skins.flatMap((sk, s) => (an._legacySkin[s] && ch.jointIdx < sk.jointCount ? [{ ...ch, skinIdx: s }] : []))),
+  });
+  const shared = dec.animations.find((an) => an._legacySkin)?._legacySkin;
+  if (shared) {
     const s0 = dec.skins[0];
-    const sameSkeleton = dec.skins.every((sk) =>
-      sk.jointCount === s0.jointCount && sk.parents.every((p, idx) => p === s0.parents[idx]),
+    const differ = dec.skins.some((sk, s) => shared[s]
+      && (sk.jointCount !== s0.jointCount || sk.parents.some((p, i) => p !== s0.parents[i])));
+    warnings.push(
+      `Multi-skin asset (${dec.skins.length} skins${differ ? ' with different hierarchies' : ''}) does not say which skin a clip belongs to; ` +
+      `every clip now drives skins ${shared.flatMap((v, i) => (v ? [i] : [])).join(', ')}. ` +
+      'If only one of them should move, re-convert from the source .glb/.gltf with "npx nano3d-convert".',
     );
-    if (sameSkeleton) {
-      animations = dec.animations.map((an) => {
-        if (!an._legacySkin) return an;
-        const expanded = [];
-        for (const ch of an.channels) {
-          for (let s = 0; s < dec.skins.length; s++) expanded.push({ ...ch, skinIdx: s });
-        }
-        return { name: an.name, duration: an.duration, channels: expanded };
-      });
-    } else {
-      explicitSkinIdx = false;
-      warnings.push(
-        `Multi-skin asset (${dec.skins.length} skins with different hierarchies) was compiled before v1.1.1; runtime legacy broadcast is preserved, ` +
-        `but re-converting from source .glb/.gltf with "npx nano3d-convert" is recommended for full per-skin joint remapping.`,
-      );
-    }
   }
 
   if (isLegacyFile && dec.materials.some((m) => m.ormTex >= 0)) {
@@ -515,13 +520,10 @@ export async function upgradeN3DFile(filePath, outPath = filePath, { straightenW
     skins: dec.skins,
     animations,
     nodes: dec.nodes,
-    explicitSkinIdx,
     warnings,
   });
 
-  if (backup && path.resolve(outPath) === path.resolve(filePath)) {
-    fs.writeFileSync(`${filePath}.bak`, inBuf);
-  }
+  const backupPath = backup && path.resolve(outPath) === path.resolve(filePath) ? writeBackup(filePath, inBuf) : null;
   fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
   fs.writeFileSync(outPath, buffer);
   return {
@@ -531,17 +533,18 @@ export async function upgradeN3DFile(filePath, outPath = filePath, { straightenW
     textures: dec.textures.length,
     wheelFixes,
     warnings,
+    backupPath,
   };
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const args = process.argv.slice(2);
   if (!args.length || args.includes('--help') || args.includes('-h')) {
     console.log('Usage: nano3d-upgrade [options] <file1.n3d> [file2.n3d ...]');
     console.log('Options:');
     console.log('  -o <output.n3d>       Write upgraded .n3d to a separate path (single input file)');
     console.log('  --keep-tangents       Preserve stored corner tangents instead of recomputing MikkTSpace tangents');
-    console.log('  --no-backup           Overwrite in-place without writing <file>.n3d.bak');
+    console.log('  --no-backup           Overwrite in-place without a backup (default: <file>.n3d.bak, then .bak1, .bak2, ...)');
     console.log('  --straighten-wheels   Remove baked artist steering yaw/camber on *_wheel_(fl|fr|rl|rr) meshes');
     process.exit(args.length ? 0 : 1);
   }
@@ -569,7 +572,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const t0 = performance.now();
     const res = await upgradeN3DFile(abs, dst, { straightenWheels, keepTangents, backup });
     const ms = (performance.now() - t0).toFixed(0);
-    console.log(`Upgraded ${path.basename(abs).padEnd(22)} | ${String(res.in_kb).padStart(8)} KB -> ${String(res.out_kb).padStart(8)} KB | ${res.meshes.length} meshes, ${res.textures} AVIF preserved (${ms} ms)${backup ? ` [backup: ${path.basename(abs)}.bak]` : ''}`);
+    console.log(`Upgraded ${path.basename(abs).padEnd(22)} | ${String(res.in_kb).padStart(8)} KB -> ${String(res.out_kb).padStart(8)} KB | ${res.meshes.length} meshes, ${res.textures} AVIF preserved (${ms} ms)${res.backupPath ? ` [backup: ${path.basename(res.backupPath)}]` : ''}`);
     for (const wf of res.wheelFixes) {
       console.log(`  [wheel-fix] ${wf.name}: un-steered yaw=${wf.yawDeg}°, camber=${wf.camberDeg}° | wobble ${wf.beforeWobbleMm}mm -> ${wf.afterWobbleMm}mm, runout ${wf.afterRunoutMm}mm (W=${wf.widthM}m, R=${wf.radiusM}m)`);
     }

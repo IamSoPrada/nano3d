@@ -197,7 +197,9 @@ fn shadeSurface(worldPos: vec3f, N: vec3f, albedo: vec3f, rough: f32, metal: f32
 
   let hdrLinear = (frame.hizInfo.y & 16u) != 0u;
   let ldr = clamp((color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
-  return vec4f(select(ldr, color, hdrLinear), 1.0);
+  // HDR alpha: diffuse albedo luminance for GIPlugin
+  let diffuse = dot(albedo, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - metal);
+  return vec4f(select(ldr, color, hdrLinear), select(1.0, diffuse, hdrLinear));
 }
 `;
 

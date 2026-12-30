@@ -715,7 +715,8 @@ export class OceanWaterPlugin {
           format,
           blend: {
             color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            // GIPlugin reads the diffuse albedo from HDR alpha: what water covers receives less bounce
+            alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha', operation: 'add' },
           },
         }],
       },

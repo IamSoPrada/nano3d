@@ -866,7 +866,8 @@ fn grass_fs(inp: VOut, @builtin(front_facing) frontFacing: bool) -> @location(0)
   color += amb;
 
   let hdrLinear = (frame.hizInfo.y & 16u) != 0u;
-  return vec4f(select(acesFilm(color), color, hdrLinear), 1.0);
+  // HDR alpha: diffuse albedo luminance for GIPlugin
+  return vec4f(select(acesFilm(color), color, hdrLinear), select(1.0, dot(albedo, vec3f(0.2126, 0.7152, 0.0722)), hdrLinear));
 }
 `;
 

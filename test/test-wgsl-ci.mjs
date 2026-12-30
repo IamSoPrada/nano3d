@@ -231,6 +231,189 @@ const IN_PAGE_AUDIT = `(async () => {
   eng2.scene.despawn(lodEnt);
   eng2.dispose();
 
+  // A canvas without CSS size at devicePixelRatio 2 keeps its display size, and page styles win whenever they change
+  Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true });
+  const sheet = document.createElement('style');
+  sheet.textContent = '.big { width: 200px; height: 150px } .fit { max-width: 100% } .wide { width: 200px; aspect-ratio: 4 / 1 }';
+  const box = document.createElement('div');
+  const c3 = document.createElement('canvas');
+  c3.width = 100; c3.height = 90;
+  box.append(c3);
+  document.body.append(sheet, box);
+  const smallEngine = { maxEntities: 64, maxBones: 16, maxClustersPerFrame: 4096, texSize: 64, maxTexLayers: 4, enableInput: false };
+  // A page may resize the canvas and create the engine again, even from another copy of the library
+  (await mod.createEngine(c3, smallEngine)).dispose();
+  c3.width = 160; c3.height = 120;
+  const copy = await import('/dist/nano3d-modern.min.js?copy');
+  (await copy.createEngine(c3, smallEngine)).dispose();
+  const eng3 = await mod.createEngine(c3, smallEngine);
+  eng3.renderer.device.addEventListener('uncapturederror', (e) => errors.push('eng3: ' + (e.error?.message || String(e.error))));
+  const expectCanvas = (what, w, h, dpr = 2) => {
+    eng3.resize();
+    const rect = c3.getBoundingClientRect();
+    const got = [c3.width, c3.height, Math.round(rect.width), Math.round(rect.height)].join(), want = [w * dpr, h * dpr, w, h].join();
+    if (got !== want) errors.push('Canvas size, ' + what + ': [buffer w, h, displayed w, h] = ' + got + ', expected ' + want);
+  };
+  expectCanvas('no CSS', 160, 120);
+  expectCanvas('no CSS, second resize', 160, 120);
+  c3.className = 'big';
+  expectCanvas('class added', 200, 150);
+  c3.className = '';
+  expectCanvas('class removed', 160, 120);
+  c3.style.width = '300px'; c3.style.height = '100px';
+  expectCanvas('inline size added', 300, 100);
+  c3.style.width = c3.style.height = '';
+  expectCanvas('inline size removed', 160, 120);
+  c3.className = 'fit';
+  box.style.width = '80px';
+  expectCanvas('max-width in a narrow box', 80, 60);
+  box.style.width = '1000px';
+  expectCanvas('max-width in a wide box', 160, 120);
+  c3.className = 'wide';
+  expectCanvas('page aspect-ratio', 200, 50);
+  c3.className = '';
+  expectCanvas('page aspect-ratio removed', 160, 120);
+  Object.defineProperty(window, 'devicePixelRatio', { value: 1, configurable: true });
+  expectCanvas('devicePixelRatio 1', 160, 120, 1);
+
+  // Zero scale draws nothing (seen from below: an engine that turns 0 into 1 leaves the quad facing down)
+  const plain = { roughness: 1, metallic: 0, normalScale: 1, alphaCutoff: 0.5, albedoTex: -1, normalTex: -1, ormTex: -1, emissiveTex: -1, alphaMode: 0, doubleSided: true };
+  const whiteMesh = eng3.renderer.registerMesh(makeQuadDef('white'), [eng3.renderer.addMaterial({ ...plain, baseColor: [0.5, 0.5, 0.5, 1], emissive: [0, 0, 0] }, [])]);
+  const glowMat = eng3.renderer.addMaterial({ ...plain, baseColor: [0, 0, 0, 1], emissive: [4, 4, 4] }, []);
+  eng3.camera.mode = 'fps';
+  eng3.camera.position.set([0, -8, 0]);
+  eng3.camera.target.set([0, 0, 0]);
+  const centre = () => {
+    eng3.step(0.016);
+    pctx.drawImage(c3, 0, 0, 32, 24);
+    return [...pctx.getImageData(16, 12, 1, 1).data.slice(0, 3)];
+  };
+  const empty = centre();
+  const quad = eng3.spawnAssetNodes({ meshIds: [whiteMesh], skins: [], animations: [], nodes: [{ meshIdx: 0, skinIdx: -1, parentIdx: -1, pos: [0, 0, 0], rot: [0, 0, 1, 0], scale: [1, 1, 1] }] });
+  const shown = centre();
+  quad.setScale(0);
+  const hidden = centre();
+  if (String(shown) === String(empty) || String(hidden) !== String(empty)) errors.push('Zero scale: empty ' + empty + ', shown ' + shown + ', hidden ' + hidden);
+  eng3.scene.despawn(quad[0]);
+
+  // (Textures and buffers of this device can be read back)
+  // Light bounced from a glowing wall onto a grey floor must not depend on whether the sun reaches the floor
+  const dev3 = eng3.renderer.device, createTexture = dev3.createTexture.bind(dev3);
+  dev3.createTexture = (d) => createTexture({ ...d, usage: d.usage | GPUTextureUsage.COPY_SRC });
+  const createBuffer = dev3.createBuffer.bind(dev3);
+  dev3.createBuffer = (d) => createBuffer(d.usage & GPUBufferUsage.MAP_READ ? d : { ...d, usage: d.usage | GPUBufferUsage.COPY_SRC });
+  const gi = await eng3.use(new mod.GIPlugin({ multiBounce: 0, temporalAlpha: 0 }));
+  eng3.renderer.sunDir.set([0.3, 0.95, 0]);
+  eng3.camera.position.set([0, 2.2, 4]);
+  eng3.camera.target.set([0, 0.3, -1]);
+  let floor3 = eng3.spawn(whiteMesh, { position: [0, 0, 0] });
+  const wall3 = eng3.spawn(whiteMesh, { position: [0, 1, -1.5], euler: [Math.PI / 2, 0, 0], scale: 0.33, material: glowMat, castShadow: false });
+  const impostorCount = async (plugin, device) => {
+    const buf = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = device.createCommandEncoder();
+    enc.copyBufferToBuffer(plugin.impArgs, 0, buf, 0, 16);
+    device.queue.submit([enc.finish()]);
+    await buf.mapAsync(GPUMapMode.READ);
+    return new Uint32Array(buf.getMappedRange())[1];
+  };
+  const half = (h) => { const e = (h >> 10) & 31, m = h & 1023; return e ? 2 ** (e - 15) * (1 + m / 1024) : (2 ** -14 * m) / 1024; };
+  const bounce = async () => {
+    for (let i = 0; i < 4; i++) eng3.step(0.016);
+    const w = gi.giW, h = gi.giH, bytesPerRow = Math.ceil((w * 8) / 256) * 256;
+    const buf = dev3.createBuffer({ size: bytesPerRow * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = dev3.createCommandEncoder();
+    enc.copyTextureToBuffer({ texture: gi.giRaw }, { buffer: buf, bytesPerRow }, [w, h]);
+    dev3.queue.submit([enc.finish()]);
+    await buf.mapAsync(GPUMapMode.READ);
+    const px = new Uint16Array(buf.getMappedRange());
+    // Mean color over a block of floor in front of the wall
+    const sum = [0, 0, 0];
+    let n = 0;
+    for (let y = Math.round(h * 0.64); y < h * 0.7; y++) for (let x = Math.round(w * 0.45); x < w * 0.55; x++, n++) for (let k = 0; k < 3; k++) sum[k] += half(px[(y * bytesPerRow) / 2 + x * 4 + k]);
+    return sum.map((v) => v / n);
+  };
+  const green = async () => (await bounce())[1];
+  // The color of the sun and the sky must not tint the floor: bounce / bounce without the albedo factor (debug mode 5)
+  const expectAlbedo = async (what) => {
+    const got = await bounce();
+    eng3.renderer.debugMode = 5;
+    const raw = await bounce();
+    eng3.renderer.debugMode = 0;
+    const albedo = got.map((v, k) => v / raw[k]);
+    if (!albedo.every((v) => Math.abs(v - 0.5) < 0.05)) errors.push('GI albedo of a grey 0.5 floor, ' + what + ': ' + albedo.map((v) => v.toFixed(2)));
+  };
+  const lit = await green();
+  const roof3 = eng3.spawn(whiteMesh, { position: [2.2, 7, 0], scale: 0.5 }); // out of view, shades the floor
+  const shaded = await green();
+  const sunColor3 = [...eng3.renderer.sunColor];
+  eng3.renderer.sunColor.set([1, 0.45, 0.15]);
+  await expectAlbedo('orange sun, shaded');
+  eng3.scene.despawn(roof3);
+  await expectAlbedo('orange sun, lit');
+  eng3.renderer.sunColor.set(sunColor3);
+  if (!(lit > 0.02 && Math.abs(shaded / lit - 1) < 0.15)) errors.push('GI bounce depends on direct light: lit floor ' + lit.toFixed(4) + ', shaded floor ' + shaded.toFixed(4));
+  // A floor with a fifth of the albedo reflects a fifth of the bounce
+  const darkMat = eng3.renderer.addMaterial({ ...plain, baseColor: [0.1, 0.1, 0.1, 1], emissive: [0, 0, 0] }, []);
+  eng3.scene.despawn(floor3);
+  floor3 = eng3.spawn(whiteMesh, { position: [0, 0, 0], material: darkMat });
+  const dark = await green();
+  // The color of a glowing floor says nothing about its albedo
+  eng3.scene.despawn(floor3);
+  floor3 = eng3.spawn(whiteMesh, { position: [0, 0, 0], material: eng3.renderer.addMaterial({ ...plain, baseColor: [0.5, 0.5, 0.5, 1], emissive: [60, 6, 6] }, []) });
+  await expectAlbedo('red glow');
+  if (!(Math.abs(dark / shaded - 0.2) < 0.05)) errors.push('GI bounce ignores the floor albedo: albedo 0.5 ' + shaded.toFixed(4) + ', albedo 0.1 ' + dark.toFixed(4));
+  for (const id of [floor3, wall3]) eng3.scene.despawn(id);
+
+  // GI reads the surface albedo from HDR alpha: impostors write their own, transparent surfaces and particles keep it
+  const glassMesh = eng3.renderer.registerMesh(makeQuadDef('glass'), [eng3.renderer.addMaterial({ ...plain, alphaMode: 2, baseColor: [0.9, 0.2, 0.1, 0.6], emissive: [0, 0, 0] }, [])]);
+  const farMesh = eng3.renderer.registerMesh(makeQuadDef('far'), [eng3.renderer.addMaterial({ ...plain, baseColor: [0.3, 0.3, 0.3, 1], emissive: [0, 0, 0] }, [])]);
+  await eng3.use(new mod.TransparentPlugin({ maxClusters: 64 }));
+  const part3 = await eng3.use(new mod.ParticlePlugin({ maxParticles: 512 }));
+  const imp3 = await eng3.use(new mod.ImpostorPlugin({ grid: 4, atlasSize: 256, maxSlots: 1, maxInstances: 8 }));
+  eng3.renderer.width = 0;
+  eng3.resize(); // recreates the HDR target with COPY_SRC
+  eng3.camera.position.set([0, 8, 0]);
+  eng3.camera.target.set([0, 0, 0]);
+  const hdrCentre = async (frames = 1) => {
+    for (let i = 0; i < frames; i++) eng3.step(0.016);
+    const buf = dev3.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = dev3.createCommandEncoder();
+    enc.copyTextureToBuffer({ texture: eng3.renderer.hdrTex, origin: [80, 60] }, { buffer: buf, bytesPerRow: 256 }, [1, 1]);
+    dev3.queue.submit([enc.finish()]);
+    await buf.mapAsync(GPUMapMode.READ);
+    return [...new Uint16Array(buf.getMappedRange()).slice(0, 4)].map(half);
+  };
+  const expectAlpha = (what, px, alpha, before) => {
+    const drawn = !before || px.slice(0, 3).some((v, i) => Math.abs(v - before[i]) > 0.02);
+    if (!drawn || !(Math.abs(px[3] - alpha) < 0.02)) errors.push('HDR alpha, ' + what + ': ' + px.map((v) => v.toFixed(3)) + ', expected alpha ' + alpha + (drawn ? '' : ' (nothing was drawn)'));
+  };
+  floor3 = eng3.spawn(whiteMesh, { position: [0, 0, 0] });
+  const bare = await hdrCentre(2);
+  expectAlpha('opaque floor', bare, 0.5);
+  const metalMat = eng3.renderer.addMaterial({ ...plain, metallic: 1, baseColor: [0.5, 0.5, 0.5, 1], emissive: [0, 0, 0] }, []);
+  const metal = eng3.spawn(whiteMesh, { position: [0, 1, 0], material: metalMat, castShadow: false });
+  expectAlpha('metal', await hdrCentre(), 0, bare);
+  eng3.scene.despawn(metal);
+  const glass = eng3.spawn(glassMesh, { position: [0, 1, 0], scale: 0.5, castShadow: false });
+  expectAlpha('floor behind glass', await hdrCentre(), 0.5, bare);
+  eng3.scene.despawn(glass);
+  part3.burst([0, 1, 0], 400, [3, 1, 0.5], 0.5);
+  expectAlpha('floor behind particles', await hdrCentre(2), 0.5, bare);
+  eng3.scene.despawn(floor3);
+  // Fog hides the surface, so what it covers reflects less
+  eng3.camera.far = 2000;
+  eng3.camera.position.set([0, 700, 0]);
+  const fogged = eng3.spawn(whiteMesh, { position: [0, 0, 0], scale: 200 });
+  expectAlpha('opaque floor in fog', await hdrCentre(2), 0.5 * (1 - 0.85 ** 2));
+  eng3.scene.despawn(fogged);
+  eng3.camera.position.set([0, 8, 0]);
+  imp3.bakeMesh(farMesh, { switchDist: 4 });
+  eng3.spawn(farMesh, { position: [0, 0, 0] });
+  for (let i = 0; i < 40; i++) eng3.step(0.1); // the particles burn out
+  expectAlpha('impostor', await hdrCentre(), 0.3);
+  if (!(await impostorCount(imp3, dev3))) errors.push('HDR alpha: the impostor was not drawn');
+  eng3.dispose();
+
   return { skipped: false, errors, lostFiredOnDispose, shadersChecked: compShaders.length + 14 };
 })()`;
 

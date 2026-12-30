@@ -6,6 +6,7 @@
 export function mat4Identity(out, o = 0) {
   out.fill(0, o, o + 16);
   out[o] = out[o + 5] = out[o + 10] = out[o + 15] = 1;
+  return out;
 }
 
 export function mat4FromTRS(out, o, px, py, pz, qx, qy, qz, qw, sx, sy, sz) {
@@ -89,23 +90,40 @@ export function mat4LookAt(out, ex, ey, ez, tx, ty, tz, ux, uy, uz) {
   out[15] = 1;
 }
 
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const perp = (v) => cross(v, Math.abs(v[0]) < Math.abs(v[1]) ? [1, 0, 0] : [0, 1, 0]);
+const firstUnit = (...vs) => {
+  for (const v of vs) {
+    const l = Math.hypot(...v);
+    if (l > 0) return v.map((x) => x / l);
+  }
+  return [1, 0, 0];
+};
+const snap = (s) => (Math.abs(s) < 1e-7 ? 0 : s);
+
+/**
+ * Splits a matrix into position, unit quaternion and scale. Collapsed axes report scale 0;
+ * their direction is rebuilt from the remaining axes, so the rotation is always valid.
+ */
 export function mat4DecomposeTRS(m, o = 0) {
   const px = m[o + 12], py = m[o + 13], pz = m[o + 14];
   let c0x = m[o], c0y = m[o + 1], c0z = m[o + 2];
   let c1x = m[o + 4], c1y = m[o + 5], c1z = m[o + 6];
   const c2x = m[o + 8], c2y = m[o + 9], c2z = m[o + 10];
   const det = c0x * (c1y * c2z - c1z * c2y) - c1x * (c0y * c2z - c0z * c2y) + c2x * (c0y * c1z - c0z * c1y);
-  let sx = Math.hypot(c0x, c0y, c0z) || 1;
-  const sy = Math.hypot(c1x, c1y, c1z) || 1;
-  const sz = Math.hypot(c2x, c2y, c2z) || 1;
+  let sx = Math.hypot(c0x, c0y, c0z);
+  const sy = Math.hypot(c1x, c1y, c1z), sz = Math.hypot(c2x, c2y, c2z);
   if (det < 0) sx = -sx;
-  c0x /= sx; c0y /= sx; c0z /= sx;
-  c1x /= sy; c1y /= sy; c1z /= sy;
+  const c1 = [c1x, c1y, c1z], c2 = [c2x, c2y, c2z];
+  if (sx) { c0x /= sx; c0y /= sx; c0z /= sx; }
+  else [c0x, c0y, c0z] = firstUnit(cross(c1, c2), perp(c1), perp(c2));
+  if (sy) { c1x /= sy; c1y /= sy; c1z /= sy; }
   // Re-orthogonalize columns so mirrored/sheared ancestor hierarchies always yield a unit SO(3) quaternion
   const d01 = c0x * c1x + c0y * c1y + c0z * c1z;
   c1x -= d01 * c0x; c1y -= d01 * c0y; c1z -= d01 * c0z;
-  const l1 = Math.hypot(c1x, c1y, c1z) || 1;
-  c1x /= l1; c1y /= l1; c1z /= l1;
+  const l1 = Math.hypot(c1x, c1y, c1z);
+  if (l1 > 1e-13) { c1x /= l1; c1y /= l1; c1z /= l1; }
+  else { const c0 = [c0x, c0y, c0z]; [c1x, c1y, c1z] = firstUnit(cross(c2, c0), perp(c0)); }
   const r2x = c0y * c1z - c0z * c1y, r2y = c0z * c1x - c0x * c1z, r2z = c0x * c1y - c0y * c1x;
 
   const tr = c0x + c1y + r2z;
@@ -124,7 +142,7 @@ export function mat4DecomposeTRS(m, o = 0) {
     qw = (c0y - c1x) / s; qx = (r2x + c0z) / s; qy = (c1z + r2y) / s; qz = 0.25 * s;
   }
   const ql = Math.hypot(qx, qy, qz, qw) || 1;
-  return { pos: [px, py, pz], rot: [qx / ql, qy / ql, qz / ql, qw / ql], scale: [sx, sy, sz] };
+  return { pos: [px, py, pz], rot: [qx / ql, qy / ql, qz / ql, qw / ql], scale: [snap(sx), snap(sy), snap(sz)] };
 }
 
 const _aug = new Float64Array(32);

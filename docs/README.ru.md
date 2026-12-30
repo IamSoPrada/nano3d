@@ -1,6 +1,6 @@
 # Nano3D — Документация на русском
 
-> **21.98 КБ gzip** ядро · **0 байт WASM** · **50 044 объекта на 60 FPS** · **4×–8× меньше VRAM** · **Real-Time Multi-Bounce GI** · **AOT-конвертер `glTF/GLB/OBJ → .n3d`**
+> **25.70 КБ gzip** ядро · **0 байт WASM** · **50 044 объекта на 60 FPS** · **4×–8× меньше VRAM** · **Real-Time Multi-Bounce GI** · **AOT-конвертер `glTF/GLB/OBJ → .n3d`**
 
 [English README](../README.md) · [Полные замеры против Three.js](./BENCHMARKS.md) · [Справочник API](./API.md) · [Гайд по конвертации моделей](./CONVERTER.md) · [Спецификация `.n3d`](../spec/n3d-format.md)
 
@@ -17,7 +17,7 @@
 
 ```bash
 # Требуется активная коммерческая подписка (доступ к приватному релизному репозиторию):
-npm install git+https://github.com/IamSoPrada/nano3d-release.git#v1.1.0
+npm install git+https://github.com/IamSoPrada/nano3d-release.git#v1.1.4
 npx nano3d-convert ./my_model.glb -o ./public/model.n3d --audit
 ```
 

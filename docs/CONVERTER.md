@@ -54,7 +54,7 @@ npx nano3d-convert ui_prop.glb -o public/ui_prop.n3d --no-lod
 
 ## Upgrading Existing `.n3d` Assets (`npx nano3d-upgrade`)
 
-Nano3D ships an AVIF-lossless `.n3d` geometry/LOD upgrader (`npx nano3d-upgrade`, backed by `tools/upgrade-n3d.mjs`) that rebuilds `LOD1`/`LOD2` clusters and MikkTSpace tangents directly from embedded `LOD0` geometry while keeping embedded AVIF/WebP/PNG texture blobs byte-for-byte identical (`0.00 dB` texture generation loss). By default, in-place CLI runs create a `<file>.n3d.bak` backup (`--no-backup` to skip, or `-o <output.n3d>` to write a new file).
+Nano3D ships an AVIF-lossless `.n3d` geometry/LOD upgrader (`npx nano3d-upgrade`, backed by `tools/upgrade-n3d.mjs`) that rebuilds `LOD1`/`LOD2` clusters and MikkTSpace tangents directly from embedded `LOD0` geometry while keeping embedded AVIF/WebP/PNG texture blobs byte-for-byte identical (`0.00 dB` texture generation loss). By default, in-place CLI runs create a `<file>.n3d.bak` backup (`--no-backup` to skip, or `-o <output.n3d>` to write a new file). An existing backup is never replaced: later runs write `<file>.n3d.bak1`, `<file>.n3d.bak2`, and so on.
 
 ```bash
 # Upgrade an existing .n3d (creates hero.n3d.bak backup by default)
@@ -67,7 +67,7 @@ npx nano3d-upgrade public/hero.n3d -o public/hero_upgraded.n3d --keep-tangents
 ### What `npx nano3d-upgrade` Fixes Without Source Files
 - **`doubleSided: true` `LOD1` & `LOD2` silhouettes:** Separates front and back sheets before Half-Edge QEM simplification so open foliage/card boundaries stay intact with `0` flipped normals.
 - **Un-authored tangent relief:** Recomputes glTF 2.0 / MikkTSpace `+Y`-up tangents for models originally exported without `TANGENT` (pass `--keep-tangents` if the source GLB already had custom authored MikkTSpace tangents).
-- **Shared-skeleton multi-skin animations:** Expands legacy `v1.0.0`/`v1.1.0` single-index channels across sibling skins sharing the same skeleton (note: `v1.1.3+` runtime also plays legacy multi-skin `.n3d` files directly without upgrading).
+- **Shared-skeleton multi-skin animations:** Files made before `v1.1.3` do not say which skin a clip belongs to when all its channels point at skin `0`. The upgrader (and the runtime, without upgrading) lets such a clip drive every skin with the same skeleton: same joint count, parents, and rest pose. Skins with another skeleton stay still. The upgrader prints a warning for these files: if only one of the matching skins should move, re-convert from the source model.
 
 ### When Full Re-Conversion (`npx nano3d-convert`) from `.glb` / `.gltf` / `.obj` Is Required
 Because `.n3d` packs merged runtime textures and compiled tracks rather than original unmerged source assets, **re-run `npx nano3d-convert` on your original `.glb` / `.gltf` / `.obj`** if the asset was compiled before `v1.1.1` and used any of the following:

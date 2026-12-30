@@ -11,6 +11,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
+import { isMain } from '../src/converter/cli-entry.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST_DIR = path.join(ROOT, 'dist');
@@ -240,7 +241,7 @@ export async function buildBundle() {
   return stats;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const stats = await buildBundle();
   console.log('Nano3D Core + Modern Game Pack Built:', JSON.stringify(stats, null, 2));
   if (stats.gzip_bytes > 28 * 1024) {

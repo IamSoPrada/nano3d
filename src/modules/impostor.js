@@ -296,7 +296,9 @@ fn imp_fs(inp: ImpOut) -> @location(0) vec4f {
   var col = albLin * (frame.sunColorAmb.rgb * frame.sunDirInt.w * ndl * 0.31831 + skyDiff * frame.sunColorAmb.w) + albLin * emBoost;
   let fogAmt = clamp((dist - 135.0) / 400.0, 0.0, 0.85);
   col = mix(col, evalSky(-V), fogAmt * fogAmt);
-  return vec4f(select(acesFilm(col), col, hdrLinear), 1.0);
+  // HDR alpha: diffuse albedo luminance after fog, read by the GI pass. The atlas holds no metallic value: impostors
+  // shade metal as a diffuse surface, and their alpha matches that
+  return select(vec4f(acesFilm(col), 1.0), vec4f(col, dot(albLin, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - fogAmt * fogAmt)), hdrLinear);
 }
 `;
 

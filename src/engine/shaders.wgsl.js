@@ -664,6 +664,7 @@ fn resolve_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
   radiance += ((vec3f(1.0) - fresnelAmb) * (1.0 - metallic) * albedo * skyHemisphere + iblSpec) * ao * frame.sunColorAmb.w + emissive;
   let fogT = clamp((viewDist - 135.0) / 400.0, 0.0, 0.85);
   radiance = mix(radiance, evalProceduralSky(-V), fogT * fogT);
-  return vec4f(select(acesToSrgb(radiance), radiance, hdrOut), 1.0);
+  // HDR alpha: diffuse albedo luminance after fog, read by the GI pass
+  return select(vec4f(acesToSrgb(radiance), 1.0), vec4f(radiance, dot(albedo, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - metallic) * (1.0 - fogT * fogT)), hdrOut);
 }
 `;

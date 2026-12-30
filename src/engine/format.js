@@ -158,7 +158,6 @@ export async function decodeN3D(arrayBuffer) {
   }
 
   const animations = [];
-  const hasExplicitSkinIdx = !!(flags & 8);
   for (let a = 0; a < animCount; a++) {
     const nl = u16(), cc = u16(), duration = f32();
     const name = td.decode(sl(nl)); a4();
@@ -174,8 +173,19 @@ export async function decodeN3D(arrayBuffer) {
         values: ty(Float32Array, kc * stride).slice(),
       });
     }
-    const _legacySkin = !hasExplicitSkinIdx && skinCount > 1 && channels.length > 0 && channels.every((c) => c.skinIdx === 0);
-    animations.push({ name, duration, channels, _legacySkin });
+    animations.push({ name, duration, channels, _legacySkin: false });
+  }
+  // Converters before v1.1.1 tagged every channel with skin 0 and v1.1.1-1.1.2 wrote real indices, both without flag 8.
+  // If all channels say skin 0, a clip is shared with the skins that have the same skeleton. A joint outside skin 0 or a
+  // repeated joint + path proves the old format: those clips drive all skins. Result: one boolean per skin.
+  if (!(flags & 8) && skinCount > 1 && animations.every((a) => a.channels.every((c) => c.skinIdx === 0))) {
+    const s0 = skins[0];
+    const old = animations.some((a) => a.channels.some((c) => c.jointIdx >= s0.jointCount)
+      || new Set(a.channels.map((c) => c.jointIdx * 4 + c.path)).size < a.channels.length);
+    const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 1e-4);
+    const shared = skins.map((s) => old || (s.jointCount === s0.jointCount
+      && ['parents', 'restPos', 'restRot', 'restScale'].every((k) => near(s[k], s0[k]))));
+    if (shared.some((v, i) => i && v)) for (const a of animations) a._legacySkin = shared;
   }
 
   const nodes = [];

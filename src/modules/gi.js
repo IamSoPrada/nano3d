@@ -172,12 +172,19 @@ fn gi_trace_cs(@builtin(global_invocation_id) gid: vec3u) {
   // Normalize across azimuthal rays (pi hemisphere factor) & modulate reflected light by receiver surface albedo!
   var curGi = accum * (3.14159265 / (f32(numSlices) * 2.0));
   if ((frame.hizInfo.y & 15u) != 5u) {
-    let direct = textureLoad(hdrTex, vec2u(fullP), 0).rgb;
-    let skyAmb = mix(vec3f(0.11, 0.12, 0.14), vec3f(0.32, 0.42, 0.58), N.y * 0.5 + 0.5) * max(frame.sunColorAmb.w, 0.1);
-    let sunIrr = frame.sunColorAmb.rgb * (frame.sunDirInt.w * 0.31831 * max(dot(N, normalize(frame.sunDirInt.xyz)), 0.0));
-    let refWhite = max(skyAmb + sunIrr * 0.55, vec3f(0.15));
-    let surfAlbedo = clamp(direct / refWhite, vec3f(0.04), vec3f(0.95));
-    curGi *= surfAlbedo;
+    // Alpha holds the receiver's diffuse albedo luminance, so shadowed and lit surfaces reflect the same share of
+    // the bounce. The hue is the lit color divided by the light color: sky plus as much sun as the brightness implies.
+    let lumW = vec3f(0.2126, 0.7152, 0.0722);
+    let direct = textureLoad(hdrTex, vec2u(fullP), 0);
+    let sky = mix(vec3f(0.11, 0.12, 0.14), vec3f(0.32, 0.42, 0.58), N.y * 0.5 + 0.5) * max(frame.sunColorAmb.w, 0.01);
+    let sun = frame.sunColorAmb.rgb * (frame.sunDirInt.w * 0.31831 * max(dot(N, normalize(frame.sunDirInt.xyz)), 0.0));
+    let received = dot(direct.rgb, lumW) / max(direct.a, 0.001);
+    let light = sky + sun * clamp((received - dot(sky, lumW)) / max(dot(sun, lumW), 0.0001), 0.0, 1.0);
+    let hue = (direct.rgb + 0.0001) / light;
+    // Brighter than sky and sun allow: emission or a lamp, whose color says nothing about the surface
+    let known = min(dot(light, lumW) / max(received, 0.0001), 1.0);
+    let tint = mix(vec3f(1.0), hue / dot(hue, lumW), known);
+    curGi *= min(direct.a * tint, vec3f(0.95));
   }
 
   // Temporal reprojection with Reverse-Z depth validation (turns 8 rays into ~40+ noise-free rays!)

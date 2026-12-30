@@ -28,21 +28,22 @@ Initializes WebGPU device, Visibility Buffer, Reverse-Z Hi-Z pyramid, `SceneSoA`
 - `await engine.loadAsset(urlOrArrayBuffer)` — Decodes `.n3d` natively via `DecompressionStream('gzip')` + `createImageBitmap(AVIF)` and uploads meshes, materials, and textures to GPU. Returns `{ meshIds, meshByName, materialIds, texLayers, skins, animations, nodes, meshes }`.
 - `engine.unloadAsset(asset) → boolean` — Despawns entities referencing `asset`, recycles its texture layers, material slots, and baked impostor slots (preserving custom `registerMesh` meshes and remaining assets' impostors), and compacts GPU Mega-Buffers cleanly.
 - `engine.spawn(meshId, opts?) → entityId` — Spawns static or skinned entity (`{ position, rotation, euler, scale, material, visible, castShadow, skin, animation }`), returning a generational entity handle.
-- `engine.spawnAssetNodes(asset, rootOffsetOrOptions?) → AssetNodeGroup` — Spawns all scene nodes defined inside an `.n3d` asset, resolving the full glTF parent-child hierarchy (including mirrored/negative-scale parents, multi-skin characters, and rigid node animations). Accepts `[x, y, z]` or `{ position, rotation, euler, scale }` and returns an `entityId[]` array augmented with `.setPosition(x, y, z)`, `.setRotationEuler(rx, ry, rz)`, `.setRotationQuat(x, y, z, w)`, `.setScale(x, y?, z?)`, `.rig`, and `.rigs` (also accepted directly by `scene.setPosition(group, ...)` / `setRotation*` / `setScale`, while per-entity `scene.setPosition(nodeEntityId, ...)` updates that node's local transform without being overwritten by animations).
+- `engine.spawnAssetNodes(asset, rootOffsetOrOptions?) → AssetNodeGroup` — Spawns all scene nodes defined inside an `.n3d` asset, resolving the full glTF parent-child hierarchy (including mirrored/negative-scale parents, multi-skin characters, and rigid node animations). Accepts `[x, y, z]` or `{ position, rotation, euler, scale }` and returns an `entityId[]` array augmented with `.setPosition(x, y, z)`, `.setRotationEuler(rx, ry, rz)`, `.setRotationQuat(x, y, z, w)`, `.setScale(x, y?, z?)`, `.rig`, and `.rigs` (also accepted directly by `scene.setPosition(group, ...)` / `setRotation*` / `setScale`, while per-entity `scene.setPosition(nodeEntityId, ...)` updates that node's local transform without being overwritten by animations). Edits of single entities are kept when the whole group moves. Edits made while the group or a parent node has zero scale are dropped.
 - `engine.addPointLight(position, color, intensity, radius) → lightId` — Adds dynamic point light (up to 64 active lights, recycling freed handles).
 - `engine.removePointLight(lightId) → boolean` / `engine.clearPointLights()` — Removes one or all point lights and recycles their slots.
 - `engine.onUpdate(fn: (dt, elapsedSec) => void)` — Registers per-frame gameplay callback before animations (returns unsubscribe function).
 - `engine.onPostAnimate(fn: (dt, elapsedSec) => void)` — Registers post-animation callback for CPU IK / look-at / ragdoll overrides (`setBoneRotation` / `setBonePosition`) that automatically re-evaluate dirty rigs before rendering.
 - `engine.onDeviceLost(fn: (info) => void)` — Registers callback invoked if the WebGPU device is lost unexpectedly (not triggered by intentional `engine.dispose()`).
-- `engine.start()` / `engine.stop()` / `engine.step(dt)` / `engine.resize(cssWidth?, cssHeight?)` / `engine.getStats()` / `engine.dispose()`.
+- `engine.start()` / `engine.stop()` / `engine.step(dt)` / `engine.getStats()` / `engine.dispose()`.
+- `engine.resize(cssWidth?, cssHeight?)` — Fits the drawing buffer to the displayed canvas size (called once at engine start; call it again when the window or the canvas layout changes). A canvas without CSS size keeps its original size (its `width` × `height` attributes, or the size you pass here) at any `devicePixelRatio`. The engine declares that size with inline `contain: size`, `contain-intrinsic-size`, and `aspect-ratio`, so any CSS size takes over while it is set, and the original size returns when it is removed.
 
 ### `SceneSoA` — Zero-GC Entities & Skinned Animation
 
 - **Transforms & Lifecycles:** `setPosition(id, x, y, z)`, `setRotationEuler(id, rx, ry, rz)`, `setRotationQuat(id, x, y, z, w)`, `setScale(id, x, y?, z?)`, `setVisible(id, vis)`, `isAlive(id)`, `despawn(id) → boolean` (generational handles — safe against double-despawn and stale handles; recycles both entity slot and bone-matrix slice!).
 - **Animation Crossfade:** `scene.playAnimation(rig, clip, { fade: 0.25, speed: 1, loop: true })`.
-- **Upper/Lower Body Masking:** `scene.playOverlay(rig, aimClip, new Set([4, 5, 6, 7]), { weight: 0.85 })`.
+- **Upper/Lower Body Masking:** `scene.playOverlay(rig, aimClip, new Set([4, 5, 6, 7]), { weight: 0.85 })`. A new overlay replaces the old one; joints outside the new mask return to the base clip or rest pose.
 - **Frame Events:** `scene.onAnimEvent(rig, 'march', 0.5, (rig) => audio.playSynth('step'))`.
-- **Direct Bone Override (IK / Look-At / Ragdoll):** `scene.setBoneRotation(rig, jointIdx, qx, qy, qz, qw)`, `scene.setBonePosition(rig, jointIdx, x, y, z)` (call inside `engine.onPostAnimate(...)` to layer over animations).
+- **Direct Bone Override (IK / Look-At / Ragdoll):** `scene.setBoneRotation(rig, jointIdx, qx, qy, qz, qw)`, `scene.setBonePosition(rig, jointIdx, x, y, z)` (call inside `engine.onPostAnimate(...)` to layer over animations). On a joint that no playing clip or overlay drives, one call is enough: the value stays through crossfades and overlays until you set another one. `rig.restPos` and `rig.restRot` never change, so you can compute an override from them every frame.
 
 ### Debug Modes (`engine.renderer.debugMode`)
 
@@ -104,6 +105,7 @@ Real-Time 32-bit Visibility-Bitmask Multi-Bounce SSGI + 2-Pass À-Trous Denoiser
 import { GIPlugin } from '@iamsopradayou/nano3d/gi';
 const gi = await engine.use(new GIPlugin({ radius: 11.5, intensity: 0.95, multiBounce: 0.5, fastMode: false }));
 ```
+**Custom draw passes (`onAfterOpaque`):** in HDR mode (`engine.renderer.hdrMode`) the alpha channel of the color target holds the diffuse albedo luminance of the visible surface, and `GIPlugin` multiplies the bounce light by it. An opaque pass must write `dot(albedo, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - metallic)` to alpha; with `1.0` the surface receives bounce light as if it were white. A blended pass must keep the existing value: `alpha: { srcFactor: 'zero', dstFactor: 'one' }`. A blended pass that hides the surface, such as fog or water, may reduce it instead: `alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' }`.
 
 ### `PostFXPlugin` (`@iamsopradayou/nano3d/postfx`)
 Half-res Reverse-Z GTAO + 5-step Screen-Space Contact Shadows + 4-level Dual-Kawase HDR Bloom + AgX Punchy / ACES + FXAA (`postfx.setFastMode(true)` switches GTAO & contact shadows to fast HiDPI mode):

@@ -254,7 +254,7 @@ export class ParticlePlugin {
           format,
           blend: {
             color: { srcFactor: 'one', dstFactor: 'one' }, // Additive HDR glow!
-            alpha: { srcFactor: 'one', dstFactor: 'one' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one' }, // Keeps the receiver albedo GI reads from HDR alpha
           },
         }],
       },

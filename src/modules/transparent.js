@@ -263,7 +263,7 @@ export class TransparentPlugin {
           format,
           blend: {
             color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
-            alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one' }, // Keeps the receiver albedo GI reads from HDR alpha
           },
         }],
       },
