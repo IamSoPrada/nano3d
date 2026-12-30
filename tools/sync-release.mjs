@@ -106,7 +106,7 @@ function buildReleaseTree(commitSha) {
   try {
     const env = { ...process.env, GIT_INDEX_FILE: tmpIndex };
     run('git', ['read-tree', `${commitSha}^{tree}`], { env });
-    run('git', ['rm', '--cached', '--ignore-unmatch', '-q', '--', ...RELEASE_EXCLUDE], { env });
+    run('git', ['rm', '-f', '--cached', '--ignore-unmatch', '-q', '--', ...RELEASE_EXCLUDE], { env });
     return run('git', ['write-tree'], { env });
   } finally {
     try {
