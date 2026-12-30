@@ -407,6 +407,8 @@ export class TAAPlugin {
     this._prevSunInt = -1;
     this._curJitUvX = 0;
     this._curJitUvY = 0;
+    this.curJitNdcX = 0;
+    this.curJitNdcY = 0;
 
     this._uboBuf = new ArrayBuffer(224);
     this._uboF32 = new Float32Array(this._uboBuf);
@@ -427,6 +429,8 @@ export class TAAPlugin {
     if (!this.enabled || rw < 2 || rh < 2) {
       this._curJitUvX = 0;
       this._curJitUvY = 0;
+      this.curJitNdcX = 0;
+      this.curJitNdcY = 0;
       return [0, 0];
     }
 
@@ -468,6 +472,8 @@ export class TAAPlugin {
     const py = hy * this.jitterScale;
     const ndcX = (2.0 * px) / rw;
     const ndcY = (-2.0 * py) / rh;
+    this.curJitNdcX = ndcX;
+    this.curJitNdcY = ndcY;
     this._curJitUvX = ndcX * 0.5;
     this._curJitUvY = -ndcY * 0.5;
     return [ndcX, ndcY];

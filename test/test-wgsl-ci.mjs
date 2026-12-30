@@ -673,6 +673,46 @@ const IN_PAGE_AUDIT = `(async () => {
     }
   }
 
+  // Stage 5: ClusteredLightsPlugin illuminates surfaces from light index > 64 and enforces spotlight cones within 8-storage-buffer WebGPU 1.0 limit
+  {
+    if (!mod.ClusteredLightsPlugin) {
+      errors.push('ClusteredLightsPlugin not exported from Modern Pack');
+    } else {
+      const cl3 = await eng3.use(new mod.ClusteredLightsPlugin({ maxLights: 512 }));
+      eng3.renderer.setRenderScale(1.0);
+      eng3.renderer.sunIntensity = 0;
+      eng3.renderer.ambientIntensity = 0;
+      eng3.camera.position.set([50, 7, 0.1]);
+      eng3.camera.target.set([50, 0, 0]);
+      const testFloor = eng3.spawn(whiteMesh, { position: [50, 0, 0], castShadow: false });
+      eng3.renderer.clearPointLights();
+      // Fill first 120 slots (> 64 legacy UBO cap!) with distant lights that do not reach (50,0,0)
+      for (let i = 0; i < 120; i++) {
+        eng3.addPointLight([400 + i * 2, 10, 400], [0, 0, 1], 100, 15);
+      }
+      // Light #120: bright green spotlight at (50, 0.35, 0) pointing UPWARD [0, +1, 0] (shares floor froxel, so per-pixel cone must reject it!)
+      eng3.addPointLight([50, 0.35, 0], [0, 1, 0], 600, 25, { dir: [0, 1, 0], innerCos: 0.86, outerCos: 0.35 });
+      // Light #121: warm red spotlight at (50, 5, 0) pointing DOWNWARD [0, -1, 0] — must light floor even though index 121 >> 64!
+      const downId = eng3.addPointLight([50, 5, 0], [1, 0.1, 0.05], 320, 25, { dir: [0, -1, 0], innerCos: 0.86, outerCos: 0.30, softBias: 1.0 });
+
+      const pxLit = await hdrCentre(2);
+      if (!(pxLit[0] > 0.12 && pxLit[1] < pxLit[0] * 0.25)) {
+        errors.push('Clustered spotlight #121 failed to light floor or upward cone #120 leaked green: rgb=' + pxLit.slice(0, 3).map((v) => v.toFixed(3)));
+      }
+
+      // Disabling ClusteredLightsPlugin falls back to legacy 64-light UBO (where index 121 is beyond 64 -> dark floor)
+      cl3.setEnabled(false);
+      const pxLegacy = await hdrCentre(2);
+      if (!(pxLegacy[0] < 0.02)) {
+        errors.push('ClusteredLightsPlugin fallback to 64-light UBO did not deactivate clustered buffer: r=' + pxLegacy[0]);
+      }
+      cl3.setEnabled(true);
+      eng3.removePointLight(downId);
+      eng3.renderer.clearPointLights();
+      eng3.scene.despawn(testFloor);
+    }
+  }
+
   eng3.step(0.016);
   await dev3.queue.onSubmittedWorkDone();
 
@@ -685,6 +725,7 @@ const IN_PAGE_AUDIT = `(async () => {
     const eRaw = await rawMod.createEngine(cRaw, { maxEntities: 16, maxBones: 8, maxClustersPerFrame: 1024, texSize: 64, maxTexLayers: 4, enableInput: false });
     eRaw.renderer.device.addEventListener('uncapturederror', (e) => errors.push('raw: ' + (e.error?.message || String(e.error))));
     await eRaw.use(new rawMod.CSMPlugin({ mapSize: 256 }));
+    await eRaw.use(new rawMod.ClusteredLightsPlugin({ maxLights: 128 }));
     await eRaw.use(new rawMod.TransparentPlugin({ maxClusters: 64 }));
     await eRaw.use(new rawMod.ParticlePlugin({ maxParticles: 64 }));
     await eRaw.use(new rawMod.ImpostorPlugin({ grid: 4, atlasSize: 128, maxSlots: 1, maxInstances: 8 }));

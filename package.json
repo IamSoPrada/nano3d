@@ -91,6 +91,10 @@
       "types": "./types/modules.d.ts",
       "import": "./src/modules/taa.js"
     },
+    "./clustered-lights": {
+      "types": "./types/modules.d.ts",
+      "import": "./src/modules/clustered-lights.js"
+    },
     "./inspector": {
       "types": "./types/modules.d.ts",
       "import": "./src/modules/inspector.js"

@@ -149,8 +149,8 @@ export class Nano3D {
     return this.scene._spawnNodes(asset, rootOffset);
   }
 
-  addPointLight(position, color, intensity, radius) {
-    return this.renderer.addPointLight(position, color, intensity, radius);
+  addPointLight(position, color, intensity, radius, spot) {
+    return this.renderer.addPointLight(position, color, intensity, radius, spot);
   }
   removePointLight(index) { return this.renderer.removePointLight(index); }
   clearPointLights() { this.renderer.clearPointLights(); }

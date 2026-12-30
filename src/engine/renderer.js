@@ -120,6 +120,8 @@ export class WebGPURenderer {
     this.frameUbo = mkB(FRAME_UBO_BYTES, UU);
     this.matUbo = mkB(MAX_MATERIALS * 64, UU);
     this.lightUbo = mkB(MAX_LIGHTS * 32, UU);
+    this._dummyClusterBuf = mkB(64, US);
+    this.clusterLightBuf = this._dummyClusterBuf;
     this.ctrlArgs = mkB(208, US | U.INDIRECT | U.COPY_SRC);
     this.dispArgs = mkB(48, US | U.INDIRECT);
     this._ctrlReadback = mkB(208, U.MAP_READ | U.COPY_DST);
@@ -263,6 +265,12 @@ export class WebGPURenderer {
     for (const p of this.plugins) p.onShadowRebuilt?.();
   }
 
+  setClusterLightBuffer(buf) {
+    this.clusterLightBuf = buf || this._dummyClusterBuf;
+    if (this.depthTex) this._rebuildScreenBindGroups();
+    for (const p of this.plugins) p.onClusterLightsRebuilt?.();
+  }
+
   setTextureArray(tex, format, dxt5nm = false) {
     this.texArray?.destroy();
     this.texArray = tex;
@@ -363,7 +371,7 @@ export class WebGPURenderer {
     for (let m = 1; m < this._hizMaxMips; m++) this._bgHizReduce.push(this._bg(this._pHizRed, 0, [hm(m - 1), hm(m)]));
     this._bgResolveTex = this._bg(this._pResolve, 1, [
       this._vv, this._v2a(this.texArray), this.texSampler,
-      this._v2a(this.shadowTex), this.shadowSampler,
+      this._v2a(this.shadowTex), this.shadowSampler, this.clusterLightBuf,
     ]);
   }
 
@@ -589,8 +597,17 @@ export class WebGPURenderer {
     for (const p of this.plugins) p.onMegaRebuilt?.();
   }
 
-  addPointLight(position, color = [1, 0.85, 0.7], intensity = 10, radius = 16) {
-    const item = { position: [...position], color: [...color], intensity, radius };
+  addPointLight(position, color = [1, 0.85, 0.7], intensity = 10, radius = 16, spot = null) {
+    const item = {
+      position: [...position],
+      color: [...color],
+      intensity,
+      radius,
+      dir: spot?.dir ? [...spot.dir] : null,
+      innerCos: spot?.innerCos ?? -1,
+      outerCos: spot?.outerCos ?? -1,
+      softBias: spot?.softBias ?? 0.15,
+    };
     const id = this._freeLights.length ? this._freeLights.pop() : this.lights.length;
     this.lights[id] = item;
     this._lightsDirty = true;
@@ -765,6 +782,7 @@ export class WebGPURenderer {
     }
 
     this._encodeHizBuild(enc);
+    for (const p of this.plugins) p.onBeforeResolve?.(enc, scene, camera);
     {
       const cp2 = enc.beginComputePass();
       stepC(cp2, this._pPrepP2, this._bgPrepP2, 1);
@@ -780,6 +798,7 @@ export class WebGPURenderer {
     }
 
     this._encodeHizBuild(enc);
+    for (const p of this.plugins) p.onBeforeResolve?.(enc, scene, camera);
 
     const swapView = this._v(this.context.getCurrentTexture());
     const colorTargetView = this.hdrMode ? this._hv : swapView;
@@ -881,6 +900,6 @@ export class WebGPURenderer {
 
   dispose() {
     this._disposed = true;
-    for (const x of [this.depthTex, this.prevInstanceBuf, this.visTex, this.hizTex, this.hdrTex, this.texArray, this.shadowTex, this.device]) x?.destroy();
+    for (const x of [this.depthTex, this.prevInstanceBuf, this._dummyClusterBuf, this.visTex, this.hizTex, this.hdrTex, this.texArray, this.shadowTex, this.device]) x?.destroy();
   }
 }

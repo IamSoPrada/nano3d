@@ -25,6 +25,7 @@ import {
   getTerrainBiome,
   smoothstep,
 } from './world-data.mjs';
+import { WGSL_CLUSTER_LIGHTS } from '../../src/engine/shaders.wgsl.js';
 
 const MAP_RES = 512;
 const GRID_DIM = 256;
@@ -610,6 +611,9 @@ struct GrassTuft {
 @group(0) @binding(3) var<storage, read> visibleTufts: array<GrassTuft>;
 @group(0) @binding(4) var shadowTex: texture_depth_2d_array;
 @group(0) @binding(5) var shadowSampler: sampler_comparison;
+@group(0) @binding(6) var<storage, read> clusterData: array<vec4f>;
+
+${WGSL_CLUSTER_LIGHTS}
 
 struct VOut {
   @builtin(position) pos: vec4f,
@@ -841,21 +845,33 @@ fn grass_fs(inp: VOut, @builtin(front_facing) frontFacing: bool) -> @location(0)
 
   var color = (directDiff + sss * 0.32 + spec * 0.22) * sunRad;
 
-  // 4. Dynamic Player Car Headlights, Taillights, Nitro Glow & Backfire Flash (first 4 lights in lightUbo!)
-  let pCnt = min(frame.counts.y, 4u);
-  for (var li = 0u; li < pCnt; li++) {
-    let pl = lights.items[li];
-    if (pl.colorInt.w <= 0.01) { continue; }
-    let toL = pl.posRadius.xyz - inp.worldPos;
-    let d2 = dot(toL, toL);
-    let r = pl.posRadius.w;
-    if (d2 < r * r) {
-      let dist = sqrt(d2);
-      let L = toL / max(dist, 1e-4);
-      let att = pow(clamp(1.0 - dist / r, 0.0, 1.0), 2.0) / (d2 + 0.18);
-      let lWrap = clamp((dot(N, L) + 0.45) / 1.45, 0.0, 1.0);
-      let lTrans = pow(max(dot(-V, L), 0.0), 2.0) * 0.35 * t;
-      color += (albedo * (lWrap * 0.31830988 + lTrans)) * pl.colorInt.rgb * pl.colorInt.w * att * (0.45 + 0.55 * rootAO);
+  // 4. Clustered Streetlamps, Headlights, Taillights & Dynamic Lights (with legacy 4-light UBO fallback)
+  if (clusterData[0].w > 0.5) {
+    let span = clusterFroxelSpan(inp.pos.xy, inp.worldPos);
+    for (var s = 0u; s < span.x; s++) {
+      let ls = sampleClusterLight(clusterUnpackIndex(span.y, s), inp.worldPos);
+      if (ls.valid) {
+        let lWrap = clamp((dot(N, ls.dir) + 0.45) / 1.45, 0.0, 1.0);
+        let lTrans = pow(max(dot(-V, ls.dir), 0.0), 2.0) * 0.35 * t;
+        color += min((albedo * (lWrap * 0.31830988 + lTrans)) * ls.radiance * (0.45 + 0.55 * rootAO), vec3f(18.0));
+      }
+    }
+  } else {
+    let pCnt = min(frame.counts.y, 4u);
+    for (var li = 0u; li < pCnt; li++) {
+      let pl = lights.items[li];
+      if (pl.colorInt.w <= 0.01) { continue; }
+      let toL = pl.posRadius.xyz - inp.worldPos;
+      let d2 = dot(toL, toL);
+      let r = pl.posRadius.w;
+      if (d2 < r * r) {
+        let dist = sqrt(d2);
+        let L = toL / max(dist, 1e-4);
+        let att = pow(clamp(1.0 - dist / r, 0.0, 1.0), 2.0) / (d2 + 0.18);
+        let lWrap = clamp((dot(N, L) + 0.45) / 1.45, 0.0, 1.0);
+        let lTrans = pow(max(dot(-V, L), 0.0), 2.0) * 0.35 * t;
+        color += (albedo * (lWrap * 0.31830988 + lTrans)) * pl.colorInt.rgb * pl.colorInt.w * att * (0.45 + 0.55 * rootAO);
+      }
     }
   }
 
@@ -1005,7 +1021,7 @@ export class GrassFieldPlugin {
   }
 
   _rebuildDrawBindGroups() {
-    if (!this.pHdr || !this.r.shadowTex) return;
+    if (!this.pHdr || !this.r.shadowTex || !this.r.clusterLightBuf) return;
     const shadowView = this.r.shadowTex.createView({ dimension: '2d-array' });
     const entries = [
       [0, this.r.frameUbo],
@@ -1014,10 +1030,16 @@ export class GrassFieldPlugin {
       [3, this.visibleTuftsBuf],
       [4, shadowView],
       [5, this.r.shadowSampler],
+      [6, this.r.clusterLightBuf],
     ];
     this.bgDrawSdr = this.r._bg(this.pSdr, 0, entries);
     this.bgDrawHdr = this.r._bg(this.pHdr, 0, entries);
     this._boundShadow = this.r.shadowTex;
+    this._boundCluster = this.r.clusterLightBuf;
+  }
+
+  onClusterLightsRebuilt() {
+    this._rebuildDrawBindGroups();
   }
 
   setFastMode(v) {
@@ -1087,7 +1109,7 @@ export class GrassFieldPlugin {
     if (this.r.debugMode !== 0 && this.r.debugMode !== 5) return;
 
     // Lazily refresh draw bind groups if CSMPlugin swapped this.r.shadowTex
-    if (!this.bgDrawHdr || this._boundShadow !== this.r.shadowTex) {
+    if (!this.bgDrawHdr || this._boundShadow !== this.r.shadowTex || this._boundCluster !== this.r.clusterLightBuf) {
       this._rebuildDrawBindGroups();
     }
     if (!this.bgDrawHdr) return;

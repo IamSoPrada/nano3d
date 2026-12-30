@@ -795,4 +795,31 @@ export const regressions = [
     taa.getJitter(1600, 900, cam, r);
     assert.equal(taa.needsReset, true, 'Camera teleport must flag history reset');
   }],
+
+  ['ClusteredLightsPlugin packs 1100+ point & cone spotlights while preserving first light index order', async () => {
+    const { ClusteredLightsPlugin } = await import('../src/modules/clustered-lights.js');
+    const cl = new ClusteredLightsPlugin({ maxLights: 2048 });
+    const lights = [
+      { position: [0, 2, 10], color: [1, 0.95, 0.85], intensity: 40, radius: 50, dir: [0, -0.1, -1], innerCos: 0.9, outerCos: 0.5 },
+      { position: [0, 1, 14], color: [1, 0.1, 0.05], intensity: 12, radius: 18 },
+    ];
+    for (let i = 0; i < 1100; i++) {
+      lights.push({ position: [(i % 50) * 4 - 100, 8.85, Math.floor(i / 50) * 6 - 60], color: [1, 0.7, 0.4], intensity: 600, radius: 46, dir: [0, -1, 0], innerCos: 0.86, outerCos: 0.30, softBias: 4.0 });
+    }
+    const cam = {
+      position: new Float32Array([0, 4, 20]),
+      view: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -4, -20, 1]),
+      proj: new Float32Array([1.0, 0, 0, 0, 0, 1.73, 0, 0, 0, 0, 0.0001, -1, 0, 0, 0.2, 0]),
+    };
+    const count = cl.packSceneLights(lights, cam);
+    assert.ok(count > 200, `Expected > 200 active lights packed past 64-UBO cap, got ${count}`);
+    // First two lights (HEAD=0, TAIL=1) must remain in slots 0 and 1
+    assert.equal(cl.packedLightData[0], 0);
+    assert.equal(cl.packedLightData[2], 10);
+    assert.equal(cl.packedLightData[12], 0);
+    assert.equal(cl.packedLightData[14], 14);
+    // Slot 0 has spotlight cone scale > 0; slot 1 is omni (spotScale == 0, spotOffset == 1)
+    assert.ok(Math.hypot(cl.packedLightData[8], cl.packedLightData[9], cl.packedLightData[10]) > 1.0, 'Headlight must encode non-zero scaled spotlight axis');
+    assert.equal(cl.packedLightData[19], 1.0, 'Omni point light must encode spotOffset = 1.0');
+  }],
 ];

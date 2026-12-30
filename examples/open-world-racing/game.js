@@ -22,6 +22,7 @@ import {
   ParticlePlugin,
   GIPlugin,
   TAAPlugin,
+  ClusteredLightsPlugin,
   PostFXPlugin,
   QualityPlugin,
   Audio3D,
@@ -46,8 +47,12 @@ const TIME_PRESETS = [
     sunColor: [1.0, 0.72, 0.42],
     sunIntensity: 4.2,
     ambientIntensity: 0.72,
-    headlightInt: 20,
+    headlightInt: 26,
     taillightInt: 11,
+    lampInt: 320,
+    lampCol: [1.0, 0.70, 0.40],
+    trafficHeadInt: 22,
+    trafficTailInt: 6,
     neonBoost: 1.05,
     giIntensity: 0.98,
   },
@@ -58,8 +63,12 @@ const TIME_PRESETS = [
     sunColor: [0.28, 0.42, 0.88],
     sunIntensity: 0.48,
     ambientIntensity: 0.16,
-    headlightInt: 46,
+    headlightInt: 125,
     taillightInt: 20,
+    lampInt: 1100,
+    lampCol: [1.0, 0.66, 0.34],
+    trafficHeadInt: 62,
+    trafficTailInt: 13,
     neonBoost: 1.90,
     giIntensity: 1.48,
   },
@@ -70,8 +79,12 @@ const TIME_PRESETS = [
     sunColor: [1.0, 0.97, 0.92],
     sunIntensity: 3.7,
     ambientIntensity: 0.96,
-    headlightInt: 6,
-    taillightInt: 5,
+    headlightInt: 0,
+    taillightInt: 4,
+    lampInt: 0,
+    lampCol: [1.0, 0.70, 0.40],
+    trafficHeadInt: 0,
+    trafficTailInt: 0,
     neonBoost: 0.55,
     giIntensity: 0.78,
   },
@@ -341,6 +354,7 @@ async function main() {
 
   const compressor = await engine.use(new GPUBlockCompressor({ format: 'auto' }));
   await engine.use(new CSMPlugin({ mapSize: 1536, splits: [22, 76, 210] }));
+  const clusteredLights = await engine.use(new ClusteredLightsPlugin({ maxLights: 2048 }));
   const impostors = await engine.use(new ImpostorPlugin({ grid: 8, atlasSize: 1024, maxSlots: 14 }));
   const terrainRoad = await engine.use(new TerrainRoadPlugin('sunset'));
   const grassField = await engine.use(new GrassFieldPlugin());
@@ -487,13 +501,22 @@ async function main() {
   let dynamicPropIds = [];
   let worldColliders = [];
   let neonArchLightIndices = [];
+  let streetLampLightIndices = [];
   let currentDensity = 'high';
+  let timeIdx = 0;
 
-  const LIGHT_HEAD     = engine.addPointLight([0, 4, 270], [0.92, 0.96, 1.0], 20, 38);
+  // Preserve exact initial indices 0..4 (`LIGHT_HEAD`..`LIGHT_CP`) for backward compatibility
+  const LIGHT_HEAD     = engine.addPointLight([0, 4, 270], [1.0, 0.95, 0.86], 26, 72, { dir: [0, -0.045, 1], innerCos: 0.94, outerCos: 0.74, softBias: 9.5 });
   const LIGHT_TAIL     = engine.addPointLight([0, 3, 270], [1.0, 0.10, 0.06], 11, 20);
   const LIGHT_NITRO    = engine.addPointLight([0, 3, 270], [0.18, 0.74, 1.0], 0, 16);
   const LIGHT_BACKFIRE = engine.addPointLight([0, 3, 270], [1.0, 0.45, 0.12], 0, 14);
   const LIGHT_CP       = engine.addPointLight([0, -100, 0], [0.15, 0.92, 1.0], 0, 34);
+  const LIGHT_HEAD_R   = engine.addPointLight([0, 4, 270], [1.0, 0.95, 0.86], 26, 72, { dir: [0, -0.045, 1], innerCos: 0.94, outerCos: 0.74, softBias: 9.5 });
+
+  const trafficLightPairs = traffic.cars.map(() => ({
+    head: engine.addPointLight([0, -100, 0], [1.0, 0.95, 0.86], 0, 38, { dir: [0, -0.11, 1], innerCos: 0.88, outerCos: 0.50, softBias: 1.6 }),
+    tail: engine.addPointLight([0, -100, 0], [1.0, 0.10, 0.06], 0, 12, { softBias: 0.35 }),
+  }));
 
   function populateWorldProps(density) {
     for (const id of dynamicPropIds) engine.scene.despawn(id);
@@ -558,6 +581,21 @@ async function main() {
       });
       neonArchLightIndices.push(engine.addPointLight([0, 9, 0], [0.22, 0.85, 1.0], 26, 48));
     }
+    if (streetLampLightIndices.length === 0) {
+      const tp = TIME_PRESETS[timeIdx] || TIME_PRESETS[0];
+      for (const l of pl.lamps) {
+        const ax = Math.sin(l.yaw), az = Math.cos(l.yaw);
+        for (const s of [-1, 1]) {
+          streetLampLightIndices.push(engine.addPointLight(
+            [l.x + ax * s * 2.1, l.y + 8.85, l.z + az * s * 2.1],
+            tp.lampCol,
+            tp.lampInt,
+            46,
+            { dir: [0, -1, 0], innerCos: 0.86, outerCos: 0.30, softBias: 4.0 },
+          ));
+        }
+      }
+    }
     if (car) car.colliders = worldColliders;
   }
 
@@ -602,7 +640,6 @@ async function main() {
   });
 
   // 5. Time-of-Day, Camera & Race State
-  let timeIdx = 0;
   let camIdx = 0;
   let camPos = [car.x - Math.sin(car.yaw) * 6.5, car.y + 2.2, car.z - Math.cos(car.yaw) * 6.5];
   let camLook = [car.x, car.y + 1.0, car.z];
@@ -633,6 +670,13 @@ async function main() {
     oceanWater.setPreset(tp.id);
     for (const li of neonArchLightIndices) {
       if (engine.renderer.lights[li]) engine.renderer.lights[li].intensity = 24 * tp.neonBoost;
+    }
+    for (const li of streetLampLightIndices) {
+      const sl = engine.renderer.lights[li];
+      if (sl) {
+        sl.color[0] = tp.lampCol[0]; sl.color[1] = tp.lampCol[1]; sl.color[2] = tp.lampCol[2];
+        sl.intensity = tp.lampInt;
+      }
     }
     engine.renderer._lightsDirty = true;
     taaPlugin.resetHistory();
@@ -946,11 +990,25 @@ async function main() {
     }
     particles._emittersDirty = true;
 
-    // Dynamic Headlights, Taillights, Nitro Glow & Gearshift Backfire Flash (feeds Real-Time Multi-Bounce GI!)
+    // Dynamic Dual-Cone Headlights, Taillights, Traffic Fleet Lights, Nitro Glow & Backfire Flash
     const tp = TIME_PRESETS[timeIdx];
+    const cFx = Math.sin(car.yaw), cFz = Math.cos(car.yaw);
+    const cRx = Math.cos(car.yaw), cRz = -Math.sin(car.yaw);
+    const aimY = -0.045 - Math.sin(car.pitch) * 0.65;
+
     const lHead = engine.renderer.lights[LIGHT_HEAD];
-    lHead.position[0] = car.headLightPos[0]; lHead.position[1] = car.headLightPos[1]; lHead.position[2] = car.headLightPos[2];
+    lHead.position[0] = car.x - cRx * 0.68 + cFx * 1.92;
+    lHead.position[1] = car.y + 0.70;
+    lHead.position[2] = car.z - cRz * 0.68 + cFz * 1.92;
+    lHead.dir[0] = cFx; lHead.dir[1] = aimY; lHead.dir[2] = cFz;
     lHead.intensity = tp.headlightInt;
+
+    const lHeadR = engine.renderer.lights[LIGHT_HEAD_R];
+    lHeadR.position[0] = car.x + cRx * 0.68 + cFx * 1.92;
+    lHeadR.position[1] = car.y + 0.70;
+    lHeadR.position[2] = car.z + cRz * 0.68 + cFz * 1.92;
+    lHeadR.dir[0] = cFx; lHeadR.dir[1] = aimY; lHeadR.dir[2] = cFz;
+    lHeadR.intensity = tp.headlightInt;
 
     const lTail = engine.renderer.lights[LIGHT_TAIL];
     lTail.position[0] = car.tailLightPos[0]; lTail.position[1] = car.tailLightPos[1]; lTail.position[2] = car.tailLightPos[2];
@@ -966,6 +1024,20 @@ async function main() {
     const lBack = engine.renderer.lights[LIGHT_BACKFIRE];
     lBack.position[0] = exMidX; lBack.position[1] = exMidY; lBack.position[2] = exMidZ;
     lBack.intensity = backfireTimer > 0 ? 32 * (backfireTimer / 0.12) : 0;
+
+    for (let ti = 0; ti < trafficLightPairs.length; ti++) {
+      const tc = traffic.cars[ti];
+      const pair = trafficLightPairs[ti];
+      const th = engine.renderer.lights[pair.head];
+      const tt = engine.renderer.lights[pair.tail];
+      if (!tc) { th.intensity = 0; tt.intensity = 0; continue; }
+      const tfx = Math.sin(tc.yaw), tfz = Math.cos(tc.yaw);
+      th.position[0] = tc.x + tfx * 2.05; th.position[1] = tc.y + 0.72; th.position[2] = tc.z + tfz * 2.05;
+      th.dir[0] = tfx; th.dir[1] = -0.11; th.dir[2] = tfz;
+      th.intensity = tp.trafficHeadInt;
+      tt.position[0] = tc.x - tfx * 2.15; tt.position[1] = tc.y + 0.68; tt.position[2] = tc.z - tfz * 2.15;
+      tt.intensity = tp.trafficTailInt;
+    }
     engine.renderer._lightsDirty = true;
 
     // Visceral Speed & Acceleration Dynamic Camera (Surge Lag + Banking + High-Speed Micro-Shake + Speed FOV!)

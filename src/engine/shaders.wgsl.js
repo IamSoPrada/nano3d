@@ -9,6 +9,58 @@
  * Readable source identifiers are automatically minified at build time by `tools/build-bundle.mjs`.
  */
 
+export const WGSL_CLUSTER_LIGHTS = /* wgsl */ `
+struct ClusterLightSample {
+  dir: vec3f,
+  radiance: vec3f,
+  valid: bool,
+}
+
+fn clusterFroxelSpan(fragXY: vec2f, worldPos: vec3f) -> vec2u {
+  let g0 = clusterData[0];
+  if (g0.w < 0.5) { return vec2u(0u, 0u); }
+  let g1 = clusterData[1];
+  let camFwd = clusterData[2].xyz;
+  let hdr3 = bitcast<vec4u>(clusterData[3]);
+  let gx = u32(g0.x);
+  let gy = u32(g0.y);
+  let gz = u32(g0.z);
+  let tx = min(u32(max(fragXY.x, 0.0) * frame.screenParams.z * g0.x), gx - 1u);
+  let ty = min(u32(max(fragXY.y, 0.0) * frame.screenParams.w * g0.y), gy - 1u);
+  let viewZ = max(dot(worldPos - frame.camPosTime.xyz, camFwd), g1.x);
+  if (viewZ > g1.w) { return vec2u(0u, 0u); }
+  let sz = u32(clamp(floor(log(viewZ) * g1.y + g1.z), 0.0, f32(gz - 1u)));
+  let cid = (sz * gy + ty) * gx + tx;
+  let cntWord = bitcast<vec4u>(clusterData[4u + (cid >> 2u)]);
+  return vec2u(cntWord[cid & 3u], hdr3.x + cid * hdr3.w);
+}
+
+fn clusterUnpackIndex(listBase: u32, slot: u32) -> u32 {
+  let v = bitcast<vec4u>(clusterData[listBase + (slot >> 3u)]);
+  let w = v[(slot >> 1u) & 3u];
+  return (w >> ((slot & 1u) * 16u)) & 0xffffu;
+}
+
+fn sampleClusterLight(li: u32, worldPos: vec3f) -> ClusterLightSample {
+  let base = bitcast<u32>(clusterData[3].y) + li * 3u;
+  let pRad = clusterData[base];
+  let toL = pRad.xyz - worldPos;
+  let d2 = dot(toL, toL);
+  let r = pRad.w;
+  if (d2 >= r * r) { return ClusterLightSample(vec3f(0.0), vec3f(0.0), false); }
+  let cOff = clusterData[base + 1u];
+  let sDir = clusterData[base + 2u];
+  let dist = sqrt(d2);
+  let Ldir = toL / max(dist, 1e-4);
+  let ct = clamp(-dot(Ldir, sDir.xyz) + cOff.w, 0.0, 1.0);
+  if (ct <= 0.0) { return ClusterLightSample(vec3f(0.0), vec3f(0.0), false); }
+  let cone = ct * ct * (3.0 - 2.0 * ct);
+  let w = 1.0 - dist / r;
+  let atten = (w * w) * cone / (d2 + sDir.w);
+  return ClusterLightSample(Ldir, cOff.xyz * atten, true);
+}
+`;
+
 export const SHADER_CORE = /* wgsl */ `
 struct FrameUniforms {
   viewProj: mat4x4f,
@@ -74,6 +126,9 @@ struct PulledCorner { worldPos: vec4f, uv: vec2f, matId: u32, triLocal: u32, val
 @group(1) @binding(2) var texSampler: sampler;
 @group(1) @binding(3) var shadowArray: texture_depth_2d_array;
 @group(1) @binding(4) var shadowSampler: sampler_comparison;
+@group(1) @binding(5) var<storage, read> clusterData: array<vec4f>;
+
+${WGSL_CLUSTER_LIGHTS}
 
 fn unpackSnorm8(val: u32) -> f32 {
   let byteVal = i32(val & 255u);
@@ -645,16 +700,26 @@ fn resolve_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
   let V = (frame.camPosTime.xyz - worldPos) / max(viewDist, 1e-4);
   let L = normalize(frame.sunDirInt.xyz);
   var radiance = evalGgxBrdf(N, V, L, albedo, roughness, metallic) * frame.sunColorAmb.rgb * frame.sunDirInt.w * sampleShadowPcf(worldPos, N, L, cascadeLayer, fragCoord.xy);
-  let pointLightCount = min(frame.counts.y, 64u);
-  for (var li = 0u; li < pointLightCount; li++) {
-    let pl = lights.items[li];
-    let toLight = pl.posRadius.xyz - worldPos;
-    let dist2 = dot(toLight, toLight);
-    let rad = pl.posRadius.w;
-    if (dist2 < rad * rad) {
-      let dist = sqrt(dist2);
-      let atten = pow(clamp(1.0 - dist / rad, 0.0, 1.0), 2.0) / (dist2 + 0.15);
-      radiance += evalGgxBrdf(N, V, toLight / max(dist, 1e-4), albedo, roughness, metallic) * pl.colorInt.rgb * pl.colorInt.w * atten;
+  if (clusterData[0].w > 0.5) {
+    let span = clusterFroxelSpan(fragCoord.xy, worldPos);
+    for (var s = 0u; s < span.x; s++) {
+      let ls = sampleClusterLight(clusterUnpackIndex(span.y, s), worldPos);
+      if (ls.valid) {
+        radiance += min(evalGgxBrdf(N, V, ls.dir, albedo, roughness, metallic) * ls.radiance, vec3f(24.0));
+      }
+    }
+  } else {
+    let pointLightCount = min(frame.counts.y, 64u);
+    for (var li = 0u; li < pointLightCount; li++) {
+      let pl = lights.items[li];
+      let toLight = pl.posRadius.xyz - worldPos;
+      let dist2 = dot(toLight, toLight);
+      let rad = pl.posRadius.w;
+      if (dist2 < rad * rad) {
+        let dist = sqrt(dist2);
+        let atten = pow(clamp(1.0 - dist / rad, 0.0, 1.0), 2.0) / (dist2 + 0.15);
+        radiance += evalGgxBrdf(N, V, toLight / max(dist, 1e-4), albedo, roughness, metallic) * pl.colorInt.rgb * pl.colorInt.w * atten;
+      }
     }
   }
   let skyHemisphere = mix(vec3f(0.11, 0.12, 0.14), vec3f(0.32, 0.42, 0.58), N.y * 0.5 + 0.5);

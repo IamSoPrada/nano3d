@@ -115,6 +115,17 @@ const taa = await engine.use(new TAAPlugin({ historyWeight: 0.92 }));
 // taa.resetHistory() forces an immediate history flush (also triggered automatically on teleports, camera cuts, sun changes, and resizes)
 ```
 
+### `ClusteredLightsPlugin` (`@iamsopradayou/nano3d/clustered-lights`)
+`16×9×24` logarithmic 3D froxel clustered lighting supporting `1,000+` dynamic point & cone spotlights in a single packed WebGPU 1.0 storage buffer (preserving `engine.addPointLight(...)` indices and degrading seamlessly to the 64-light UBO path when disabled):
+```js
+import { ClusteredLightsPlugin } from '@iamsopradayou/nano3d/clustered-lights';
+const clustered = await engine.use(new ClusteredLightsPlugin({ maxLights: 2048 }));
+// Downward streetlamp cone spotlight (outerCos=0.30, innerCos=0.86):
+engine.addPointLight([10, 8.85, -20], [1.0, 0.68, 0.36], 950, 46, {
+  dir: [0, -1, 0], innerCos: 0.86, outerCos: 0.30, softBias: 4.0,
+});
+```
+
 ### `PostFXPlugin` (`@iamsopradayou/nano3d/postfx`)
 Half-res Reverse-Z GTAO + 5-step Screen-Space Contact Shadows + 4-level Dual-Kawase HDR Bloom + AgX Punchy / ACES + FXAA (`postfx.setFastMode(true)` switches GTAO & contact shadows to fast HiDPI mode):
 ```js

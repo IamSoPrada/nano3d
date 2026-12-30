@@ -6,6 +6,7 @@
 // Open interface stubs merge cleanly with `@webgpu/types` when installed and keep strict `tsc` green without it.
 declare global {
   interface GPUDevice {}
+  interface GPUBuffer {}
   interface GPUCanvasContext {}
   interface GPUTexture {}
   interface GPUTextureView {}
@@ -169,6 +170,13 @@ export interface AssetHandle {
   animations: DecodedAnimation[];
   nodes: DecodedNode[];
   meshes: DecodedMesh[];
+}
+
+export interface SpotLightOptions {
+  dir?: Vec3 | null;
+  innerCos?: number;
+  outerCos?: number;
+  softBias?: number;
 }
 
 export interface SpawnOptions {
@@ -391,7 +399,7 @@ export declare class WebGPURenderer {
   sunIntensity: number;
   ambientIntensity: number;
   shadowRadius: number;
-  lights: Array<{ position: number[]; color: number[]; intensity: number; radius: number } | null>;
+  lights: Array<{ position: number[]; color: number[]; intensity: number; radius: number; dir?: number[] | null; innerCos?: number; outerCos?: number; softBias?: number } | null>;
   plugins: Nano3DPlugin[];
   stats: RendererStats;
   width: number;
@@ -404,6 +412,7 @@ export declare class WebGPURenderer {
   init(): Promise<void>;
   attachPlugin(plugin: Nano3DPlugin): void;
   setShadowTextureArray(tex: GPUTexture, cascadeCount: number): void;
+  setClusterLightBuffer(buf: GPUBuffer | null): void;
   setTextureArray(tex: GPUTexture, format: string, dxt5nm?: boolean): void;
   setRenderScale(scale: number): void;
   resize(width: number, height: number): void;
@@ -413,7 +422,7 @@ export declare class WebGPURenderer {
   unloadAsset(asset: AssetHandle): void;
   setMeshImpostor(meshId: number, slot: number, switchDist: number): void;
   flushMegaBuffers(): void;
-  addPointLight(position: Vec3, color?: Vec3, intensity?: number, radius?: number): number;
+  addPointLight(position: Vec3, color?: Vec3, intensity?: number, radius?: number, spot?: SpotLightOptions | null): number;
   removePointLight(index: number): boolean;
   clearPointLights(): void;
   render(scene: SceneSoA, camera: Camera, elapsedSec: number, dt?: number): void;
@@ -438,7 +447,7 @@ export declare class Nano3D {
   unloadAsset(asset: AssetHandle): boolean;
   spawn(meshId: number, opts?: SpawnOptions): number;
   spawnAssetNodes(asset: AssetHandle, rootOffsetOrOpts?: Vec3 | SpawnNodesOptions): AssetNodeGroup;
-  addPointLight(position: Vec3, color?: Vec3, intensity?: number, radius?: number): number;
+  addPointLight(position: Vec3, color?: Vec3, intensity?: number, radius?: number, spot?: SpotLightOptions | null): number;
   removePointLight(index: number): boolean;
   clearPointLights(): void;
   onUpdate(fn: (dt: number, elapsedSec: number) => void): () => void;

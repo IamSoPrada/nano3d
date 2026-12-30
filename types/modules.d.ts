@@ -302,6 +302,50 @@ export declare class TAAPlugin implements Nano3DPlugin {
   dispose(): void;
 }
 
+export interface ClusteredLightEntry {
+  position: number[];
+  color: number[];
+  intensity: number;
+  radius: number;
+  dir?: number[] | null;
+  innerCos?: number;
+  outerCos?: number;
+  softBias?: number;
+}
+export interface ClusteredLightsOptions {
+  enabled?: boolean;
+  gridX?: number;
+  gridY?: number;
+  gridZ?: number;
+  maxPerCluster?: number;
+  maxLights?: number;
+  maxActiveLights?: number;
+  priorityCount?: number;
+  zNear?: number;
+  zFar?: number;
+}
+export declare class ClusteredLightsPlugin implements Nano3DPlugin {
+  enabled: boolean;
+  gridX: number;
+  gridY: number;
+  gridZ: number;
+  maxPerCluster: number;
+  maxLights: number;
+  maxActiveLights: number;
+  priorityCount: number;
+  zNear: number;
+  zFar: number;
+  activeLightCount: number;
+  extraLights: ClusteredLightEntry[];
+  constructor(opts?: ClusteredLightsOptions);
+  init(engine: Nano3D): Promise<void>;
+  setEnabled(enabled: boolean): void;
+  addLight(opts: Partial<ClusteredLightEntry> & { position: number[] }): ClusteredLightEntry;
+  removeLight(item: ClusteredLightEntry): boolean;
+  clearExtraLights(): void;
+  dispose(): void;
+}
+
 export interface InspectorOptions {
   open?: boolean;
   hotkey?: string;

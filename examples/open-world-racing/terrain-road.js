@@ -22,6 +22,7 @@ import {
   WORLD_HALF, ROAD_SEGMENTS, queryRoad, getTerrainHeight, smoothstep,
 } from './world-data.mjs';
 import { SKY_PRESETS } from './sky-atmosphere.js';
+import { WGSL_CLUSTER_LIGHTS } from '../../src/engine/shaders.wgsl.js';
 
 // ============================================================================
 // WGSL GPU Mipmap Generator (for 512^2 terrain array & 1024^2 asphalt array)
@@ -126,6 +127,8 @@ fn ggxBRDF(N: vec3f, V: vec3f, L: vec3f, albedo: vec3f, rough: f32, metal: f32) 
   return ((vec3f(1.0) - F) * (1.0 - metal) * albedo * 0.31830988 + (D * G * F) / max(4.0 * NdotV * NdotL, 0.001)) * NdotL;
 }
 
+${WGSL_CLUSTER_LIGHTS}
+
 fn sampleShadowCSM(worldPos: vec3f, N: vec3f, L: vec3f, viewDist: f32, pix: vec2f) -> f32 {
   var layer = 0;
   if (frame.csmSplits.w > 1.5) {
@@ -164,22 +167,31 @@ fn shadeSurface(worldPos: vec3f, N: vec3f, albedo: vec3f, rough: f32, metal: f32
   var color = ggxBRDF(N, V, sunDir, albedo, rough, metal) * frame.sunColorAmb.rgb * frame.sunDirInt.w * shadow;
 
   let fastMode = surfSky.cloudCol.w > 0.5;
-  var maxLights = 64u;
-  if (fastMode) {
-    // High Optimization: car headlights/taillights/nitro/backfire (0..3) + nearby night streetlights (4..15)
-    maxLights = select(4u, 16u, surfSky.zenithCol.w > 0.35 && viewDist < 110.0);
-  }
-  let pCnt = min(frame.counts.y, maxLights);
-  for (var li = 0u; li < pCnt; li++) {
-    let pl = lights.items[li];
-    if (pl.colorInt.w <= 0.01) { continue; }
-    let toL = pl.posRadius.xyz - worldPos;
-    let d2 = dot(toL, toL);
-    let r = pl.posRadius.w;
-    if (d2 < r * r) {
-      let dist = sqrt(d2);
-      let att = pow(clamp(1.0 - dist / r, 0.0, 1.0), 2.0) / (d2 + 0.15);
-      color += ggxBRDF(N, V, toL / max(dist, 1e-4), albedo, rough, metal) * pl.colorInt.rgb * pl.colorInt.w * att;
+  if (clusterData[0].w > 0.5) {
+    let span = clusterFroxelSpan(pix, worldPos);
+    for (var s = 0u; s < span.x; s++) {
+      let ls = sampleClusterLight(clusterUnpackIndex(span.y, s), worldPos);
+      if (ls.valid) {
+        color += min(ggxBRDF(N, V, ls.dir, albedo, rough, metal) * ls.radiance, vec3f(24.0));
+      }
+    }
+  } else {
+    var maxLights = 64u;
+    if (fastMode) {
+      maxLights = select(4u, 16u, surfSky.zenithCol.w > 0.35 && viewDist < 110.0);
+    }
+    let pCnt = min(frame.counts.y, maxLights);
+    for (var li = 0u; li < pCnt; li++) {
+      let pl = lights.items[li];
+      if (pl.colorInt.w <= 0.01) { continue; }
+      let toL = pl.posRadius.xyz - worldPos;
+      let d2 = dot(toL, toL);
+      let r = pl.posRadius.w;
+      if (d2 < r * r) {
+        let dist = sqrt(d2);
+        let att = pow(clamp(1.0 - dist / r, 0.0, 1.0), 2.0) / (d2 + 0.15);
+        color += ggxBRDF(N, V, toL / max(dist, 1e-4), albedo, rough, metal) * pl.colorInt.rgb * pl.colorInt.w * att;
+      }
     }
   }
 
@@ -221,6 +233,7 @@ const SHADER_TERRAIN = /* wgsl */ `
 @group(0) @binding(4) var shadowSampler: sampler_comparison;
 @group(0) @binding(5) var terrainArr: texture_2d_array<f32>;
 @group(0) @binding(6) var anisoSamp: sampler;
+@group(0) @binding(7) var<storage, read> clusterData: array<vec4f>;
 
 ${WGSL_SHARED_PBR}
 
@@ -422,6 +435,7 @@ const SHADER_ROAD = /* wgsl */ `
 @group(0) @binding(5) var asphaltArr: texture_2d_array<f32>; // 0=alb, 1=nor, 2=arm (1024x1024!)
 @group(0) @binding(6) var terrainArr: texture_2d_array<f32>; // 0..2 concrete, 15..17 gravel
 @group(0) @binding(7) var anisoSamp: sampler;
+@group(0) @binding(8) var<storage, read> clusterData: array<vec4f>;
 
 ${WGSL_SHARED_PBR}
 
@@ -958,8 +972,9 @@ export class TerrainRoadPlugin {
   }
 
   _rebuildBindGroups() {
-    if (!this.pTerrHdr || !this.r.shadowTex) return;
+    if (!this.pTerrHdr || !this.r.shadowTex || !this.r.clusterLightBuf) return;
     this._boundShadow = this.r.shadowTex;
+    this._boundCluster = this.r.clusterLightBuf;
     const shView = this.r.shadowTex.createView({ dimension: '2d-array' });
     const tView = this.terrainTex.createView({ dimension: '2d-array' });
     const aView = this.asphaltTex.createView({ dimension: '2d-array' });
@@ -967,6 +982,7 @@ export class TerrainRoadPlugin {
     const tEntries = [
       [0, this.r.frameUbo], [1, this.r.lightUbo], [2, this.skyUbo],
       [3, shView], [4, this.r.shadowSampler], [5, tView], [6, this.anisoSamp],
+      [7, this.r.clusterLightBuf],
     ];
     this.bgTerrSdr = this.r._bg(this.pTerrSdr, 0, tEntries);
     this.bgTerrHdr = this.r._bg(this.pTerrHdr, 0, tEntries);
@@ -974,9 +990,14 @@ export class TerrainRoadPlugin {
     const rEntries = [
       [0, this.r.frameUbo], [1, this.r.lightUbo], [2, this.skyUbo],
       [3, shView], [4, this.r.shadowSampler], [5, aView], [6, tView], [7, this.anisoSamp],
+      [8, this.r.clusterLightBuf],
     ];
     this.bgRoadSdr = this.r._bg(this.pRoadSdr, 0, rEntries);
     this.bgRoadHdr = this.r._bg(this.pRoadHdr, 0, rEntries);
+  }
+
+  onClusterLightsRebuilt() {
+    this._rebuildBindGroups();
   }
 
   onResize() {
@@ -989,7 +1010,9 @@ export class TerrainRoadPlugin {
       this.r.device.queue.writeBuffer(this.skyUbo, 0, this._skyF32);
       this._dirty = false;
     }
-    if (this._boundShadow !== this.r.shadowTex) this._rebuildBindGroups();
+    if (this._boundShadow !== this.r.shadowTex || this._boundCluster !== this.r.clusterLightBuf) {
+      this._rebuildBindGroups();
+    }
   }
 
   onAfterOpaque(enc, targetView) {
