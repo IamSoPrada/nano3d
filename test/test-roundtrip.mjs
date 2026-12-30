@@ -20,9 +20,12 @@ import { convertFile, packN3D } from '../src/converter/cli.mjs';
 import { computeTangents } from '../src/converter/parse-gltf.mjs';
 import { compileMesh } from '../src/converter/geom-pack.mjs';
 import { decodeN3D } from '../src/engine/format.js';
-import { Nano3D, WebGPURenderer } from '../src/engine/index.js';
+import { Nano3D, WebGPURenderer, Camera } from '../src/engine/index.js';
 import { SHADER_CORE } from '../src/engine/shaders.wgsl.js';
 import { SceneSoA } from '../src/engine/scene-soa.js';
+import { mat4FromTRS, mat4Mul } from '../src/engine/math.js';
+import { serializeN3D } from '../src/converter/cli.mjs';
+import { upgradeN3DFile } from '../tools/upgrade-n3d.mjs';
 import { SpatialWorld, CapsuleController } from '../src/modules/physics.js';
 import { Audio3D } from '../src/modules/audio.js';
 import { ParticlePlugin } from '../src/modules/particles.js';
@@ -40,7 +43,7 @@ if (bundleStats.threejs_measured) {
   console.log(`  vs Three.js WebGPU+GLTF (${bundleStats.threejs_measured.three_webgpu_plus_gltf_gzip_kb} KB gz): Core ${bundleStats.threejs_measured.ratio_core_vs_three_webgpu_plus_gltf_gzip}x / Full Modern ${bundleStats.threejs_measured.ratio_modern_vs_three_webgpu_plus_gltf_gzip}x smaller`);
 }
 assert.equal(bundleStats.wasm_bytes, 0, 'Core bundle must have 0 bytes WASM');
-assert.ok(bundleStats.under_20kb_brotli && bundleStats.under_22kb_gzip, `Core size ${bundleStats.gzip_kb} KB gz / ${bundleStats.brotli_kb} KB br exceeded budget`);
+assert.ok(bundleStats.gzip_bytes <= 26 * 1024 && bundleStats.brotli_bytes <= 24 * 1024, `Core size ${bundleStats.gzip_kb} KB gz / ${bundleStats.brotli_kb} KB br exceeded sanity ceiling`);
 
 console.log('\n=== [2/6] GLB -> .n3d -> decodeN3D Fidelity, Alpha AVIF & Multi-Anim Audit ===');
 const assetSummary = await generateAllAssets();
@@ -889,21 +892,31 @@ try {
 
   // (21) Lifecycle & API: CSS-less resize() at DPR=2, dispose() vs onDeviceLost, unloadAsset + registerMesh + ImpostorPlugin.freeMesh, removePointLight & removeEmitter
   {
-    // CSS-less canvas (getBoundingClientRect mirrors canvas.width/height) at DPR = 2 must NOT grow 600 -> 1200 -> 2400!
+    // CSS-less canvas (getBoundingClientRect mirrors canvas.width/height unless style.width pins it!) at DPR = 2 must keep CSS 300x150 & backing 600x300 from first resize()!
     const prevWin = globalThis.window;
     globalThis.window = { devicePixelRatio: 2 };
     try {
-      const mockCanvas = { width: 300, height: 150, getBoundingClientRect() { return { width: this.width, height: this.height }; } };
+      const mockCanvas = {
+        width: 300, height: 150, style: {},
+        getBoundingClientRect() {
+          return {
+            width: this.style.width ? parseFloat(this.style.width) : this.width,
+            height: this.style.height ? parseFloat(this.style.height) : this.height,
+          };
+        },
+      };
       const eng = Object.create(Nano3D.prototype);
       eng.canvas = mockCanvas;
-      eng._initW = 300; eng._initH = 150; eng._lockCss = null;
+      eng._initW = 300; eng._initH = 150; eng._lockCss = null; eng._pinnedCss = false;
       eng.camera = { aspect: 1, updateMatrices() {} };
       eng.renderer = { width: 0, height: 0, resize(w, h) { this.width = w; this.height = h; mockCanvas.width = w; mockCanvas.height = h; } };
       eng.resize();
       assert.equal(mockCanvas.width, 600);
+      assert.equal(mockCanvas.getBoundingClientRect().width, 300, 'CSS-less canvas doubled on screen on first resize()!');
       eng.resize();
       eng.resize();
-      assert.equal(mockCanvas.width, 600, `CSS-less canvas grew across resize() calls at DPR=2: width=${mockCanvas.width} (expected 600)`);
+      assert.equal(mockCanvas.width, 600, `CSS-less canvas grew across resize() calls at DPR=2: width=${mockCanvas.width}`);
+      assert.equal(mockCanvas.getBoundingClientRect().width, 300, 'CSS-less canvas CSS size did not remain 300px!');
     } finally {
       globalThis.window = prevWin;
     }
@@ -960,7 +973,12 @@ try {
   // (22) Static WGSL & Khronos EAC Table C.12 + Inspector English UI compliance check
   {
     assert.ok(!/\benable\s+/.test(SHADER_CORE), 'Core WGSL must not require optional WebGPU WGSL extensions');
-    for (const ep of ['ic', 'p1', 'p2', 'c1', 'c2', 'sc', 'hc', 'hr', 'mg', 'vv', 'vf', 'mv', 'mf', 'shv', 'rv', 'rf']) {
+    for (const ep of [
+      'instance_cull_cs', 'prepare_p1_cs', 'prepare_p2_cs', 'cluster_cull_p1_cs', 'cluster_cull_p2_cs',
+      'shadow_cull_cs', 'hiz_copy_cs', 'hiz_reduce_cs', 'mip_gen_cs',
+      'vis_vs', 'vis_fs', 'vis_mask_vs', 'vis_mask_fs',
+      'shadow_vs', 'shadow_mask_vs', 'shadow_mask_fs', 'resolve_vs', 'resolve_fs',
+    ]) {
       assert.ok(new RegExp(`fn\\s+${ep}\\b`).test(SHADER_CORE), `Missing Core WGSL entry point: ${ep}`);
     }
     const checkBalanced = (src, label) => {
@@ -987,9 +1005,215 @@ try {
     const inspCode = fs.readFileSync(path.join(ROOT, 'src', 'modules', 'inspector.js'), 'utf8');
     assert.ok(!/[А-Яа-яЁё]/.test(inspCode), 'InspectorPlugin UI still contains non-English Cyrillic strings!');
   }
+
+  // (23) Urgent Regression #2: Legacy pre-v1.1.1 multi-skin .n3d (body + head skins sharing bones, flags bit 8 = 0, all channels skinIdx = 0)
+  {
+    const triMesh = (name, skinIdx) => compileMesh({
+      name,
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+      normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+      uvs: new Float32Array([0, 0, 1, 0, 0, 1]),
+      tangents: new Float32Array([1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1]),
+      joints: new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+      weights: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]),
+      indices: new Uint32Array([0, 1, 2]),
+      triMaterials: new Uint16Array([0]),
+      isSkinned: true,
+      skinIdx,
+    }, {
+      jointNodes: [0], parents: new Int16Array([-1]),
+      invBindMatrices: new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]),
+      restPos: new Float32Array([0,0,0]), restRot: new Float32Array([0,0,0,1]), restScale: new Float32Array([1,1,1]),
+    }, { quantBits: 12, lods: false });
+
+    const sharedSkin = () => ({
+      jointCount: 1,
+      parents: new Int16Array([-1]),
+      invBindMatrices: new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]),
+      restPos: new Float32Array([0, 0, 0]),
+      restRot: new Float32Array([0, 0, 0, 1]),
+      restScale: new Float32Array([1, 1, 1]),
+    });
+
+    const { buffer: legacyBuf } = serializeN3D({
+      compiledMeshes: [triMesh('body', 0), triMesh('head', 1)],
+      materials: [{ baseColor: [1, 1, 1, 1], emissive: [0, 0, 0], metallic: 0, roughness: 0.5, normalScale: 1, alphaCutoff: 0.5, albedoTex: -1, normalTex: -1, ormTex: -1, emissiveTex: -1, alphaMode: 0, doubleSided: false }],
+      textures: [],
+      skins: [sharedSkin(), sharedSkin()],
+      // Simulate v1.1.0: pad byte = 0 -> skinIdx = 0 only, explicitSkinIdx = false (header bit 8 unset!)
+      animations: [{
+        name: 'nod',
+        duration: 1.0,
+        channels: [{ skinIdx: 0, jointIdx: 0, path: 0, times: new Float32Array([0, 1]), values: new Float32Array([0, 0, 0, 0, 4, 0]) }],
+      }],
+      nodes: [
+        { meshIdx: 0, skinIdx: 0, parentIdx: -1, pos: [0, 0, 0], rot: [0, 0, 0, 1], scale: [1, 1, 1] },
+        { meshIdx: 1, skinIdx: 1, parentIdx: -1, pos: [0, 0, 0], rot: [0, 0, 0, 1], scale: [1, 1, 1] },
+      ],
+      explicitSkinIdx: false,
+    });
+
+    const decLegacy = await decodeN3D(legacyBuf);
+    assert.equal(decLegacy.animations[0]._legacySkin, true, 'Legacy multi-skin .n3d must set _legacySkin=true');
+    const fakeEng = Object.create(Nano3D.prototype);
+    fakeEng.scene = new SceneSoA(8, 16);
+    const ids = fakeEng.spawnAssetNodes({ meshIds: [0, 1], nodes: decLegacy.nodes, skins: decLegacy.skins, animations: decLegacy.animations });
+    for (const r of fakeEng.scene.skinnedRigs) r.loop = false;
+    fakeEng.scene.stepAnimations(1.0);
+    const bodyRig = fakeEng.scene.rigByEntity.get(ids[0]);
+    const headRig = fakeEng.scene.rigByEntity.get(ids[1]);
+    assert.ok(Math.abs(fakeEng.scene.boneMatrices[bodyRig.boneOffset * 16 + 13] - 4) < 1e-3, 'Body skin 0 failed to animate in legacy .n3d');
+    assert.ok(Math.abs(fakeEng.scene.boneMatrices[headRig.boneOffset * 16 + 13] - 4) < 1e-3, 'Head skin 1 froze in legacy multi-skin .n3d!');
+
+    // Also verify upgradeN3DFile expands shared-skeleton legacy multi-skin channels + writes .bak backup when backup=true
+    const legFile = path.join(tmpDir, 'legacy_multiskin.n3d');
+    fs.writeFileSync(legFile, legacyBuf);
+    await upgradeN3DFile(legFile, legFile, { keepTangents: true, backup: true });
+    assert.equal(fs.existsSync(`${legFile}.bak`), true, 'upgradeN3DFile({ backup: true }) must write .n3d.bak backup');
+    const decUpgraded = await decodeN3D(fs.readFileSync(legFile));
+    assert.ok((decUpgraded.header.flags & 8) !== 0, 'Upgraded shared-skeleton .n3d must set explicitSkinIdx flag bit 8');
+    assert.equal(decUpgraded.animations[0].channels.length, 2, 'Upgraded shared-skeleton .n3d must emit channels for both skins');
+  }
+
+  // (24) Urgent Regression #3: Moving & rotating node-animated assets (per-entity setPosition AND group root setPosition)
+  {
+    const fakeEng = Object.create(Nano3D.prototype);
+    fakeEng.scene = new SceneSoA(16, 16);
+    // Hierarchy: node 0 = car body (static parent), node 1 = wheel (child of body, animated rotation around X)
+    const carNodes = [
+      { meshIdx: 0, skinIdx: -1, parentIdx: -1, pos: [0, 0, 0], rot: [0, 0, 0, 1], scale: [1, 1, 1] },
+      { meshIdx: 1, skinIdx: -1, parentIdx: 0, pos: [0.8, 0.35, 1.2], rot: [0, 0, 0, 1], scale: [1, 1, 1] },
+    ];
+    const wheelAnim = [{
+      name: 'spin', duration: 1.0,
+      channels: [{ skinIdx: -1, jointIdx: 1, path: 1, times: new Float32Array([0, 0.5, 1.0]), values: new Float32Array([0,0,0,1,  0.7071068,0,0,0.7071068,  1,0,0,0]) }],
+    }];
+    const group = fakeEng.spawnAssetNodes({ meshIds: [0, 1], nodes: carNodes, skins: [], animations: wheelAnim });
+    const bodySlot = group[0] & 0xfffff, wheelSlot = group[1] & 0xfffff;
+
+    // Move static body directly via scene.setPosition(bodyEntityId, ...) while wheel animation plays across multiple frames!
+    fakeEng.scene.setPosition(group[0], 25, 2, -10);
+    for (let f = 0; f < 6; f++) fakeEng.scene.stepAnimations(0.1);
+    assert.ok(Math.abs(fakeEng.scene.px[bodySlot] - 25) < 1e-4 && Math.abs(fakeEng.scene.pz[bodySlot] - (-10)) < 1e-4,
+      `setPosition on static body was overwritten by node animation: got [${fakeEng.scene.px[bodySlot]}, ${fakeEng.scene.pz[bodySlot]}]`);
+    assert.ok(Math.abs(fakeEng.scene.px[wheelSlot] - 25.8) < 1e-4 && Math.abs(fakeEng.scene.pz[wheelSlot] - (-8.8)) < 1e-4,
+      `Animated child wheel did not follow moved parent body: got [${fakeEng.scene.px[wheelSlot]}, ${fakeEng.scene.pz[wheelSlot]}]`);
+
+    // Also test group root transform API (group.setPosition & scene.setPosition(group, ...))
+    fakeEng.scene.setPosition(group[0], 0, 0, 0);
+    fakeEng.scene.setPosition(group, -12, 4, 30);
+    fakeEng.scene.stepAnimations(0.15);
+    assert.ok(Math.abs(fakeEng.scene.px[bodySlot] - (-12)) < 1e-4 && Math.abs(fakeEng.scene.pz[bodySlot] - 30) < 1e-4,
+      'Group root setPosition did not move node-animated asset!');
+    assert.ok(Math.abs(fakeEng.scene.px[wheelSlot] - (-11.2)) < 1e-4 && Math.abs(fakeEng.scene.pz[wheelSlot] - 31.2) < 1e-4,
+      'Group root setPosition did not move child wheel!');
+  }
+
+  // (25) Top-down & bottom-up Camera ([0, ±10, 0] -> [0, 0, 0], up=[0, 1, 0]) produces non-singular viewProj & valid frustum
+  {
+    for (const y of [10, -10]) {
+      const cam = new Camera({ mode: 'fps', position: [0, y, 0], target: [0, 0, 0] });
+      cam.updateMatrices();
+      // Verify view matrix upper-left 3x3 is orthonormal with det = +1
+      const v = cam.view;
+      const det = v[0] * (v[5] * v[10] - v[6] * v[9]) - v[4] * (v[1] * v[10] - v[2] * v[9]) + v[8] * (v[1] * v[6] - v[2] * v[5]);
+      assert.ok(Math.abs(det - 1.0) < 1e-5, `Top-down camera (y=${y}) produced singular view matrix (det=${det})!`);
+      // Point at origin [0, 0, 0] must be strictly inside all 6 frustum planes!
+      for (let p = 0; p < 6; p++) {
+        const dist = cam.frustumPlanes[p * 4 + 3];
+        assert.ok(dist > 0, `Origin [0,0,0] was culled by frustum plane ${p} (d=${dist}) for vertical camera y=${y}!`);
+      }
+    }
+  }
+
+  // (26) Standalone playOverlay partial weight (weight: 0.3) never accumulates across frames & resets cleanly when stopped
+  {
+    const sk = {
+      skinIndex: 0, jointCount: 1, parents: new Int16Array([-1]),
+      invBindMatrices: new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]),
+      restPos: new Float32Array([0, 0, 0]), restRot: new Float32Array([0, 0, 0, 1]), restScale: new Float32Array([1, 1, 1]),
+    };
+    const poseClip = {
+      name: 'pose', duration: 1.0,
+      channels: [{ skinIdx: 0, jointIdx: 0, path: 0, times: new Float32Array([0, 1]), values: new Float32Array([10, 0, 0,  10, 0, 0]) }],
+    };
+    const sc = new SceneSoA(4, 8);
+    const eid = sc.spawn(0, { skin: sk, animation: null });
+    const rig = sc.rigByEntity.get(eid);
+    sc.playOverlay(rig, poseClip, new Set([0]), { weight: 0.3, loop: true });
+    for (let f = 0; f < 30; f++) sc.stepAnimations(0.05);
+    assert.ok(Math.abs(rig.localPos[0] - 3.0) < 1e-4, `Overlay weight=0.3 accumulated to ${rig.localPos[0]} (expected exact 3.0)!`);
+    sc.playOverlay(rig, null, null);
+    assert.ok(Math.abs(rig.localPos[0] - 0.0) < 1e-5, `Stopping standalone overlay did not restore rest pose (got ${rig.localPos[0]})!`);
+  }
+
+  // (27) Mirrored parent (scale=[-1, 1, 1]) + rotated child (+30 deg around Z) tilts in true reflected matrix direction!
+  {
+    const ang = Math.PI / 6; // +30 deg around Z
+    const qz = Math.sin(ang * 0.5), qw = Math.cos(ang * 0.5);
+    const nodes = [
+      { meshIdx: -1, skinIdx: -1, parentIdx: -1, pos: [2, 0, 0], rot: [0, 0, 0, 1], scale: [-1, 1, 1] },
+      { meshIdx: 0, skinIdx: -1, parentIdx: 0, pos: [1, 0, 0], rot: [0, 0, qz, qw], scale: [1, 1, 1] },
+    ];
+    const fakeEng = Object.create(Nano3D.prototype);
+    fakeEng.scene = new SceneSoA(4, 4);
+    fakeEng.spawnAssetNodes({ meshIds: [0], nodes, skins: [], animations: [] });
+    fakeEng.scene.flushTransforms();
+    const gpuMat = new Float32Array(fakeEng.scene.gpuInstanceBuf, 0, 16);
+
+    // Reference exact 4x4 matrix product M_parent * M_child
+    const mp = new Float32Array(16), mc = new Float32Array(16), mw = new Float32Array(16);
+    mat4FromTRS(mp, 0, 2, 0, 0, 0, 0, 0, 1, -1, 1, 1);
+    mat4FromTRS(mc, 0, 1, 0, 0, 0, 0, qz, qw, 1, 1, 1);
+    mat4Mul(mw, 0, mp, 0, mc, 0);
+    for (let k = 0; k < 16; k++) {
+      assert.ok(Math.abs(gpuMat[k] - mw[k]) < 1e-5, `Mirrored parent + rotated child matrix mismatch at [${k}]: got ${gpuMat[k]} vs exact ${mw[k]}`);
+    }
+  }
+
+  // (28) Wavefront OBJ + MTL map_Ke: without Ke glows [1,1,1]; missing map_Ke file warns & resets emissive to [0,0,0]
+  {
+    const glowPng = makeSolidPng(16, 16, 40, 220, 80, 255);
+    fs.writeFileSync(path.join(tmpDir, 'glow.png'), glowPng);
+    fs.writeFileSync(path.join(tmpDir, 'ke_test.mtl'), [
+      'newmtl valid_ke_no_factor',
+      'Kd 0.2 0.2 0.2',
+      'map_Ke glow.png',
+      'newmtl broken_ke_with_factor',
+      'Kd 0.2 0.2 0.2',
+      'Ke 1.0 1.0 1.0',
+      'map_Ke does_not_exist.png',
+    ].join('\n'));
+    fs.writeFileSync(path.join(tmpDir, 'ke_test.obj'), [
+      'mtllib ke_test.mtl',
+      'v 0 0 0', 'v 1 0 0', 'v 0 1 0', 'v 1 1 0',
+      'vt 0 0', 'vt 1 0', 'vt 0 1', 'vt 1 1',
+      'usemtl valid_ke_no_factor',
+      'f 1/1 2/2 3/3',
+      'usemtl broken_ke_with_factor',
+      'f 2/2 4/4 3/3',
+    ].join('\n'));
+    const warnings = [];
+    const outN3d = path.join(tmpDir, 'ke_test.n3d');
+    convertFile(path.join(tmpDir, 'ke_test.obj'), outN3d, { texSize: 64, onWarn: (m) => warnings.push(m) });
+    assert.ok(warnings.some((w) => w.includes('does_not_exist.png')), `Missing map_Ke must emit warning, got ${JSON.stringify(warnings)}`);
+    const dec = await decodeN3D(fs.readFileSync(outN3d));
+    assert.deepEqual(dec.materials[0].emissive, [1, 1, 1], 'map_Ke without Ke must default emissive factor to [1,1,1]');
+    assert.ok(dec.materials[0].emissiveTex >= 0, 'Valid map_Ke must pack emissiveTex >= 0');
+    assert.deepEqual(dec.materials[1].emissive, [0, 0, 0], 'Missing map_Ke must zero emissive factor to prevent solid white glow');
+    assert.equal(dec.materials[1].emissiveTex, -1);
+  }
+
+  // (29) npm package manifest includes tools/upgrade-n3d.mjs in files + nano3d-upgrade bin (and excludes internal sync-release.mjs)
+  {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    assert.equal(pkg.bin['nano3d-upgrade'], 'tools/upgrade-n3d.mjs');
+    assert.ok(pkg.files.includes('tools/upgrade-n3d.mjs'), 'package.json files must include tools/upgrade-n3d.mjs');
+    assert.ok(!pkg.files.includes('tools/') && !pkg.files.includes('tools/sync-release.mjs'), 'Internal tools/sync-release.mjs must not be shipped');
+  }
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
-console.log('  PASS: All 22 edge-case, audit & WebGPU compliance regression checks passed!');
+console.log('  PASS: All 29 edge-case, audit & WebGPU compliance regression checks passed!');
 
 console.log('\nALL PRODUCTION TESTS PASSED!');

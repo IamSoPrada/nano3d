@@ -184,6 +184,11 @@ fn particle_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u3
   return POut(frame.viewProj * vec4f(wp, 1.0), c, col);
 }
 
+fn sdrEncode(hdr: vec3f) -> vec3f {
+  let mapped = clamp((hdr * (2.51 * hdr + 0.03)) / (hdr * (2.43 * hdr + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
+  return select(1.055 * pow(mapped, vec3f(1.0 / 2.4)) - 0.055, mapped * 12.92, mapped <= vec3f(0.0031308));
+}
+
 @fragment
 fn particle_fs(inp: POut) -> @location(0) vec4f {
   let r2 = dot(inp.uv, inp.uv);
@@ -196,7 +201,8 @@ fn particle_fs(inp: POut) -> @location(0) vec4f {
   let softFade = clamp((sceneDist - partDist) * sim.depthProj.z, 0.0, 1.0);
   let radial = pow(1.0 - r2, 1.8);
   let a = inp.color.a * radial * softFade;
-  return vec4f(inp.color.rgb * a, a);
+  let rgb = select(sdrEncode(inp.color.rgb) * a, inp.color.rgb * a, sim.depthProj.w > 0.5);
+  return vec4f(rgb, a);
 }
 `;
 
@@ -355,7 +361,7 @@ export class ParticlePlugin {
     f[76] = pr ? pr[10] : 0.000125;
     f[77] = pr ? pr[14] : 0.1;
     f[78] = 1 / Math.max(0.01, this.softDistance);
-    f[79] = 0;
+    f[79] = this.r.hdrMode ? 1 : 0;
     d.queue.writeBuffer(this.simUbo, 0, f);
     d.queue.writeBuffer(this.drawArgs, 0, this._drawReset);
   }

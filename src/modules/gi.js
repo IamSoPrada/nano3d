@@ -174,8 +174,9 @@ fn gi_trace_cs(@builtin(global_invocation_id) gid: vec3u) {
   if ((frame.hizInfo.y & 15u) != 5u) {
     let direct = textureLoad(hdrTex, vec2u(fullP), 0).rgb;
     let skyAmb = mix(vec3f(0.11, 0.12, 0.14), vec3f(0.32, 0.42, 0.58), N.y * 0.5 + 0.5) * max(frame.sunColorAmb.w, 0.1);
-    let refWhite = max(skyAmb, vec3f(max(direct.r, max(direct.g, direct.b))));
-    let surfAlbedo = clamp(direct / max(refWhite, vec3f(1e-4)), vec3f(0.0), vec3f(1.0));
+    let sunIrr = frame.sunColorAmb.rgb * (frame.sunDirInt.w * 0.31831 * max(dot(N, normalize(frame.sunDirInt.xyz)), 0.0));
+    let refWhite = max(skyAmb + sunIrr * 0.55, vec3f(0.15));
+    let surfAlbedo = clamp(direct / refWhite, vec3f(0.04), vec3f(0.95));
     curGi *= surfAlbedo;
   }
 

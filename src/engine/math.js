@@ -64,11 +64,19 @@ export function mat4OrthoWebGPU(out, l, r, b, t, n, f) {
 
 export function mat4LookAt(out, ex, ey, ez, tx, ty, tz, ux, uy, uz) {
   let zx = ex - tx, zy = ey - ty, zz = ez - tz;
-  let len = Math.hypot(zx, zy, zz) || 1;
-  zx /= len; zy /= len; zz /= len;
+  let len = Math.hypot(zx, zy, zz);
+  if (len < 1e-8) { zx = 0; zy = 0; zz = 1; }
+  else { zx /= len; zy /= len; zz /= len; }
 
   let xx = uy * zz - uz * zy, xy = uz * zx - ux * zz, xz = ux * zy - uy * zx;
-  len = Math.hypot(xx, xy, xz) || 1;
+  len = Math.hypot(xx, xy, xz);
+  if (len < 1e-6) {
+    // View direction is parallel to `up` (e.g. top-down camera [0, H, 0] -> [0, 0, 0] with up [0, 1, 0])
+    if (Math.abs(zy) < 0.999) { ux = 0; uy = 1; uz = 0; }
+    else { ux = 0; uy = 0; uz = zy > 0 ? -1 : 1; }
+    xx = uy * zz - uz * zy; xy = uz * zx - ux * zz; xz = ux * zy - uy * zx;
+    len = Math.hypot(xx, xy, xz) || 1;
+  }
   xx /= len; xy /= len; xz /= len;
 
   const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
@@ -79,6 +87,44 @@ export function mat4LookAt(out, ex, ey, ez, tx, ty, tz, ux, uy, uz) {
   out[13] = -(yx * ex + yy * ey + yz * ez);
   out[14] = -(zx * ex + zy * ey + zz * ez);
   out[15] = 1;
+}
+
+export function mat4DecomposeTRS(m, o = 0) {
+  const px = m[o + 12], py = m[o + 13], pz = m[o + 14];
+  let c0x = m[o], c0y = m[o + 1], c0z = m[o + 2];
+  let c1x = m[o + 4], c1y = m[o + 5], c1z = m[o + 6];
+  const c2x = m[o + 8], c2y = m[o + 9], c2z = m[o + 10];
+  const det = c0x * (c1y * c2z - c1z * c2y) - c1x * (c0y * c2z - c0z * c2y) + c2x * (c0y * c1z - c0z * c1y);
+  let sx = Math.hypot(c0x, c0y, c0z) || 1;
+  const sy = Math.hypot(c1x, c1y, c1z) || 1;
+  const sz = Math.hypot(c2x, c2y, c2z) || 1;
+  if (det < 0) sx = -sx;
+  c0x /= sx; c0y /= sx; c0z /= sx;
+  c1x /= sy; c1y /= sy; c1z /= sy;
+  // Re-orthogonalize columns so mirrored/sheared ancestor hierarchies always yield a unit SO(3) quaternion
+  const d01 = c0x * c1x + c0y * c1y + c0z * c1z;
+  c1x -= d01 * c0x; c1y -= d01 * c0y; c1z -= d01 * c0z;
+  const l1 = Math.hypot(c1x, c1y, c1z) || 1;
+  c1x /= l1; c1y /= l1; c1z /= l1;
+  const r2x = c0y * c1z - c0z * c1y, r2y = c0z * c1x - c0x * c1z, r2z = c0x * c1y - c0y * c1x;
+
+  const tr = c0x + c1y + r2z;
+  let qx, qy, qz, qw;
+  if (tr > 0) {
+    const s = Math.sqrt(tr + 1) * 2;
+    qw = 0.25 * s; qx = (c1z - r2y) / s; qy = (r2x - c0z) / s; qz = (c0y - c1x) / s;
+  } else if (c0x > c1y && c0x > r2z) {
+    const s = Math.sqrt(1 + c0x - c1y - r2z) * 2;
+    qw = (c1z - r2y) / s; qx = 0.25 * s; qy = (c0y + c1x) / s; qz = (r2x + c0z) / s;
+  } else if (c1y > r2z) {
+    const s = Math.sqrt(1 + c1y - c0x - r2z) * 2;
+    qw = (r2x - c0z) / s; qx = (c0y + c1x) / s; qy = 0.25 * s; qz = (c1z + r2y) / s;
+  } else {
+    const s = Math.sqrt(1 + r2z - c0x - c1y) * 2;
+    qw = (c0y - c1x) / s; qx = (r2x + c0z) / s; qy = (c1z + r2y) / s; qz = 0.25 * s;
+  }
+  const ql = Math.hypot(qx, qy, qz, qw) || 1;
+  return { pos: [px, py, pz], rot: [qx / ql, qy / ql, qz / ql, qw / ql], scale: [sx, sy, sz] };
 }
 
 const _aug = new Float64Array(32);

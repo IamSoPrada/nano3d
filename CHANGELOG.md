@@ -4,6 +4,35 @@ All notable changes to **Nano3D** (`@iamsopradayou/nano3d`) are documented in th
 
 > **License:** Proprietary Commercial License (All Rights Reserved) © 2026 Tarasevich Rustem. See [LICENSE](./LICENSE).
 
+## [1.1.3] - 2026-12-30
+
+### Added
+- **CLI Upgrader Packaging (`npx nano3d-upgrade`):**
+  - Packaged `tools/upgrade-n3d.mjs` in `package.json` (`"files"` and `"bin": { "nano3d-upgrade": "tools/upgrade-n3d.mjs" }`) with `-o <out.n3d>`, `--keep-tangents` (preserving authored corner tangents), automatic `<file>.n3d.bak` backup on in-place runs (`--no-backup` to skip), shared-skeleton multi-skin track expansion, and documented re-conversion criteria in `docs/CONVERTER.md`.
+- **Dynamic Root & Per-Node Transforms on `spawnAssetNodes` (`AssetNodeGroup`):**
+  - `engine.spawnAssetNodes(asset, rootOffsetOrOptions)` now accepts `[x, y, z]` or `{ position, rotation, euler, scale }` and returns an `entityId[]` array augmented with `.setPosition`, `.setRotationEuler`, `.setRotationQuat`, `.setScale`, `.rig`, and `.rigs` (also accepted directly by `scene.setPosition(group, ...)` / `setRotation*` / `setScale`).
+- **Build-Time WGSL Identifier Minifier (`tools/build-bundle.mjs`):**
+  - Restored descriptive, human-readable WGSL struct, binding, variable, and function names in `src/engine/shaders.wgsl.js` while automatically minifying non-entry WGSL identifiers during `npm run build`.
+
+### Fixed
+- **Urgent Regressions from `v1.1.1`:**
+  - **Legacy Multi-Skin `.n3d` Compatibility (`format.js`, `scene-soa.js`, `cli.mjs`):** Restored 100% animation playback across all skins on pre-`v1.1.1` multi-skin `.n3d` files (e.g. separate body & head skins sharing a skeleton where the channel `skinIdx` byte was `0`), while using header flag bit `8` (`explicitSkinIdx`) for explicit multi-skin routing in new `.n3d` builds.
+  - **Transforming Node-Animated Assets (`scene-soa.js`):** `scene.setPosition` / `setRotation*` / `setScale` on entities returned by `spawnAssetNodes` now updates the node's local/rest transform inside the active node rig instead of being overwritten every frame by `evaluateRig`, and propagates parent transforms to animated child nodes (e.g. moving a car body moves its spinning wheels).
+- **Core Rendering, Camera, Hierarchy & Lifecycle (`src/engine/`):**
+  - **Top-Down / Bottom-Up `mat4LookAt` (`math.js`):** Added right-handed orthogonal fallback when view direction is collinear with `up` (`[0, ±H, 0] -> [0, 0, 0]`), preventing singular view/frustum matrices.
+  - **Standalone `playOverlay` Weight Stability (`scene-soa.js`):** Reset masked overlay joints to rest/base pose each step so partial weights (e.g. `weight: 0.3`) never accumulate toward `100%` when no base clip is playing, and cleanly restore rest/base pose when stopped (`playOverlay(rig, null, null)`).
+  - **Alpha-Tested Foliage & Grille Shadows (`renderer.js`, `shaders.wgsl.js`):** Added dedicated alpha-masked shadow culling & depth-cutout shadow pipeline (`shadow_mask_vs` / `shadow_mask_fs`, single- & double-sided aware) across all `1..3` shadow cascades while keeping opaque casters on fast depth-only hardware early-Z.
+  - **FOV-Aware GPU Cluster-LOD (`shaders.wgsl.js`):** Replaced hardcoded `60°` FOV constant (`0.866`) with exact vertical projection focal scale from `frame.viewProj`, keeping screen-space pixel error invariant across telephoto (`fov = 20°`) and wide-angle cameras.
+  - **Small `maxClustersPerFrame` Partitioning (`renderer.js`, `shaders.wgsl.js`):** Clamped `maxClustersPerFrame >= 1024` and partitioned Phase-1 opaque, Phase-2 rescued opaque, and alpha-mask queues proportionally (`62.5% / 25% / 12.5%`), fixing vanished opaque/masked geometry at `maxClustersPerFrame <= 65536`.
+  - **Mirrored Parent Hierarchy (`math.js`, `scene-soa.js`):** Replaced quaternion-only `composeTRS` with exact $4\times 4$ matrix composition and signed polar TRS decomposition (`det < 0 -> sx = -sx`), fixing inverted tilt on rotated child nodes inside negatively-scaled parents.
+  - **CSS-less Canvas DPR Sizing (`index.js`):** Pinned CSS dimensions when an unstyled DOM `<canvas>` backing store scales by `devicePixelRatio > 1`, preventing initial 2× on-screen expansion.
+  - **Failed Texture Layer Rollback (`renderer.js`, `index.js`):** Recycled allocated `texture_2d_array` layers (and sibling layers in multi-texture assets via `Promise.allSettled`) when `createImageBitmap` or texture upload throws.
+- **Converter & Modern Pack Modules (`src/converter/`, `src/modules/`):**
+  - **Wavefront OBJ `map_Ke` (`parse-obj.mjs`):** Defaulted `emissive` to `[1, 1, 1]` when `map_Ke` is present without `Ke`, and emitted a warning while resetting `emissive` to `[0, 0, 0]` when a referenced `map_Ke` texture file is missing.
+  - **`QualityPlugin` / `WebGPURenderer` GPU Timing:** Recorded the closing GPU timestamp query after all `onAfterOpaque` passes (transparent OIT, impostors, particles) when `PostFXPlugin` is absent.
+  - **`ParticlePlugin` SDR Output (`particles.js`):** Applied ACES + IEC 61966-2-1 sRGB encoding when rendering directly to SDR swapchain without `PostFXPlugin`.
+  - **`GIPlugin` Surface Albedo (`gi.js`):** Estimated receiver albedo against physical sky + solar irradiance rather than raw pixel brightness so brightly-lit dark grey surfaces no longer bounce white light.
+
 ## [1.1.2] - 2026-12-30
 
 ### Fixed

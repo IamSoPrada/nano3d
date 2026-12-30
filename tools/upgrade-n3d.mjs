@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 /**
- * Lossless In-Place .n3d v1 Asset Upgrader (`tools/upgrade-n3d.mjs`).
+ * AVIF-Lossless .n3d v1 Asset Upgrader (`npx nano3d-upgrade` / `tools/upgrade-n3d.mjs`).
  *
  * Rebuilds existing `.n3d` files directly from their un-simplified LOD0 geometry while keeping
- * embedded AVIF/WebP/PNG texture blobs byte-for-byte identical (0.00 dB texture generation loss!):
- * - Preserves each mesh's exact `quantBits` (12..14) and `hasLods` (LOD0-only vs LOD0/1/2).
+ * embedded AVIF/WebP/PNG texture blobs byte-for-byte identical (0.00 dB texture generation loss):
+ * - Preserves each mesh's exact `quantBits` (8..14) and `hasLods` (LOD0-only vs LOD0/1/2).
  * - Canonically separates front & back faces of `doubleSided: true` materials via manifold half-edge BFS
  *   so Half-Edge QEM LOD1 & LOD2 preserve 100% of open foliage/card silhouettes with 0 inverted normals.
- * - Recomputes glTF 2.0 / MikkTSpace-compliant tangents (+Y-up OpenGL normal-map relief).
+ * - Recomputes glTF 2.0 / MikkTSpace-compliant tangents by default, or preserves stored tangents with `--keep-tangents`.
+ * - Upgrades shared-skeleton legacy multi-skin animations and warns when source `.glb`/`.obj` re-conversion is required
+ *   (e.g. pre-v1.1.1 ORM without occlusionTexture, discarded emissiveTexture, or disjoint multi-skin rigs).
+ * - Writes a `<file>.bak` backup by default on in-place CLI runs (`--no-backup` to skip, or `-o <out.n3d>`).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,6 +33,21 @@ function decodeOctNormal(pk) {
   }
   const len = Math.hypot(x, y, z) || 1;
   return [x / len, y / len, z / len];
+}
+
+function decodeCornerTangent(nx, ny, nz, pk) {
+  const tb = (pk >>> 16) & 255;
+  const angle = ((tb & 127) / 127) * Math.PI * 2;
+  const handedness = (tb & 128) !== 0 ? -1 : 1;
+  const sz = nz >= 0 ? 1 : -1;
+  const a = -1 / (sz + nz);
+  const b = nx * ny * a;
+  const ca = Math.cos(angle), sa = Math.sin(angle);
+  const tx = (1 + sz * nx * nx * a) * ca + b * sa;
+  const ty = sz * b * ca + (sz + ny * ny * a) * sa;
+  const tz = -sz * nx * ca - ny * sa;
+  const tl = Math.hypot(tx, ty, tz) || 1;
+  return [tx / tl, ty / tl, tz / tl, handedness];
 }
 
 /**
@@ -93,7 +111,7 @@ function readPerMeshQuantBits(n3dBuf) {
  *   propagation so connected sheets stay 100% single-sided & manifold for QEM boundary protection.
  * - Recomputes MikkTSpace/glTF tangents.
  */
-function reconstructCanonicalMesh(mesh, materials) {
+function reconstructCanonicalMesh(mesh, materials, keepTangents = false) {
   const lod0Clusters = mesh.clusters.filter((c) => c.lodLevel === 0);
   const hasLods = mesh.clusters.some((c) => c.lodLevel > 0);
   const cu = mesh.cornersU32;
@@ -229,7 +247,7 @@ function reconstructCanonicalMesh(mesh, materials) {
 
   // Deduplicate corners into contiguous vertex buffers
   const cornerMap = new Map();
-  const posArr = [], nrmArr = [], uvArr = [], jntArr = [], wgtArr = [];
+  const posArr = [], nrmArr = [], uvArr = [], tanArr = [], jntArr = [], wgtArr = [];
   const indices = new Uint32Array(finalTris.length * 3);
   const triMaterials = new Uint16Array(finalTris.length);
 
@@ -240,8 +258,10 @@ function reconstructCanonicalMesh(mesh, materials) {
     cornerMap.set(ci, idx);
     const pi = cu[ci * 4];
     posArr.push(pp[pi * 4], pp[pi * 4 + 1], pp[pi * 4 + 2]);
-    nrmArr.push(cornerNormals[ci * 3], cornerNormals[ci * 3 + 1], cornerNormals[ci * 3 + 2]);
+    const nx = cornerNormals[ci * 3], ny = cornerNormals[ci * 3 + 1], nz = cornerNormals[ci * 3 + 2];
+    nrmArr.push(nx, ny, nz);
     uvArr.push(cf[ci * 4 + 2], cf[ci * 4 + 3]);
+    if (keepTangents) tanArr.push(...decodeCornerTangent(nx, ny, nz, cu[ci * 4 + 1]));
     if (mesh.isSkinned) {
       const jp = ps[pi * 2], wp = ps[pi * 2 + 1];
       jntArr.push(jp & 255, (jp >>> 8) & 255, (jp >>> 16) & 255, (jp >>> 24) & 255);
@@ -261,7 +281,7 @@ function reconstructCanonicalMesh(mesh, materials) {
   const positions = new Float32Array(posArr);
   const normals = new Float32Array(nrmArr);
   const uvs = new Float32Array(uvArr);
-  const tangents = computeTangents(positions, normals, uvs, indices);
+  const tangents = keepTangents ? new Float32Array(tanArr) : computeTangents(positions, normals, uvs, indices);
 
   return {
     hasLods,
@@ -432,15 +452,50 @@ export function straightenWheelRawMesh(rawMesh) {
   };
 }
 
-export async function upgradeN3DFile(filePath, outPath = filePath, { straightenWheels = false } = {}) {
+export async function upgradeN3DFile(filePath, outPath = filePath, { straightenWheels = false, keepTangents = false, backup = false } = {}) {
   const inBuf = fs.readFileSync(filePath);
   const perMeshQuant = readPerMeshQuantBits(inBuf);
   const dec = await decodeN3D(inBuf);
   const wheelFixes = [];
+  const warnings = [];
+
+  const isLegacyFile = !(dec.header.flags & 8);
+  let explicitSkinIdx = true;
+  let animations = dec.animations;
+
+  if (isLegacyFile && dec.skins.length > 1 && dec.animations.some((a) => a._legacySkin)) {
+    const s0 = dec.skins[0];
+    const sameSkeleton = dec.skins.every((sk) =>
+      sk.jointCount === s0.jointCount && sk.parents.every((p, idx) => p === s0.parents[idx]),
+    );
+    if (sameSkeleton) {
+      animations = dec.animations.map((an) => {
+        if (!an._legacySkin) return an;
+        const expanded = [];
+        for (const ch of an.channels) {
+          for (let s = 0; s < dec.skins.length; s++) expanded.push({ ...ch, skinIdx: s });
+        }
+        return { name: an.name, duration: an.duration, channels: expanded };
+      });
+    } else {
+      explicitSkinIdx = false;
+      warnings.push(
+        `Multi-skin asset (${dec.skins.length} skins with different hierarchies) was compiled before v1.1.1; runtime legacy broadcast is preserved, ` +
+        `but re-converting from source .glb/.gltf with "npx nano3d-convert" is recommended for full per-skin joint remapping.`,
+      );
+    }
+  }
+
+  if (isLegacyFile && dec.materials.some((m) => m.ormTex >= 0)) {
+    warnings.push(
+      'Note: if the original source GLTF/GLB had metallicRoughnessTexture without occlusionTexture, or had an emissiveTexture discarded before v1.1.1, ' +
+      're-convert from the source .glb/.gltf via "npx nano3d-convert" (original separate source maps are not stored inside .n3d).',
+    );
+  }
 
   const compiledMeshes = dec.meshes.map((m, idx) => {
     const quantBits = perMeshQuant[idx] || 12;
-    const { hasLods, rawMesh } = reconstructCanonicalMesh(m, dec.materials);
+    const { hasLods, rawMesh } = reconstructCanonicalMesh(m, dec.materials, keepTangents);
     if (straightenWheels) {
       const fix = straightenWheelRawMesh(rawMesh);
       if (fix) wheelFixes.push(fix);
@@ -458,10 +513,16 @@ export async function upgradeN3DFile(filePath, outPath = filePath, { straightenW
     materials: dec.materials,
     textures: dec.textures,
     skins: dec.skins,
-    animations: dec.animations,
+    animations,
     nodes: dec.nodes,
+    explicitSkinIdx,
+    warnings,
   });
 
+  if (backup && path.resolve(outPath) === path.resolve(filePath)) {
+    fs.writeFileSync(`${filePath}.bak`, inBuf);
+  }
+  fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
   fs.writeFileSync(outPath, buffer);
   return {
     in_kb: +(inBuf.length / 1024).toFixed(2),
@@ -469,25 +530,51 @@ export async function upgradeN3DFile(filePath, outPath = filePath, { straightenW
     meshes: report.meshes,
     textures: dec.textures.length,
     wheelFixes,
+    warnings,
   };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
+  if (!args.length || args.includes('--help') || args.includes('-h')) {
+    console.log('Usage: nano3d-upgrade [options] <file1.n3d> [file2.n3d ...]');
+    console.log('Options:');
+    console.log('  -o <output.n3d>       Write upgraded .n3d to a separate path (single input file)');
+    console.log('  --keep-tangents       Preserve stored corner tangents instead of recomputing MikkTSpace tangents');
+    console.log('  --no-backup           Overwrite in-place without writing <file>.n3d.bak');
+    console.log('  --straighten-wheels   Remove baked artist steering yaw/camber on *_wheel_(fl|fr|rl|rr) meshes');
+    process.exit(args.length ? 0 : 1);
+  }
   const straightenWheels = args.includes('--straighten-wheels');
-  const targets = args.filter((a) => !a.startsWith('--'));
+  const keepTangents = args.includes('--keep-tangents');
+  const noBackup = args.includes('--no-backup');
+  let outOverride = null;
+  const targets = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '-o' && args[i + 1]) { outOverride = path.resolve(args[++i]); continue; }
+    if (!args[i].startsWith('--')) targets.push(args[i]);
+  }
   if (!targets.length) {
-    console.error('Usage: node tools/upgrade-n3d.mjs [--straighten-wheels] <file1.n3d> [file2.n3d ...]');
+    console.error('Error: No input .n3d files specified.');
+    process.exit(1);
+  }
+  if (outOverride && targets.length > 1) {
+    console.error('Error: -o <output.n3d> can only be used with a single input .n3d file.');
     process.exit(1);
   }
   for (const fp of targets) {
     const abs = path.resolve(fp);
+    const dst = outOverride || abs;
+    const backup = !outOverride && !noBackup;
     const t0 = performance.now();
-    const res = await upgradeN3DFile(abs, abs, { straightenWheels });
+    const res = await upgradeN3DFile(abs, dst, { straightenWheels, keepTangents, backup });
     const ms = (performance.now() - t0).toFixed(0);
-    console.log(`Upgraded ${path.basename(abs).padEnd(22)} | ${String(res.in_kb).padStart(8)} KB -> ${String(res.out_kb).padStart(8)} KB | ${res.meshes.length} meshes, ${res.textures} AVIF preserved (${ms} ms)`);
+    console.log(`Upgraded ${path.basename(abs).padEnd(22)} | ${String(res.in_kb).padStart(8)} KB -> ${String(res.out_kb).padStart(8)} KB | ${res.meshes.length} meshes, ${res.textures} AVIF preserved (${ms} ms)${backup ? ` [backup: ${path.basename(abs)}.bak]` : ''}`);
     for (const wf of res.wheelFixes) {
       console.log(`  [wheel-fix] ${wf.name}: un-steered yaw=${wf.yawDeg}°, camber=${wf.camberDeg}° | wobble ${wf.beforeWobbleMm}mm -> ${wf.afterWobbleMm}mm, runout ${wf.afterRunoutMm}mm (W=${wf.widthM}m, R=${wf.radiusM}m)`);
+    }
+    for (const w of res.warnings) {
+      console.warn(`  [warn] ${w}`);
     }
   }
 }

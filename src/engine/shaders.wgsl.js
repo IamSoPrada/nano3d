@@ -1,367 +1,669 @@
 /**
  * Nano3D Unified Core WGSL Shader Module (WebGPU 1.0, 0 optional extensions required):
  * - GPU Mipmap Gen, Two-Level Instance->Cluster Culling + Exact Full-Active-Bone Convex AABB
- * - Non-Uniform & Negative Scale Safe Backface Cone Culling, Winding Flip & Cofactor Normal Matrix
- * - Conservative Two-Phase Reverse-Z Hi-Z Occlusion + Bounded Indirect Queues + Alpha-Mask Cutout
- * - Multi-Cascade Shadow Support (1 or 3 CSM layers, Zenith-safe) + 8-tap Vogel PCF
+ * - FOV-Aware Screen-Space QEM LOD Selection + Non-Uniform & Negative Scale Safe Backface Cone Culling
+ * - Conservative Two-Phase Reverse-Z Hi-Z Occlusion + Proportional Bounded Indirect Queues
+ * - Alpha-Tested Foliage/Grille Cutout in BOTH VisBuffer AND 1..3 Cascade Directional Shadows
  * - Visibility Buffer + Fullscreen Analytic-Derivative GGX PBR + Emissive Map + IEC sRGB / HDR Resolve
+ *
+ * Readable source identifiers are automatically minified at build time by `tools/build-bundle.mjs`.
  */
 
 export const SHADER_CORE = /* wgsl */ `
-struct FU{vp:mat4x4f,pvp:mat4x4f,ivp:mat4x4f,csm:array<mat4x4f,3>,cs:vec4f,fp:array<vec4f,6>,ct:vec4f,sp:vec4f,sd:vec4f,sc:vec4f,cnt:vec4u,hz:vec4u}
-struct PV{x:f32,y:f32,z:f32,j:u32,w:u32}
-struct CM{a0:vec4f,a1:vec4f,co:vec4u,ex:vec4u}
-struct BB{mn:vec4f,mx:vec4f}
-struct MM{ls:vec4u,lc:vec4u,lr:vec4f,cf:vec4f}
-struct ID{m:mat4x4f,i:vec4u}
-struct MD{bc:vec4f,er:vec4f,pp:vec4f,tl:vec4i}
-struct PL{pr:vec4f,ci:vec4f}
-struct MB{it:array<MD,128>}
-struct LB{it:array<PL,64>}
-struct WB{mn:vec3f,mx:vec3f}
-struct VO{@builtin(position)p:vec4f,@location(0)@interpolate(flat)v:u32}
-struct VM{@builtin(position)p:vec4f,@location(0)@interpolate(flat)v:u32,@location(1)u:vec2f,@location(2)@interpolate(flat)m:u32}
-struct PR{w:vec4f,u:vec2f,m:u32,t:u32,ok:bool}
-
-@group(0)@binding(0)var<uniform>f:FU;
-@group(0)@binding(0)var sD:texture_depth_2d;
-@group(0)@binding(0)var sH:texture_2d<f32>;
-@group(0)@binding(1)var dH:texture_storage_2d<r32float,write>;
-@group(0)@binding(1)var dC:texture_storage_2d<rgba8unorm,write>;
-
-@group(0)@binding(1)var<storage,read>mp:array<PV>;
-@group(0)@binding(2)var<storage,read>mc:array<vec4u>;
-@group(0)@binding(3)var<storage,read>mi:array<u32>;
-@group(0)@binding(4)var<storage,read>cls:array<CM>;
-@group(0)@binding(5)var<storage,read>ins:array<ID>;
-@group(0)@binding(6)var<storage,read>bm:array<mat4x4f>;
-@group(0)@binding(7)var<storage,read>dq:array<vec2u>;
-@group(0)@binding(8)var<uniform>mt:MB;
-@group(0)@binding(9)var<uniform>lt:LB;
-
-@group(0)@binding(1)var<storage,read>cq:array<vec2u>;
-@group(0)@binding(2)var<storage,read>ms:array<MM>;
-@group(0)@binding(3)var<storage,read>bb:array<BB>;
-@group(0)@binding(7)var<storage,read_write>vq:array<vec2u>;
-@group(0)@binding(8)var<storage,read_write>ca:array<atomic<u32>>;
-@group(0)@binding(9)var<storage,read_write>wq:array<vec2u>;
-@group(0)@binding(10)var<storage,read_write>da:array<u32>;
-@group(0)@binding(11)var hz:texture_2d<f32>;
-
-@group(1)@binding(0)var<uniform>cp:vec4u;
-@group(1)@binding(0)var vt:texture_2d<u32>;
-@group(1)@binding(1)var ta:texture_2d_array<f32>;
-@group(1)@binding(2)var ts:sampler;
-@group(1)@binding(3)var st:texture_depth_2d_array;
-@group(1)@binding(4)var ss:sampler_comparison;
-
-fn s8(v:u32)->f32{let b=i32(v&255u);return f32(select(b,b-256,b>=128))/127.0;}
-fn md(m:mat4x4f)->f32{return dot(m[0].xyz,cross(m[1].xyz,m[2].xyz));}
-fn sm(p:PV,so:u32)->mat4x4f{
-  if(so==~0u){return mat4x4f(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1);}
-  var m=mat4x4f();
-  for(var k=0u;k<4u;k++){
-    let w=f32((p.w>>(k*8u))&255u)/255.0;
-    if(w>0.0){m+=bm[so+((p.j>>(k*8u))&255u)]*w;}
-  }
-  return m;
+struct FrameUniforms {
+  viewProj: mat4x4f,
+  prevViewProj: mat4x4f,
+  invViewProj: mat4x4f,
+  csmViewProj: array<mat4x4f, 3>,
+  csmSplits: vec4f,
+  frustumPlanes: array<vec4f, 6>,
+  camPosTime: vec4f,
+  screenParams: vec4f,
+  sunDirInt: vec4f,
+  sunColorAmb: vec4f,
+  counts: vec4u,
+  hizInfo: vec4u,
 }
-fn tg(u:vec2f,l:i32,x:vec2f,y:vec2f)->vec4f{return textureSampleGrad(ta,ts,u,l,x,y);}
+struct PhysVertex { x: f32, y: f32, z: f32, joints: u32, weights: u32 }
+struct ClusterMeta { aabbMinTri: vec4f, aabbMaxMat: vec4f, counts: vec4u, extra: vec4u }
+struct BoneBound { minBone: vec4f, maxPad: vec4f }
+struct MeshMeta { lodStarts: vec4u, lodCounts: vec4u, lodRadii: vec4f, centerFlags: vec4f }
+struct InstanceData { model: mat4x4f, info: vec4u }
+struct MaterialData { baseColor: vec4f, emissiveRough: vec4f, pbrParams: vec4f, texLayers: vec4i }
+struct PointLight { posRadius: vec4f, colorInt: vec4f }
+struct MaterialBuffer { items: array<MaterialData, 128> }
+struct LightBuffer { items: array<PointLight, 64> }
+struct WorldAABB { minPos: vec3f, maxPos: vec3f }
+struct VisOut { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) visId: u32 }
+struct VisMaskOut {
+  @builtin(position) pos: vec4f,
+  @location(0) @interpolate(flat) visId: u32,
+  @location(1) uv: vec2f,
+  @location(2) @interpolate(flat) matId: u32,
+}
+struct PulledCorner { worldPos: vec4f, uv: vec2f, matId: u32, triLocal: u32, valid: bool }
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(0) var srcDepthTex: texture_depth_2d;
+@group(0) @binding(0) var srcTex2D: texture_2d<f32>;
+@group(0) @binding(1) var dstHizMip: texture_storage_2d<r32float, write>;
+@group(0) @binding(1) var dstColorMip: texture_storage_2d<rgba8unorm, write>;
+
+@group(0) @binding(1) var<storage, read> physVerts: array<PhysVertex>;
+@group(0) @binding(2) var<storage, read> corners: array<vec4u>;
+@group(0) @binding(3) var<storage, read> indices: array<u32>;
+@group(0) @binding(4) var<storage, read> clusters: array<ClusterMeta>;
+@group(0) @binding(5) var<storage, read> instances: array<InstanceData>;
+@group(0) @binding(6) var<storage, read> boneMats: array<mat4x4f>;
+@group(0) @binding(7) var<storage, read> drawQueue: array<vec2u>;
+@group(0) @binding(8) var<uniform> materials: MaterialBuffer;
+@group(0) @binding(9) var<uniform> lights: LightBuffer;
+
+@group(0) @binding(1) var<storage, read> candQueueRead: array<vec2u>;
+@group(0) @binding(2) var<storage, read> meshes: array<MeshMeta>;
+@group(0) @binding(3) var<storage, read> boneBounds: array<BoneBound>;
+@group(0) @binding(7) var<storage, read_write> visOutQueue: array<vec2u>;
+@group(0) @binding(8) var<storage, read_write> ctrlArgs: array<atomic<u32>>;
+@group(0) @binding(9) var<storage, read_write> candQueueWrite: array<vec2u>;
+@group(0) @binding(10) var<storage, read_write> dispatchArgs: array<u32>;
+@group(0) @binding(11) var hizPyramid: texture_2d<f32>;
+
+@group(1) @binding(0) var<uniform> cascadeParam: vec4u;
+@group(1) @binding(0) var visBufferTex: texture_2d<u32>;
+@group(1) @binding(1) var texArray: texture_2d_array<f32>;
+@group(1) @binding(2) var texSampler: sampler;
+@group(1) @binding(3) var shadowArray: texture_depth_2d_array;
+@group(1) @binding(4) var shadowSampler: sampler_comparison;
+
+fn unpackSnorm8(val: u32) -> f32 {
+  let byteVal = i32(val & 255u);
+  return f32(select(byteVal, byteVal - 256, byteVal >= 128)) / 127.0;
+}
+
+fn matDeterminant3x3(m: mat4x4f) -> f32 {
+  return dot(m[0].xyz, cross(m[1].xyz, m[2].xyz));
+}
+
+fn evalSkinMatrix(vert: PhysVertex, skinOffset: u32) -> mat4x4f {
+  if (skinOffset == ~0u) {
+    return mat4x4f(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
+  }
+  var blended = mat4x4f();
+  for (var k = 0u; k < 4u; k++) {
+    let weight = f32((vert.weights >> (k * 8u)) & 255u) / 255.0;
+    if (weight > 0.0) {
+      blended += boneMats[skinOffset + ((vert.joints >> (k * 8u)) & 255u)] * weight;
+    }
+  }
+  return blended;
+}
+
+fn sampleTexGrad(uv: vec2f, layer: i32, ddx: vec2f, ddy: vec2f) -> vec4f {
+  return textureSampleGrad(texArray, texSampler, uv, layer, ddx, ddy);
+}
 
 @compute @workgroup_size(64)
-fn ic(@builtin(global_invocation_id) g:vec3u){
-  let id=g.x;if(id>=f.cnt.x){return;}
-  let it=ins[id];if((it.i.w&1u)==0u){return;}
-  let m=ms[it.i.x];
-  let wc=(it.m*vec4f(m.cf.xyz,1.0)).xyz;
-  let s=max(length(it.m[0].xyz),max(length(it.m[1].xyz),length(it.m[2].xyz)));
-  let d=length(f.ct.xyz-wc);
-  if(m.ls.w!=~0u&&it.i.y==~0u&&d>=m.lr.z*s){atomicAdd(&ca[23],1u);return;}
-  let th=max(0.5,f32((f.hz.y>>8u)&255u)*0.1);
-  let px=(f.sp.y*0.866)/max(d-m.lr.w*s,0.25);
-  var l=0u;
-  if(m.lc.w>1u&&m.lr.x*s*px<th){l=1u;}
-  if(m.lc.w>2u&&m.lr.y*s*px<th){l=2u;}
-  atomicAdd(&ca[20u+l],1u);
-  let cs=m.ls[l];let cc=m.lc[l];
-  let b=atomicAdd(&ca[15],cc);
-  for(var c=0u;c<cc;c++){let q=b+c;if(q<f.hz.w){wq[q]=vec2u(id,cs+c);}}
-}
-@compute @workgroup_size(1)
-fn p1(){
-  let n=min(atomicLoad(&ca[15]),f.hz.w);atomicStore(&ca[15],n);
-  let gr=(n+63u)/64u;
-  da[0]=gr;da[1]=1u;da[2]=1u;da[6]=gr;da[7]=1u;da[8]=1u;
-}
-@compute @workgroup_size(1)
-fn p2(){
-  let n=min(atomicLoad(&ca[19]),f.hz.w);atomicStore(&ca[19],n);
-  da[3]=(n+63u)/64u;da[4]=1u;da[5]=1u;
+fn instance_cull_cs(@builtin(global_invocation_id) gid: vec3u) {
+  let instId = gid.x;
+  if (instId >= frame.counts.x) { return; }
+  let inst = instances[instId];
+  if ((inst.info.w & 1u) == 0u) { return; }
+  let mesh = meshes[inst.info.x];
+  let worldCenter = (inst.model * vec4f(mesh.centerFlags.xyz, 1.0)).xyz;
+  let maxScale = max(length(inst.model[0].xyz), max(length(inst.model[1].xyz), length(inst.model[2].xyz)));
+  let dist = length(frame.camPosTime.xyz - worldCenter);
+  if (mesh.lodStarts.w != ~0u && inst.info.y == ~0u && dist >= mesh.lodRadii.z * maxScale) {
+    atomicAdd(&ctrlArgs[23], 1u);
+    return;
+  }
+  let errThresholdPx = max(0.5, f32((frame.hizInfo.y >> 8u) & 255u) * 0.1);
+  let projFocalY = length(vec3f(frame.viewProj[0].y, frame.viewProj[1].y, frame.viewProj[2].y));
+  let pxPerMeter = (frame.screenParams.y * projFocalY * 0.5) / max(dist - mesh.lodRadii.w * maxScale, 0.25);
+  var lod = 0u;
+  if (mesh.lodCounts.w > 1u && mesh.lodRadii.x * maxScale * pxPerMeter < errThresholdPx) { lod = 1u; }
+  if (mesh.lodCounts.w > 2u && mesh.lodRadii.y * maxScale * pxPerMeter < errThresholdPx) { lod = 2u; }
+  atomicAdd(&ctrlArgs[20u + lod], 1u);
+  let clStart = mesh.lodStarts[lod];
+  let clCount = mesh.lodCounts[lod];
+  let baseSlot = atomicAdd(&ctrlArgs[15], clCount);
+  for (var c = 0u; c < clCount; c++) {
+    let slot = baseSlot + c;
+    if (slot < frame.hizInfo.w) { candQueueWrite[slot] = vec2u(instId, clStart + c); }
+  }
 }
 
-fn xb(m:mat4x4f,mn:vec3f,mx:vec3f)->WB{
-  let c=(mn+mx)*0.5;let e=(mx-mn)*0.5;
-  let wc=(m*vec4f(c,1.0)).xyz;
-  let we=abs(m[0].xyz)*e.x+abs(m[1].xyz)*e.y+abs(m[2].xyz)*e.z;
-  return WB(wc-we,wc+we);
+@compute @workgroup_size(1)
+fn prepare_p1_cs() {
+  let count = min(atomicLoad(&ctrlArgs[15]), frame.hizInfo.w);
+  atomicStore(&ctrlArgs[15], count);
+  let groups = (count + 63u) / 64u;
+  dispatchArgs[0] = groups; dispatchArgs[1] = 1u; dispatchArgs[2] = 1u;
+  dispatchArgs[6] = groups; dispatchArgs[7] = 1u; dispatchArgs[8] = 1u;
 }
-fn cb(it:ID,cl:CM)->WB{
-  let so=it.i.y;let bc=cl.co.w;
-  if(so==~0u||bc==0u){return xb(it.m,cl.a0.xyz,cl.a1.xyz);}
-  var mn=vec3f(1e20);var mx=vec3f(-1e20);
-  for(var i=0u;i<bc;i++){
-    let b=bb[cl.co.z+i];
-    let w=xb(it.m*bm[so+bitcast<u32>(b.mn.w)],b.mn.xyz,b.mx.xyz);
-    mn=min(mn,w.mn);mx=max(mx,w.mx);
+
+@compute @workgroup_size(1)
+fn prepare_p2_cs() {
+  let count = min(atomicLoad(&ctrlArgs[19]), frame.hizInfo.w);
+  atomicStore(&ctrlArgs[19], count);
+  dispatchArgs[3] = (count + 63u) / 64u; dispatchArgs[4] = 1u; dispatchArgs[5] = 1u;
+}
+
+fn transformAabb(m: mat4x4f, minLocal: vec3f, maxLocal: vec3f) -> WorldAABB {
+  let center = (minLocal + maxLocal) * 0.5;
+  let extent = (maxLocal - minLocal) * 0.5;
+  let worldCenter = (m * vec4f(center, 1.0)).xyz;
+  let worldExtent = abs(m[0].xyz) * extent.x + abs(m[1].xyz) * extent.y + abs(m[2].xyz) * extent.z;
+  return WorldAABB(worldCenter - worldExtent, worldCenter + worldExtent);
+}
+
+fn computeClusterWorldAabb(inst: InstanceData, cl: ClusterMeta) -> WorldAABB {
+  let skinOffset = inst.info.y;
+  let activeBoneCount = cl.counts.w;
+  if (skinOffset == ~0u || activeBoneCount == 0u) {
+    return transformAabb(inst.model, cl.aabbMinTri.xyz, cl.aabbMaxMat.xyz);
   }
-  return WB(mn,mx);
+  var minPos = vec3f(1e20);
+  var maxPos = vec3f(-1e20);
+  for (var i = 0u; i < activeBoneCount; i++) {
+    let bound = boneBounds[cl.counts.z + i];
+    let boneWorld = transformAabb(inst.model * boneMats[skinOffset + bitcast<u32>(bound.minBone.w)], bound.minBone.xyz, bound.maxPad.xyz);
+    minPos = min(minPos, boneWorld.minPos);
+    maxPos = max(maxPos, boneWorld.maxPos);
+  }
+  return WorldAABB(minPos, maxPos);
 }
-fn ft(w:WB)->bool{
-  for(var i=0u;i<6u;i++){
-    let pl=f.fp[i];
-    let p=vec3f(select(w.mn.x,w.mx.x,pl.x>=0.0),select(w.mn.y,w.mx.y,pl.y>=0.0),select(w.mn.z,w.mx.z,pl.z>=0.0));
-    if(dot(pl.xyz,p)+pl.w<0.0){return false;}
+
+fn passesFrustum(bounds: WorldAABB) -> bool {
+  for (var i = 0u; i < 6u; i++) {
+    let plane = frame.frustumPlanes[i];
+    let pVert = vec3f(
+      select(bounds.minPos.x, bounds.maxPos.x, plane.x >= 0.0),
+      select(bounds.minPos.y, bounds.maxPos.y, plane.y >= 0.0),
+      select(bounds.minPos.z, bounds.maxPos.z, plane.z >= 0.0),
+    );
+    if (dot(plane.xyz, pVert) + plane.w < 0.0) { return false; }
   }
   return true;
 }
-fn bc(it:ID,cl:CM,w:WB)->bool{
-  if(it.i.y!=~0u||cl.ex.y!=0u){return false;}
-  let l0=dot(it.m[0].xyz,it.m[0].xyz);let l1=dot(it.m[1].xyz,it.m[1].xyz);let l2=dot(it.m[2].xyz,it.m[2].xyz);
-  if(md(it.m)<=0.0||max(l0,max(l1,l2))>min(l0,min(l1,l2))*1.02){return false;}
-  let pk=cl.co.y;let r=i32((pk>>24u)&255u);let cs=select(r,r-256,r>=128);
-  if(cs>=127){return false;}
-  let wa=normalize((it.m*vec4f(s8(pk),s8(pk>>8u),s8(pk>>16u),0.0)).xyz);
-  let c=(w.mn+w.mx)*0.5;let rd=length(w.mx-c);let tc=f.ct.xyz-c;let d=length(tc);
-  if(d<=rd*1.05){return false;}
-  return dot(tc,wa)<-(f32(cs)/127.0*d+rd);
-}
-fn bx(w:WB,c:u32)->vec3f{return vec3f(select(w.mn.x,w.mx.x,(c&1u)!=0u),select(w.mn.y,w.mx.y,(c&2u)!=0u),select(w.mn.z,w.mx.z,(c&4u)!=0u));}
-fn ho(w:WB,vp:mat4x4f)->bool{
-  let hw=f32(f.cnt.z);let hh=f32(f.cnt.w);if(hw<2.0||hh<2.0){return false;}
-  var mn=vec2f(1.0);var mx=vec2f(0.0);var mz=0.0;
-  for(var c=0u;c<8u;c++){
-    let cl=vp*vec4f(bx(w,c),1.0);
-    if(cl.w<=0.05||cl.z>=cl.w){return false;}
-    let n=cl.xyz/cl.w;let u=vec2f(n.x*0.5+0.5,0.5-n.y*0.5);
-    mn=min(mn,u);mx=max(mx,u);mz=max(mz,n.z);
+
+fn isBackfaceConeCulled(inst: InstanceData, cl: ClusterMeta, bounds: WorldAABB) -> bool {
+  if (inst.info.y != ~0u || cl.extra.y != 0u) { return false; }
+  let len0 = dot(inst.model[0].xyz, inst.model[0].xyz);
+  let len1 = dot(inst.model[1].xyz, inst.model[1].xyz);
+  let len2 = dot(inst.model[2].xyz, inst.model[2].xyz);
+  if (matDeterminant3x3(inst.model) <= 0.0 || max(len0, max(len1, len2)) > min(len0, min(len1, len2)) * 1.02) {
+    return false;
   }
-  mn=clamp(mn,vec2f(0.0),vec2f(1.0));mx=clamp(mx,vec2f(0.0),vec2f(1.0));
-  let mip=clamp(i32(ceil(log2(max(1.0,max((mx.x-mn.x)*hw,(mx.y-mn.y)*hh))))),0,i32(f.hz.x)-1);
-  let d0=vec2i(textureDimensions(hz,mip));
-  let q0=clamp(vec2i(floor(mn*vec2f(d0))),vec2i(0),d0-vec2i(1));
-  let q1=clamp(vec2i(floor(mx*vec2f(d0))),vec2i(0),d0-vec2i(1));
-  let d=min(min(textureLoad(hz,q0,mip).r,textureLoad(hz,vec2i(q1.x,q0.y),mip).r),min(textureLoad(hz,vec2i(q0.x,q1.y),mip).r,textureLoad(hz,q1,mip).r));
-  return mz+0.0001<d;
+  let packedCone = cl.counts.y;
+  let rawCutoff = i32((packedCone >> 24u) & 255u);
+  let cutoffI8 = select(rawCutoff, rawCutoff - 256, rawCutoff >= 128);
+  if (cutoffI8 >= 127) { return false; }
+  let worldAxis = normalize((inst.model * vec4f(unpackSnorm8(packedCone), unpackSnorm8(packedCone >> 8u), unpackSnorm8(packedCone >> 16u), 0.0)).xyz);
+  let center = (bounds.minPos + bounds.maxPos) * 0.5;
+  let radius = length(bounds.maxPos - center);
+  let toCam = frame.camPosTime.xyz - center;
+  let dist = length(toCam);
+  if (dist <= radius * 1.05) { return false; }
+  return dot(toCam, worldAxis) < -(f32(cutoffI8) / 127.0 * dist + radius);
 }
-fn qa(k:u32,cap:u32)->u32{let s=atomicAdd(&ca[k],1u);if(s>=cap){atomicMin(&ca[k],cap);}return s;}
+
+fn aabbCorner(bounds: WorldAABB, cornerIdx: u32) -> vec3f {
+  return vec3f(
+    select(bounds.minPos.x, bounds.maxPos.x, (cornerIdx & 1u) != 0u),
+    select(bounds.minPos.y, bounds.maxPos.y, (cornerIdx & 2u) != 0u),
+    select(bounds.minPos.z, bounds.maxPos.z, (cornerIdx & 4u) != 0u),
+  );
+}
+
+fn isHizOccluded(bounds: WorldAABB, vp: mat4x4f) -> bool {
+  let hizW = f32(frame.counts.z);
+  let hizH = f32(frame.counts.w);
+  if (hizW < 2.0 || hizH < 2.0) { return false; }
+  var uvMin = vec2f(1.0);
+  var uvMax = vec2f(0.0);
+  var maxReverseZ = 0.0;
+  for (var c = 0u; c < 8u; c++) {
+    let clip = vp * vec4f(aabbCorner(bounds, c), 1.0);
+    if (clip.w <= 0.05 || clip.z >= clip.w) { return false; }
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    uvMin = min(uvMin, uv);
+    uvMax = max(uvMax, uv);
+    maxReverseZ = max(maxReverseZ, ndc.z);
+  }
+  uvMin = clamp(uvMin, vec2f(0.0), vec2f(1.0));
+  uvMax = clamp(uvMax, vec2f(0.0), vec2f(1.0));
+  let mip = clamp(i32(ceil(log2(max(1.0, max((uvMax.x - uvMin.x) * hizW, (uvMax.y - uvMin.y) * hizH))))), 0, i32(frame.hizInfo.x) - 1);
+  let mipDim = vec2i(textureDimensions(hizPyramid, mip));
+  let q0 = clamp(vec2i(floor(uvMin * vec2f(mipDim))), vec2i(0), mipDim - vec2i(1));
+  let q1 = clamp(vec2i(floor(uvMax * vec2f(mipDim))), vec2i(0), mipDim - vec2i(1));
+  let hizDepth = min(
+    min(textureLoad(hizPyramid, q0, mip).r, textureLoad(hizPyramid, vec2i(q1.x, q0.y), mip).r),
+    min(textureLoad(hizPyramid, vec2i(q0.x, q1.y), mip).r, textureLoad(hizPyramid, q1, mip).r),
+  );
+  return maxReverseZ + 0.0001 < hizDepth;
+}
+
+fn allocBoundedSlot(counterIdx: u32, capacity: u32) -> u32 {
+  let slot = atomicAdd(&ctrlArgs[counterIdx], 1u);
+  if (slot >= capacity) { atomicMin(&ctrlArgs[counterIdx], capacity); }
+  return slot;
+}
 
 @compute @workgroup_size(64)
-fn c1(@builtin(global_invocation_id) g:vec3u){
-  let i=g.x;if(i>=atomicLoad(&ca[15])){return;}
-  let pr=cq[i];let it=ins[pr.x];let cl=cls[pr.y];let am=cl.ex.y;
-  if(am==2u){return;}
-  let w=cb(it,cl);
-  if(!ft(w)||bc(it,cl,w)){atomicAdd(&ca[25],1u);return;}
-  let cap=f.hz.z-65536u;
-  if(am==1u){let l=qa(29u,16384u);if(l<16384u){vq[f.hz.z-16384u+l]=pr;}return;}
-  if(ho(w,f.pvp)){let l=qa(19u,f.hz.w);if(l<f.hz.w){vq[f.hz.z+l]=pr;}atomicAdd(&ca[24],1u);return;}
-  let l=qa(1u,cap);if(l<cap){vq[l]=pr;}
+fn cluster_cull_p1_cs(@builtin(global_invocation_id) gid: vec3u) {
+  let idx = gid.x;
+  if (idx >= atomicLoad(&ctrlArgs[15])) { return; }
+  let pair = candQueueRead[idx];
+  let inst = instances[pair.x];
+  let cl = clusters[pair.y];
+  let alphaMode = cl.extra.y;
+  if (alphaMode == 2u) { return; }
+  let bounds = computeClusterWorldAabb(inst, cl);
+  if (!passesFrustum(bounds) || isBackfaceConeCulled(inst, cl, bounds)) {
+    atomicAdd(&ctrlArgs[25], 1u);
+    return;
+  }
+  let totalCap = frame.hizInfo.z;
+  let maskCap = totalCap >> 3u;
+  let p2Cap = totalCap >> 2u;
+  let p1Cap = totalCap - maskCap - p2Cap;
+  if (alphaMode == 1u) {
+    let slot = allocBoundedSlot(29u, maskCap);
+    if (slot < maskCap) { visOutQueue[totalCap - maskCap + slot] = pair; }
+    return;
+  }
+  if (isHizOccluded(bounds, frame.prevViewProj)) {
+    let slot = allocBoundedSlot(19u, frame.hizInfo.w);
+    if (slot < frame.hizInfo.w) { visOutQueue[totalCap + slot] = pair; }
+    atomicAdd(&ctrlArgs[24], 1u);
+    return;
+  }
+  let slot = allocBoundedSlot(1u, p1Cap);
+  if (slot < p1Cap) { visOutQueue[slot] = pair; }
 }
+
 @compute @workgroup_size(64)
-fn c2(@builtin(global_invocation_id) g:vec3u){
-  let i=g.x;if(i>=atomicLoad(&ca[19])){return;}
-  let pr=vq[f.hz.z+i];let w=cb(ins[pr.x],cls[pr.y]);
-  if(!ho(w,f.vp)){let l=qa(5u,49152u);if(l<49152u){vq[f.hz.z-65536u+l]=pr;}atomicAdd(&ca[26],1u);}
+fn cluster_cull_p2_cs(@builtin(global_invocation_id) gid: vec3u) {
+  let idx = gid.x;
+  if (idx >= atomicLoad(&ctrlArgs[19])) { return; }
+  let totalCap = frame.hizInfo.z;
+  let maskCap = totalCap >> 3u;
+  let p2Cap = totalCap >> 2u;
+  let p1Cap = totalCap - maskCap - p2Cap;
+  let pair = visOutQueue[totalCap + idx];
+  let bounds = computeClusterWorldAabb(instances[pair.x], clusters[pair.y]);
+  if (!isHizOccluded(bounds, frame.viewProj)) {
+    let slot = allocBoundedSlot(5u, p2Cap);
+    if (slot < p2Cap) { visOutQueue[p1Cap + slot] = pair; }
+    atomicAdd(&ctrlArgs[26], 1u);
+  }
 }
+
 @compute @workgroup_size(64)
-fn sc(@builtin(global_invocation_id) g:vec3u){
-  let i=g.x;if(i>=atomicLoad(&ca[15])){return;}
-  let pr=cq[i];let it=ins[pr.x];if((it.i.w&2u)==0u){return;}
-  let cl=cls[pr.y];if(cl.ex.y==2u){return;}
-  let w=cb(it,cl);let vp=f.csm[cp.x];
-  var mn=vec3f(1e9);var mx=vec3f(-1e9);
-  for(var c=0u;c<8u;c++){let lp=(vp*vec4f(bx(w,c),1.0)).xyz;mn=min(mn,lp);mx=max(mx,lp);}
-  if(mx.x<-1.0||mn.x>1.0||mx.y<-1.0||mn.y>1.0||mx.z<0.0||mn.z>1.0){return;}
-  let l=qa(cp.y,cp.w);if(l<cp.w){vq[cp.z+l]=pr;}
+fn shadow_cull_cs(@builtin(global_invocation_id) gid: vec3u) {
+  let idx = gid.x;
+  if (idx >= atomicLoad(&ctrlArgs[15])) { return; }
+  let pair = candQueueRead[idx];
+  let inst = instances[pair.x];
+  if ((inst.info.w & 2u) == 0u) { return; }
+  let cl = clusters[pair.y];
+  let alphaMode = cl.extra.y;
+  if (alphaMode == 2u) { return; }
+  let bounds = computeClusterWorldAabb(inst, cl);
+  let lightVP = frame.csmViewProj[cascadeParam.x];
+  var lightMin = vec3f(1e9);
+  var lightMax = vec3f(-1e9);
+  for (var c = 0u; c < 8u; c++) {
+    let lp = (lightVP * vec4f(aabbCorner(bounds, c), 1.0)).xyz;
+    lightMin = min(lightMin, lp);
+    lightMax = max(lightMax, lp);
+  }
+  if (lightMax.x < -1.0 || lightMin.x > 1.0 || lightMax.y < -1.0 || lightMin.y > 1.0 || lightMax.z < 0.0 || lightMin.z > 1.0) {
+    return;
+  }
+  if (alphaMode == 1u) {
+    let maskCounter = cascadeParam.y >> 16u;
+    let slot = allocBoundedSlot(maskCounter, cascadeParam.w);
+    if (slot < cascadeParam.w) { visOutQueue[frame.hizInfo.z + cascadeParam.z + slot] = pair; }
+  } else {
+    let opqCounter = cascadeParam.y & 0xffffu;
+    let slot = allocBoundedSlot(opqCounter, cascadeParam.w);
+    if (slot < cascadeParam.w) { visOutQueue[cascadeParam.z + slot] = pair; }
+  }
 }
 
-@compute @workgroup_size(8,8)
-fn hc(@builtin(global_invocation_id) g:vec3u){
-  let dd=textureDimensions(dH);if(g.x>=dd.x||g.y>=dd.y){return;}
-  let ds=textureDimensions(sD);let q0=(g.xy*ds)/dd;
-  let q1=min(ds,max(q0+vec2u(1u),((g.xy+vec2u(1u))*ds+dd-vec2u(1u))/dd));
-  var d=1.0;
-  for(var y=q0.y;y<q1.y;y++){for(var x=q0.x;x<q1.x;x++){d=min(d,textureLoad(sD,vec2u(x,y),0));}}
-  textureStore(dH,g.xy,vec4f(d));
-}
-@compute @workgroup_size(8,8)
-fn hr(@builtin(global_invocation_id) g:vec3u){
-  let dd=textureDimensions(dH);if(g.x>=dd.x||g.y>=dd.y){return;}
-  let ds=textureDimensions(sH);let p=g.xy*2u;
-  let q1=min(ds,select(p+vec2u(2u),ds,g.xy+vec2u(1u)==dd));
-  var d=1.0;
-  for(var y=p.y;y<q1.y;y++){for(var x=p.x;x<q1.x;x++){d=min(d,textureLoad(sH,vec2u(x,y),0).r);}}
-  textureStore(dH,g.xy,vec4f(d));
-}
-@compute @workgroup_size(8,8)
-fn mg(@builtin(global_invocation_id) g:vec3u){
-  let dd=textureDimensions(dC);if(g.x>=dd.x||g.y>=dd.y){return;}
-  let ds=textureDimensions(sH);let p=g.xy*2u;let q=min(p+vec2u(1u),ds-vec2u(1u));
-  textureStore(dC,g.xy,(textureLoad(sH,p,0)+textureLoad(sH,vec2u(q.x,p.y),0)+textureLoad(sH,vec2u(p.x,q.y),0)+textureLoad(sH,q,0))*0.25);
+@compute @workgroup_size(8, 8)
+fn hiz_copy_cs(@builtin(global_invocation_id) gid: vec3u) {
+  let dstDim = textureDimensions(dstHizMip);
+  if (gid.x >= dstDim.x || gid.y >= dstDim.y) { return; }
+  let srcDim = textureDimensions(srcDepthTex);
+  let q0 = (gid.xy * srcDim) / dstDim;
+  let q1 = min(srcDim, max(q0 + vec2u(1u), ((gid.xy + vec2u(1u)) * srcDim + dstDim - vec2u(1u)) / dstDim));
+  var minZ = 1.0;
+  for (var y = q0.y; y < q1.y; y++) {
+    for (var x = q0.x; x < q1.x; x++) { minZ = min(minZ, textureLoad(srcDepthTex, vec2u(x, y), 0)); }
+  }
+  textureStore(dstHizMip, gid.xy, vec4f(minZ));
 }
 
-fn pl(sl:u32,vi:u32)->PR{
-  let pr=dq[sl];let it=ins[pr.x];let cl=cls[pr.y];let tl=vi/3u;
-  if(tl>=bitcast<u32>(cl.a0.w)){return PR(vec4f(0.0),vec2f(0.0),0u,0u,false);}
-  let k=vi-tl*3u;let c=mc[mi[cl.co.x+tl*3u+select(k,3u-k,md(it.m)<0.0&&k>0u)]];
-  let q=mp[c.x];let wp=it.m*(sm(q,it.i.y)*vec4f(q.x,q.y,q.z,1.0));
-  return PR(wp,bitcast<vec2f>(c.zw),select(it.i.z,bitcast<u32>(cl.a1.w),it.i.z==~0u),tl,true);
-}
-@vertex fn vv(@builtin(vertex_index) vi:u32,@builtin(instance_index) ii:u32)->VO{
-  let sl=cp.z+ii;let p=pl(sl,vi);
-  if(!p.ok){return VO(vec4f(0.0),~0u);}
-  return VO(f.vp*p.w,(sl<<7u)|p.t);
-}
-@fragment fn vf(i:VO)->@location(0)u32{return i.v;}
-@vertex fn mv(@builtin(vertex_index) vi:u32,@builtin(instance_index) ii:u32)->VM{
-  let sl=cp.z+ii;let p=pl(sl,vi);
-  if(!p.ok){return VM(vec4f(0.0),~0u,vec2f(0.0),0u);}
-  return VM(f.vp*p.w,(sl<<7u)|p.t,p.u,p.m);
-}
-@fragment fn mf(i:VM)->@location(0)u32{
-  let dx=dpdx(i.u);let dy=dpdy(i.u);let m=mt.it[min(i.m,127u)];var a=m.bc.a;
-  if(m.tl.x>=0){a*=tg(i.u,m.tl.x,dx,dy).a;}
-  if(a<m.pp.z){discard;}
-  return i.v;
-}
-@vertex fn shv(@builtin(vertex_index) vi:u32,@builtin(instance_index) ii:u32)->@builtin(position)vec4f{
-  let p=pl(cp.z+ii,vi);if(!p.ok){return vec4f(0.0);}
-  return f.csm[cp.x]*p.w;
+@compute @workgroup_size(8, 8)
+fn hiz_reduce_cs(@builtin(global_invocation_id) gid: vec3u) {
+  let dstDim = textureDimensions(dstHizMip);
+  if (gid.x >= dstDim.x || gid.y >= dstDim.y) { return; }
+  let srcDim = textureDimensions(srcTex2D);
+  let p0 = gid.xy * 2u;
+  let p1 = min(srcDim, select(p0 + vec2u(2u), srcDim, gid.xy + vec2u(1u) == dstDim));
+  var minZ = 1.0;
+  for (var y = p0.y; y < p1.y; y++) {
+    for (var x = p0.x; x < p1.x; x++) { minZ = min(minZ, textureLoad(srcTex2D, vec2u(x, y), 0).r); }
+  }
+  textureStore(dstHizMip, gid.xy, vec4f(minZ));
 }
 
-@vertex fn rv(@builtin(vertex_index) vi:u32)->@builtin(position)vec4f{
-  return vec4f(f32(i32(vi&1u)*4-1),f32(i32(vi>>1u)*4-1),0.0,1.0);
-}
-fn s2l(c:vec3f)->vec3f{return pow(max(c,vec3f(0.0)),vec3f(2.2));}
-fn dn(pk:u32)->vec3f{
-  var x=s8(pk);var y=s8(pk>>8u);let z=1.0-abs(x)-abs(y);
-  if(z<0.0){let ox=(1.0-abs(y))*select(-1.0,1.0,x>=0.0);y=(1.0-abs(x))*select(-1.0,1.0,y>=0.0);x=ox;}
-  return normalize(vec3f(x,y,z));
-}
-fn dt0(n:vec3f,pk:u32)->vec4f{
-  let tb=(pk>>16u)&255u;let a0=(f32(tb&127u)/127.0)*6.283185;let sh=select(1.0,-1.0,(tb&128u)!=0u);
-  let s=select(-1.0,1.0,n.z>=0.0);let a=-1.0/(s+n.z);let b=n.x*n.y*a;
-  return vec4f(normalize(vec3f(1.0+s*n.x*n.x*a,s*b,-s*n.x)*cos(a0)+vec3f(b,s+n.y*n.y*a,-n.y)*sin(a0)),sh);
-}
-fn sky(d:vec3f)->vec3f{
-  let s=normalize(f.sd.xyz);let k=clamp(f.sd.w*0.28,0.08,1.0);
-  let h=mix(vec3f(0.06,0.1,0.2),mix(vec3f(0.36,0.52,0.72),f.sc.rgb*0.85,clamp((1.0-s.y*2.1)*k,0.0,1.0)),k);
-  let c=select(mix(vec3f(0.05),h,clamp(d.y*5.0+1.0,0.0,1.0)),mix(h,vec3f(0.08,0.2,0.46)*k,pow(max(d.y,0.0),0.55)),d.y>=0.0);
-  let g=max(dot(d,s),0.0);
-  return c+f.sc.rgb*(pow(g,18.0)*0.42+pow(g,384.0)*5.5)*k;
-}
-fn gx(N:vec3f,V:vec3f,L:vec3f,al:vec3f,ro:f32,me:f32)->vec3f{
-  let nl=max(dot(N,L),0.0);if(nl<=0.0){return vec3f(0.0);}
-  let H=normalize(V+L);let nv=max(dot(N,V),0.001);let nh=max(dot(N,H),0.0);
-  let F0=mix(vec3f(0.04),al,me);let F=F0+(1.0-F0)*pow(1.0-max(dot(H,V),0.0),5.0);
-  let a=max(0.045,ro*ro);let a2=a*a;let d=nh*nh*(a2-1.0)+1.0;
-  let D=a2/(3.141593*d*d+1e-6);let k=(ro+1.0)*(ro+1.0)*0.125;
-  let G=(nv/(nv*(1.0-k)+k))*(nl/(nl*(1.0-k)+k));
-  return ((vec3f(1.0)-F)*(1.0-me)*al*0.31831+(D*G*F)/max(4.0*nv*nl,0.001))*nl;
-}
-fn sl0(wp:vec3f,N:vec3f,L:vec3f,ly:i32,px:vec2f)->f32{
-  let s0=1.0-max(dot(N,L),0.0);let bi=max(0.0012,(0.0032+f32(ly)*0.0018)*s0);
-  let lp=f.csm[ly]*vec4f(wp+N*(0.035+f32(ly)*0.045),1.0);
-  let uv=vec2f(lp.x*0.5+0.5,0.5-lp.y*0.5);let z=lp.z-bi;
-  if(uv.x<0.0||uv.x>1.0||uv.y<0.0||uv.y>1.0||z<0.0||z>1.0){return 1.0;}
-  let rd=(1.65+f32(ly)*0.45)/f32(textureDimensions(st).x);
-  let rt=fract(sin(dot(px,vec2f(12.9898,78.233)))*43758.5)*6.283185;
-  var s=0.0;
-  for(var i=0;i<8;i++){
-    let r=sqrt((f32(i)+0.5)/8.0)*rd;let th=f32(i)*2.399963+rt;
-    s+=textureSampleCompareLevel(st,ss,uv+vec2f(cos(th),sin(th))*r,ly,z);
-  }
-  return s*0.125;
-}
-fn ac(x:vec3f)->vec3f{
-  let a=clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),vec3f(0.0),vec3f(1.0));
-  return select(1.055*pow(a,vec3f(1.0/2.4))-0.055,a*12.92,a<=vec3f(0.0031308));
-}
-fn hc0(id:u32)->vec3f{
-  var h=id*747796405u+2891336453u;h=((h>>((h>>28u)+4u))^h)*277803737u;h=(h>>22u)^h;
-  return vec3f(f32(h&255u),f32((h>>8u)&255u),f32((h>>16u)&255u))/255.0;
-}
-fn pu(l1:f32,l2:f32,w0:f32,w1:f32,w2:f32,u0:vec2f,u1:vec2f,u2:vec2f)->vec2f{
-  let l0=1.0-l1-l2;return (u0*l0*w0+u1*l1*w1+u2*l2*w2)/max(1e-8,l0*w0+l1*w1+l2*w2);
+@compute @workgroup_size(8, 8)
+fn mip_gen_cs(@builtin(global_invocation_id) gid: vec3u) {
+  let dstDim = textureDimensions(dstColorMip);
+  if (gid.x >= dstDim.x || gid.y >= dstDim.y) { return; }
+  let srcDim = textureDimensions(srcTex2D);
+  let p = gid.xy * 2u;
+  let q = min(p + vec2u(1u), srcDim - vec2u(1u));
+  let avg = (textureLoad(srcTex2D, p, 0) + textureLoad(srcTex2D, vec2u(q.x, p.y), 0) + textureLoad(srcTex2D, vec2u(p.x, q.y), 0) + textureLoad(srcTex2D, q, 0)) * 0.25;
+  textureStore(dstColorMip, gid.xy, avg);
 }
 
-@fragment fn rf(@builtin(position) fc:vec4f)->@location(0)vec4f{
-  let vis=textureLoad(vt,vec2u(fc.xy),0).r;
-  let fl=f.hz.y;let dbg=fl&15u;let hdr=(fl&16u)!=0u;
-  let np=vec2f(fc.x*f.sp.z*2.0-1.0,1.0-fc.y*f.sp.w*2.0);
-  if(vis==~0u){
-    let wN=f.ivp*vec4f(np,1.0,1.0);let wF=f.ivp*vec4f(np,0.001,1.0);
-    let s=sky(normalize(wF.xyz/wF.w-wN.xyz/wN.w));
-    return vec4f(select(ac(s),s,hdr),1.0);
+fn pullCorner(queueSlot: u32, vertIdx: u32) -> PulledCorner {
+  let pair = drawQueue[queueSlot];
+  let inst = instances[pair.x];
+  let cl = clusters[pair.y];
+  let triLocal = vertIdx / 3u;
+  if (triLocal >= bitcast<u32>(cl.aabbMinTri.w)) {
+    return PulledCorner(vec4f(0.0), vec2f(0.0), 0u, 0u, false);
   }
-  let pr=dq[vis>>7u];let it=ins[pr.x];let cl=cls[pr.y];let bi=cl.co.x+(vis&127u)*3u;
-  let m0=it.m[0].xyz;let m1=it.m[1].xyz;let m2=it.m[2].xyz;
-  let cf0=cross(m1,m2);let det=dot(m0,cf0);let sg=select(1.0,-1.0,det<0.0);
-  let nm=mat3x3f(cf0*sg,cross(m2,m0)*sg,cross(m0,m1)*sg);
-  let s1=select(1u,2u,det<0.0);
-  let c0=mc[mi[bi]];let c1=mc[mi[bi+s1]];let c2=mc[mi[bi+(3u-s1)]];
-  let q0=mp[c0.x];let q1=mp[c1.x];let q2=mp[c2.x];let so=it.i.y;
-  let M0=sm(q0,so);let M1=sm(q1,so);let M2=sm(q2,so);
-  let w0=(it.m*(M0*vec4f(q0.x,q0.y,q0.z,1.0))).xyz;
-  let w1=(it.m*(M1*vec4f(q1.x,q1.y,q1.z,1.0))).xyz;
-  let w2=(it.m*(M2*vec4f(q2.x,q2.y,q2.z,1.0))).xyz;
-  let k0=f.vp*vec4f(w0,1.0);let k1=f.vp*vec4f(w1,1.0);let k2=f.vp*vec4f(w2,1.0);
-  let i0=1.0/k0.w;let i1=1.0/k1.w;let i2=1.0/k2.w;
-  let n0=k0.xy*i0;let e0=k1.xy*i1-n0;let e1=k2.xy*i2-n0;
-  let dt=e0.x*e1.y-e0.y*e1.x;let id=select(0.0,1.0/dt,abs(dt)>1e-12);
-  let d=np-n0;let l1=(d.x*e1.y-d.y*e1.x)*id;let l2=(e0.x*d.y-e0.y*d.x)*id;let l0=1.0-l1-l2;
-  let ws=max(1e-8,l0*i0+l1*i1+l2*i2);let b0=l0*i0/ws;let b1=l1*i1/ws;let b2=l2*i2/ws;
-  let u0=bitcast<vec2f>(c0.zw);let u1=bitcast<vec2f>(c1.zw);let u2=bitcast<vec2f>(c2.zw);
-  let uv=u0*b0+u1*b1+u2*b2;let kz=id*2.0*f.sp.z;let kw=id*2.0*f.sp.w;
-  let ux=pu(l1+e1.y*kz,l2-e0.y*kz,i0,i1,i2,u0,u1,u2)-uv;
-  let uy=pu(l1+e1.x*kw,l2-e0.x*kw,i0,i1,i2,u0,u1,u2)-uv;
-  let wp=w0*b0+w1*b1+w2*b2;
-  let vn0=dn(c0.y);let vn1=dn(c1.y);let vn2=dn(c2.y);
-  var N=normalize(nm*((M0*vec4f(vn0,0.0)).xyz*b0+(M1*vec4f(vn1,0.0)).xyz*b1+(M2*vec4f(vn2,0.0)).xyz*b2));
-  let t0=dt0(vn0,c0.y);let t1=dt0(vn1,c1.y);let t2=dt0(vn2,c2.y);
-  var T=normalize((it.m*vec4f((M0*vec4f(t0.xyz,0.0)).xyz*b0+(M1*vec4f(t1.xyz,0.0)).xyz*b1+(M2*vec4f(t2.xyz,0.0)).xyz*b2,0.0)).xyz);
-  T=normalize(T-N*dot(N,T));let B=cross(N,T)*(t0.w*sg);
-  let mat=mt.it[min(select(it.i.z,bitcast<u32>(cl.a1.w),it.i.z==~0u),127u)];
-  var al=mat.bc.rgb;
-  if(mat.tl.x>=0){al*=s2l(tg(uv,mat.tl.x,ux,uy).rgb);}
-  if(mat.tl.y>=0){
-    let nr=tg(uv,mat.tl.y,ux,uy);
-    let ns=(select(nr.xy,vec2f(nr.a,nr.g),(fl&32u)!=0u)*2.0-1.0)*mat.pp.y;
-    N=normalize(T*ns.x+B*ns.y+N*sqrt(max(0.0,1.0-dot(ns,ns))));
+  let vertInTri = vertIdx - triLocal * 3u;
+  let flippedInTri = select(vertInTri, 3u - vertInTri, matDeterminant3x3(inst.model) < 0.0 && vertInTri > 0u);
+  let corner = corners[indices[cl.counts.x + triLocal * 3u + flippedInTri]];
+  let phys = physVerts[corner.x];
+  let worldPos = inst.model * (evalSkinMatrix(phys, inst.info.y) * vec4f(phys.x, phys.y, phys.z, 1.0));
+  let matId = select(inst.info.z, bitcast<u32>(cl.aabbMaxMat.w), inst.info.z == ~0u);
+  return PulledCorner(worldPos, bitcast<vec2f>(corner.zw), matId, triLocal, true);
+}
+
+@vertex
+fn vis_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VisOut {
+  let slot = cascadeParam.z + ii;
+  let pulled = pullCorner(slot, vi);
+  if (!pulled.valid) { return VisOut(vec4f(0.0), ~0u); }
+  return VisOut(frame.viewProj * pulled.worldPos, (slot << 7u) | pulled.triLocal);
+}
+
+@fragment
+fn vis_fs(inp: VisOut) -> @location(0) u32 { return inp.visId; }
+
+@vertex
+fn vis_mask_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VisMaskOut {
+  let slot = cascadeParam.z + ii;
+  let pulled = pullCorner(slot, vi);
+  if (!pulled.valid) { return VisMaskOut(vec4f(0.0), ~0u, vec2f(0.0), 0u); }
+  return VisMaskOut(frame.viewProj * pulled.worldPos, (slot << 7u) | pulled.triLocal, pulled.uv, pulled.matId);
+}
+
+@fragment
+fn vis_mask_fs(inp: VisMaskOut) -> @location(0) u32 {
+  let ddx = dpdx(inp.uv);
+  let ddy = dpdy(inp.uv);
+  let mat = materials.items[min(inp.matId, 127u)];
+  var alpha = mat.baseColor.a;
+  if (mat.texLayers.x >= 0) { alpha *= sampleTexGrad(inp.uv, mat.texLayers.x, ddx, ddy).a; }
+  if (alpha < mat.pbrParams.z) { discard; }
+  return inp.visId;
+}
+
+@vertex
+fn shadow_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> @builtin(position) vec4f {
+  let pulled = pullCorner(cascadeParam.z + ii, vi);
+  if (!pulled.valid) { return vec4f(0.0); }
+  return frame.csmViewProj[cascadeParam.x] * pulled.worldPos;
+}
+
+@vertex
+fn shadow_mask_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VisMaskOut {
+  let pulled = pullCorner(cascadeParam.z + ii, vi);
+  if (!pulled.valid) { return VisMaskOut(vec4f(0.0), 0u, vec2f(0.0), 0u); }
+  return VisMaskOut(frame.csmViewProj[cascadeParam.x] * pulled.worldPos, 0u, pulled.uv, pulled.matId);
+}
+
+@fragment
+fn shadow_mask_fs(inp: VisMaskOut, @builtin(front_facing) frontFacing: bool) {
+  let ddx = dpdx(inp.uv);
+  let ddy = dpdy(inp.uv);
+  let mat = materials.items[min(inp.matId, 127u)];
+  if ((mat.texLayers.w & 4) == 0 && !frontFacing) { discard; }
+  var alpha = mat.baseColor.a;
+  if (mat.texLayers.x >= 0) { alpha *= sampleTexGrad(inp.uv, mat.texLayers.x, ddx, ddy).a; }
+  if (alpha < mat.pbrParams.z) { discard; }
+}
+
+@vertex
+fn resolve_vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
+  return vec4f(f32(i32(vi & 1u) * 4 - 1), f32(i32(vi >> 1u) * 4 - 1), 0.0, 1.0);
+}
+
+fn srgbToLinear(c: vec3f) -> vec3f { return pow(max(c, vec3f(0.0)), vec3f(2.2)); }
+
+fn decodeOctNormal(packedVal: u32) -> vec3f {
+  var x = unpackSnorm8(packedVal);
+  var y = unpackSnorm8(packedVal >> 8u);
+  let z = 1.0 - abs(x) - abs(y);
+  if (z < 0.0) {
+    let ox = (1.0 - abs(y)) * select(-1.0, 1.0, x >= 0.0);
+    y = (1.0 - abs(x)) * select(-1.0, 1.0, y >= 0.0);
+    x = ox;
   }
-  var ao=1.0;var ro=mat.er.w;var me=mat.pp.x;
-  if(mat.tl.z>=0){let o=tg(uv,mat.tl.z,ux,uy);ao=o.r;ro=clamp(ro*o.g,0.04,1.0);me=clamp(me*o.b,0.0,1.0);}
-  var em=mat.er.rgb;let et=(mat.tl.w>>3)-1;
-  if(et>=0){em*=s2l(tg(uv,et,ux,uy).rgb);}
-  let vd=length(f.ct.xyz-wp);
-  var ly=0;if(f.cs.w>1.5){ly=select(select(2,1,vd<f.cs.y),0,vd<f.cs.x);}
-  if(dbg==1u){return vec4f(hc0(pr.y*19u+pr.x*7u),1.0);}
-  if(dbg==2u){return vec4f(N*0.5+0.5,1.0);}
-  if(dbg==3u){return vec4f(mix(al,array<vec3f,3>(vec3f(1,.35,.2),vec3f(.2,.9,.3),vec3f(.2,.5,1))[ly],0.45),1.0);}
-  if(dbg==4u){return vec4f(mix(al,array<vec3f,3>(vec3f(.14,.9,.38),vec3f(.98,.8,.14),vec3f(.98,.32,.12))[min(cl.ex.z,2u)],0.62),1.0);}
-  let V=(f.ct.xyz-wp)/max(vd,1e-4);let L=normalize(f.sd.xyz);
-  var col=gx(N,V,L,al,ro,me)*f.sc.rgb*f.sd.w*sl0(wp,N,L,ly,fc.xy);
-  let pc=min(f.cnt.y,64u);
-  for(var li=0u;li<pc;li++){
-    let pl0=lt.it[li];let tl=pl0.pr.xyz-wp;let d2=dot(tl,tl);let r=pl0.pr.w;
-    if(d2<r*r){let ds=sqrt(d2);col+=gx(N,V,tl/max(ds,1e-4),al,ro,me)*pl0.ci.rgb*pl0.ci.w*pow(clamp(1.0-ds/r,0.0,1.0),2.0)/(d2+0.15);}
+  return normalize(vec3f(x, y, z));
+}
+
+fn decodeTangent(normal: vec3f, packedVal: u32) -> vec4f {
+  let tanByte = (packedVal >> 16u) & 255u;
+  let angle = (f32(tanByte & 127u) / 127.0) * 6.283185;
+  let handedness = select(1.0, -1.0, (tanByte & 128u) != 0u);
+  let signZ = select(-1.0, 1.0, normal.z >= 0.0);
+  let a = -1.0 / (signZ + normal.z);
+  let b = normal.x * normal.y * a;
+  let tDir = normalize(vec3f(1.0 + signZ * normal.x * normal.x * a, signZ * b, -signZ * normal.x) * cos(angle) + vec3f(b, signZ + normal.y * normal.y * a, -normal.y) * sin(angle));
+  return vec4f(tDir, handedness);
+}
+
+fn evalProceduralSky(rayDir: vec3f) -> vec3f {
+  let sunDir = normalize(frame.sunDirInt.xyz);
+  let sunKey = clamp(frame.sunDirInt.w * 0.28, 0.08, 1.0);
+  let horizon = mix(vec3f(0.06, 0.1, 0.2), mix(vec3f(0.36, 0.52, 0.72), frame.sunColorAmb.rgb * 0.85, clamp((1.0 - sunDir.y * 2.1) * sunKey, 0.0, 1.0)), sunKey);
+  let baseSky = select(mix(vec3f(0.05), horizon, clamp(rayDir.y * 5.0 + 1.0, 0.0, 1.0)), mix(horizon, vec3f(0.08, 0.2, 0.46) * sunKey, pow(max(rayDir.y, 0.0), 0.55)), rayDir.y >= 0.0);
+  let sunCos = max(dot(rayDir, sunDir), 0.0);
+  return baseSky + frame.sunColorAmb.rgb * (pow(sunCos, 18.0) * 0.42 + pow(sunCos, 384.0) * 5.5) * sunKey;
+}
+
+fn evalGgxBrdf(N: vec3f, V: vec3f, L: vec3f, albedo: vec3f, roughness: f32, metallic: f32) -> vec3f {
+  let nDotL = max(dot(N, L), 0.0);
+  if (nDotL <= 0.0) { return vec3f(0.0); }
+  let H = normalize(V + L);
+  let nDotV = max(dot(N, V), 0.001);
+  let nDotH = max(dot(N, H), 0.0);
+  let F0 = mix(vec3f(0.04), albedo, metallic);
+  let F = F0 + (1.0 - F0) * pow(1.0 - max(dot(H, V), 0.0), 5.0);
+  let alpha = max(0.045, roughness * roughness);
+  let alpha2 = alpha * alpha;
+  let denom = nDotH * nDotH * (alpha2 - 1.0) + 1.0;
+  let D = alpha2 / (3.141593 * denom * denom + 1e-6);
+  let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+  let G = (nDotV / (nDotV * (1.0 - k) + k)) * (nDotL / (nDotL * (1.0 - k) + k));
+  return ((vec3f(1.0) - F) * (1.0 - metallic) * albedo * 0.31831 + (D * G * F) / max(4.0 * nDotV * nDotL, 0.001)) * nDotL;
+}
+
+fn sampleShadowPcf(worldPos: vec3f, N: vec3f, L: vec3f, cascadeLayer: i32, fragPx: vec2f) -> f32 {
+  let slope = 1.0 - max(dot(N, L), 0.0);
+  let bias = max(0.0012, (0.0032 + f32(cascadeLayer) * 0.0018) * slope);
+  let lightClip = frame.csmViewProj[cascadeLayer] * vec4f(worldPos + N * (0.035 + f32(cascadeLayer) * 0.045), 1.0);
+  let shadowUv = vec2f(lightClip.x * 0.5 + 0.5, 0.5 - lightClip.y * 0.5);
+  let depthRef = lightClip.z - bias;
+  if (shadowUv.x < 0.0 || shadowUv.x > 1.0 || shadowUv.y < 0.0 || shadowUv.y > 1.0 || depthRef < 0.0 || depthRef > 1.0) {
+    return 1.0;
   }
-  let sf=mix(vec3f(0.11,0.12,0.14),vec3f(0.32,0.42,0.58),N.y*0.5+0.5);
-  let F0=mix(vec3f(0.04),al,me);
-  let Fa=F0+(max(vec3f(1.0-ro),F0)-F0)*pow(1.0-max(dot(N,V),0.0),5.0);
-  col+=((vec3f(1.0)-Fa)*(1.0-me)*al*sf+Fa*mix(sky(reflect(-V,N)),sf,ro*ro)*(1.0-ro*0.55))*ao*f.sc.w+em;
-  let fg=clamp((vd-135.0)/400.0,0.0,0.85);
-  col=mix(col,sky(-V),fg*fg);
-  return vec4f(select(ac(col),col,hdr),1.0);
+  let diskRadius = (1.65 + f32(cascadeLayer) * 0.45) / f32(textureDimensions(shadowArray).x);
+  let rotAngle = fract(sin(dot(fragPx, vec2f(12.9898, 78.233))) * 43758.5) * 6.283185;
+  var litSum = 0.0;
+  for (var i = 0; i < 8; i++) {
+    let rad = sqrt((f32(i) + 0.5) / 8.0) * diskRadius;
+    let theta = f32(i) * 2.399963 + rotAngle;
+    litSum += textureSampleCompareLevel(shadowArray, shadowSampler, shadowUv + vec2f(cos(theta), sin(theta)) * rad, cascadeLayer, depthRef);
+  }
+  return litSum * 0.125;
+}
+
+fn acesToSrgb(hdr: vec3f) -> vec3f {
+  let mapped = clamp((hdr * (2.51 * hdr + 0.03)) / (hdr * (2.43 * hdr + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
+  return select(1.055 * pow(mapped, vec3f(1.0 / 2.4)) - 0.055, mapped * 12.92, mapped <= vec3f(0.0031308));
+}
+
+fn debugHashColor(id: u32) -> vec3f {
+  var h = id * 747796405u + 2891336453u;
+  h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+  h = (h >> 22u) ^ h;
+  return vec3f(f32(h & 255u), f32((h >> 8u) & 255u), f32((h >> 16u) & 255u)) / 255.0;
+}
+
+fn perspInterpUv(lam1: f32, lam2: f32, invW0: f32, invW1: f32, invW2: f32, uv0: vec2f, uv1: vec2f, uv2: vec2f) -> vec2f {
+  let lam0 = 1.0 - lam1 - lam2;
+  return (uv0 * lam0 * invW0 + uv1 * lam1 * invW1 + uv2 * lam2 * invW2) / max(1e-8, lam0 * invW0 + lam1 * invW1 + lam2 * invW2);
+}
+
+@fragment
+fn resolve_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
+  let visId = textureLoad(visBufferTex, vec2u(fragCoord.xy), 0).r;
+  let modeFlags = frame.hizInfo.y;
+  let debugMode = modeFlags & 15u;
+  let hdrOut = (modeFlags & 16u) != 0u;
+  let ndcPos = vec2f(fragCoord.x * frame.screenParams.z * 2.0 - 1.0, 1.0 - fragCoord.y * frame.screenParams.w * 2.0);
+  if (visId == ~0u) {
+    let wNear = frame.invViewProj * vec4f(ndcPos, 1.0, 1.0);
+    let wFar = frame.invViewProj * vec4f(ndcPos, 0.001, 1.0);
+    let skyCol = evalProceduralSky(normalize(wFar.xyz / wFar.w - wNear.xyz / wNear.w));
+    return vec4f(select(acesToSrgb(skyCol), skyCol, hdrOut), 1.0);
+  }
+  let pair = drawQueue[visId >> 7u];
+  let inst = instances[pair.x];
+  let cl = clusters[pair.y];
+  let baseIdx = cl.counts.x + (visId & 127u) * 3u;
+  let col0 = inst.model[0].xyz;
+  let col1 = inst.model[1].xyz;
+  let col2 = inst.model[2].xyz;
+  let cof0 = cross(col1, col2);
+  let det = dot(col0, cof0);
+  let detSign = select(1.0, -1.0, det < 0.0);
+  let normalMat = mat3x3f(cof0 * detSign, cross(col2, col0) * detSign, cross(col0, col1) * detSign);
+  let idx1Off = select(1u, 2u, det < 0.0);
+  let c0 = corners[indices[baseIdx]];
+  let c1 = corners[indices[baseIdx + idx1Off]];
+  let c2 = corners[indices[baseIdx + (3u - idx1Off)]];
+  let p0 = physVerts[c0.x];
+  let p1 = physVerts[c1.x];
+  let p2 = physVerts[c2.x];
+  let skinOff = inst.info.y;
+  let skinM0 = evalSkinMatrix(p0, skinOff);
+  let skinM1 = evalSkinMatrix(p1, skinOff);
+  let skinM2 = evalSkinMatrix(p2, skinOff);
+  let w0 = (inst.model * (skinM0 * vec4f(p0.x, p0.y, p0.z, 1.0))).xyz;
+  let w1 = (inst.model * (skinM1 * vec4f(p1.x, p1.y, p1.z, 1.0))).xyz;
+  let w2 = (inst.model * (skinM2 * vec4f(p2.x, p2.y, p2.z, 1.0))).xyz;
+  let clip0 = frame.viewProj * vec4f(w0, 1.0);
+  let clip1 = frame.viewProj * vec4f(w1, 1.0);
+  let clip2 = frame.viewProj * vec4f(w2, 1.0);
+  let invW0 = 1.0 / clip0.w;
+  let invW1 = 1.0 / clip1.w;
+  let invW2 = 1.0 / clip2.w;
+  let ndc0 = clip0.xy * invW0;
+  let edge0 = clip1.xy * invW1 - ndc0;
+  let edge1 = clip2.xy * invW2 - ndc0;
+  let edgeDet = edge0.x * edge1.y - edge0.y * edge1.x;
+  let invDet = select(0.0, 1.0 / edgeDet, abs(edgeDet) > 1e-12);
+  let delta = ndcPos - ndc0;
+  let lam1 = (delta.x * edge1.y - delta.y * edge1.x) * invDet;
+  let lam2 = (edge0.x * delta.y - edge0.y * delta.x) * invDet;
+  let lam0 = 1.0 - lam1 - lam2;
+  let weightSum = max(1e-8, lam0 * invW0 + lam1 * invW1 + lam2 * invW2);
+  let bary0 = lam0 * invW0 / weightSum;
+  let bary1 = lam1 * invW1 / weightSum;
+  let bary2 = lam2 * invW2 / weightSum;
+  let uv0 = bitcast<vec2f>(c0.zw);
+  let uv1 = bitcast<vec2f>(c1.zw);
+  let uv2 = bitcast<vec2f>(c2.zw);
+  let uv = uv0 * bary0 + uv1 * bary1 + uv2 * bary2;
+  let stepX = invDet * 2.0 * frame.screenParams.z;
+  let stepY = invDet * 2.0 * frame.screenParams.w;
+  let ddxUv = perspInterpUv(lam1 + edge1.y * stepX, lam2 - edge0.y * stepX, invW0, invW1, invW2, uv0, uv1, uv2) - uv;
+  let ddyUv = perspInterpUv(lam1 + edge1.x * stepY, lam2 - edge0.x * stepY, invW0, invW1, invW2, uv0, uv1, uv2) - uv;
+  let worldPos = w0 * bary0 + w1 * bary1 + w2 * bary2;
+  let vn0 = decodeOctNormal(c0.y);
+  let vn1 = decodeOctNormal(c1.y);
+  let vn2 = decodeOctNormal(c2.y);
+  var N = normalize(normalMat * ((skinM0 * vec4f(vn0, 0.0)).xyz * bary0 + (skinM1 * vec4f(vn1, 0.0)).xyz * bary1 + (skinM2 * vec4f(vn2, 0.0)).xyz * bary2));
+  let tan0 = decodeTangent(vn0, c0.y);
+  let tan1 = decodeTangent(vn1, c1.y);
+  let tan2 = decodeTangent(vn2, c2.y);
+  var T = normalize((inst.model * vec4f((skinM0 * vec4f(tan0.xyz, 0.0)).xyz * bary0 + (skinM1 * vec4f(tan1.xyz, 0.0)).xyz * bary1 + (skinM2 * vec4f(tan2.xyz, 0.0)).xyz * bary2, 0.0)).xyz);
+  T = normalize(T - N * dot(N, T));
+  let B = cross(N, T) * (tan0.w * detSign);
+  let mat = materials.items[min(select(inst.info.z, bitcast<u32>(cl.aabbMaxMat.w), inst.info.z == ~0u), 127u)];
+  var albedo = mat.baseColor.rgb;
+  if (mat.texLayers.x >= 0) { albedo *= srgbToLinear(sampleTexGrad(uv, mat.texLayers.x, ddxUv, ddyUv).rgb); }
+  if (mat.texLayers.y >= 0) {
+    let nTex = sampleTexGrad(uv, mat.texLayers.y, ddxUv, ddyUv);
+    let nXY = (select(nTex.xy, vec2f(nTex.a, nTex.g), (modeFlags & 32u) != 0u) * 2.0 - 1.0) * mat.pbrParams.y;
+    N = normalize(T * nXY.x + B * nXY.y + N * sqrt(max(0.0, 1.0 - dot(nXY, nXY))));
+  }
+  var ao = 1.0;
+  var roughness = mat.emissiveRough.w;
+  var metallic = mat.pbrParams.x;
+  if (mat.texLayers.z >= 0) {
+    let orm = sampleTexGrad(uv, mat.texLayers.z, ddxUv, ddyUv);
+    ao = orm.r;
+    roughness = clamp(roughness * orm.g, 0.04, 1.0);
+    metallic = clamp(metallic * orm.b, 0.0, 1.0);
+  }
+  var emissive = mat.emissiveRough.rgb;
+  let emissiveLayer = (mat.texLayers.w >> 3) - 1;
+  if (emissiveLayer >= 0) { emissive *= srgbToLinear(sampleTexGrad(uv, emissiveLayer, ddxUv, ddyUv).rgb); }
+  let viewDist = length(frame.camPosTime.xyz - worldPos);
+  var cascadeLayer = 0;
+  if (frame.csmSplits.w > 1.5) {
+    cascadeLayer = select(select(2, 1, viewDist < frame.csmSplits.y), 0, viewDist < frame.csmSplits.x);
+  }
+  if (debugMode == 1u) { return vec4f(debugHashColor(pair.y * 19u + pair.x * 7u), 1.0); }
+  if (debugMode == 2u) { return vec4f(N * 0.5 + 0.5, 1.0); }
+  if (debugMode == 3u) { return vec4f(mix(albedo, array<vec3f, 3>(vec3f(1, 0.35, 0.2), vec3f(0.2, 0.9, 0.3), vec3f(0.2, 0.5, 1))[cascadeLayer], 0.45), 1.0); }
+  if (debugMode == 4u) { return vec4f(mix(albedo, array<vec3f, 3>(vec3f(0.14, 0.9, 0.38), vec3f(0.98, 0.8, 0.14), vec3f(0.98, 0.32, 0.12))[min(cl.extra.z, 2u)], 0.62), 1.0); }
+  let V = (frame.camPosTime.xyz - worldPos) / max(viewDist, 1e-4);
+  let L = normalize(frame.sunDirInt.xyz);
+  var radiance = evalGgxBrdf(N, V, L, albedo, roughness, metallic) * frame.sunColorAmb.rgb * frame.sunDirInt.w * sampleShadowPcf(worldPos, N, L, cascadeLayer, fragCoord.xy);
+  let pointLightCount = min(frame.counts.y, 64u);
+  for (var li = 0u; li < pointLightCount; li++) {
+    let pl = lights.items[li];
+    let toLight = pl.posRadius.xyz - worldPos;
+    let dist2 = dot(toLight, toLight);
+    let rad = pl.posRadius.w;
+    if (dist2 < rad * rad) {
+      let dist = sqrt(dist2);
+      let atten = pow(clamp(1.0 - dist / rad, 0.0, 1.0), 2.0) / (dist2 + 0.15);
+      radiance += evalGgxBrdf(N, V, toLight / max(dist, 1e-4), albedo, roughness, metallic) * pl.colorInt.rgb * pl.colorInt.w * atten;
+    }
+  }
+  let skyHemisphere = mix(vec3f(0.11, 0.12, 0.14), vec3f(0.32, 0.42, 0.58), N.y * 0.5 + 0.5);
+  let F0 = mix(vec3f(0.04), albedo, metallic);
+  let fresnelAmb = F0 + (max(vec3f(1.0 - roughness), F0) - F0) * pow(1.0 - max(dot(N, V), 0.0), 5.0);
+  let iblSpec = fresnelAmb * mix(evalProceduralSky(reflect(-V, N)), skyHemisphere, roughness * roughness) * (1.0 - roughness * 0.55);
+  radiance += ((vec3f(1.0) - fresnelAmb) * (1.0 - metallic) * albedo * skyHemisphere + iblSpec) * ao * frame.sunColorAmb.w + emissive;
+  let fogT = clamp((viewDist - 135.0) / 400.0, 0.0, 0.85);
+  radiance = mix(radiance, evalProceduralSky(-V), fogT * fogT);
+  return vec4f(select(acesToSrgb(radiance), radiance, hdrOut), 1.0);
 }
 `;

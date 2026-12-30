@@ -1,6 +1,6 @@
 {
   "name": "@iamsopradayou/nano3d",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "private": true,
   "publishConfig": {
     "access": "restricted"
@@ -96,12 +96,14 @@
     "./dist/nano3d-inspector.min.js": "./dist/nano3d-inspector.min.js"
   },
   "bin": {
-    "nano3d-convert": "src/converter/cli.mjs"
+    "nano3d-convert": "src/converter/cli.mjs",
+    "nano3d-upgrade": "tools/upgrade-n3d.mjs"
   },
   "files": [
     "dist/*.min.js",
     "dist/bundle-stats.json",
     "src/",
+    "tools/upgrade-n3d.mjs",
     "types/",
     "spec/",
     "docs/*.md",

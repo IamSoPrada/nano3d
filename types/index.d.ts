@@ -35,6 +35,7 @@ export interface CameraOptions {
 export interface EngineOptions {
   maxEntities?: number;
   maxBones?: number;
+  /** GPU cluster queue capacity (minimum 1024, default 262144). */
   maxClustersPerFrame?: number;
   texSize?: number;
   maxTexLayers?: number;
@@ -195,6 +196,25 @@ export interface PlayOverlayOptions {
   weight?: number;
 }
 
+export interface SpawnNodesOptions {
+  position?: Vec3;
+  rotation?: Vec4;
+  euler?: Vec3;
+  scale?: number | Vec3;
+}
+
+export interface AssetNodeGroup extends Array<number> {
+  readonly rig: SkinnedRig | null;
+  readonly rigs: SkinnedRig[];
+  readonly rootPosition: Vec3;
+  readonly rootRotation: Vec4;
+  readonly rootScale: Vec3;
+  setPosition(x: number, y: number, z: number): void;
+  setRotationQuat(x: number, y: number, z: number, w: number): void;
+  setRotationEuler(rx: number, ry: number, rz: number): void;
+  setScale(x: number, y?: number, z?: number): void;
+}
+
 export interface SkinnedRig {
   entityId: number;
   skin: DecodedSkin | null;
@@ -207,8 +227,15 @@ export interface SkinnedRig {
   localPos: Float32Array;
   localRot: Float32Array;
   localScale: Float32Array;
+  restPos: Float32Array;
+  restRot: Float32Array;
+  restScale: Float32Array;
   worldMats?: Float32Array;
   dirty: boolean;
+  setRootPosition?(x: number, y: number, z: number): void;
+  setRootRotationQuat?(x: number, y: number, z: number, w: number): void;
+  setRootRotationEuler?(rx: number, ry: number, rz: number): void;
+  setRootScale?(x: number, y?: number, z?: number): void;
 }
 
 export interface RendererStats {
@@ -329,11 +356,11 @@ export declare class SceneSoA {
   playAnimation(rig: SkinnedRig, anim: DecodedAnimation, opts?: PlayAnimOptions): void;
   playOverlay(rig: SkinnedRig, anim: DecodedAnimation | null, jointMask: Set<number> | Uint8Array | null, opts?: PlayOverlayOptions): void;
   onAnimEvent(rig: SkinnedRig, animName: string, normTime: number, cb: (rig: SkinnedRig) => void): void;
-  setPosition(id: number, x: number, y: number, z: number): void;
-  setRotationQuat(id: number, x: number, y: number, z: number, w: number): void;
-  setRotationEuler(id: number, rx: number, ry: number, rz: number): void;
-  setScale(id: number, x: number, y?: number, z?: number): void;
-  setVisible(id: number, visible: boolean): void;
+  setPosition(id: number | AssetNodeGroup | SkinnedRig, x: number, y: number, z: number): void;
+  setRotationQuat(id: number | AssetNodeGroup | SkinnedRig, x: number, y: number, z: number, w: number): void;
+  setRotationEuler(id: number | AssetNodeGroup | SkinnedRig, rx: number, ry: number, rz: number): void;
+  setScale(id: number | AssetNodeGroup | SkinnedRig, x: number, y?: number, z?: number): void;
+  setVisible(id: number | number[], visible: boolean): void;
   setBoneRotation(rig: SkinnedRig, jointIdx: number, qx: number, qy: number, qz: number, qw: number): void;
   setBonePosition(rig: SkinnedRig, jointIdx: number, x: number, y: number, z: number): void;
   stepAnimations(dt: number): void;
@@ -408,7 +435,7 @@ export declare class Nano3D {
   loadAsset(urlOrBuffer: string | ArrayBuffer | Uint8Array): Promise<AssetHandle>;
   unloadAsset(asset: AssetHandle): boolean;
   spawn(meshId: number, opts?: SpawnOptions): number;
-  spawnAssetNodes(asset: AssetHandle, rootOffset?: Vec3): number[];
+  spawnAssetNodes(asset: AssetHandle, rootOffsetOrOpts?: Vec3 | SpawnNodesOptions): AssetNodeGroup;
   addPointLight(position: Vec3, color?: Vec3, intensity?: number, radius?: number): number;
   removePointLight(index: number): boolean;
   clearPointLights(): void;

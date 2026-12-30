@@ -25,7 +25,7 @@ export class WebGPURenderer {
     this.maxTexLayers = opts.maxTexLayers ?? 64;
     this._maxEnt = opts.maxEntities ?? 16384;
     this._maxBn = opts.maxBones ?? 32768;
-    this.maxClustersPerFrame = opts.maxClustersPerFrame ?? 262144;
+    this.maxClustersPerFrame = Math.max(1024, opts.maxClustersPerFrame ?? 262144);
     this.renderScale = opts.renderScale ?? 1.0;
     this.lodErrorPx = opts.lodErrorPx ?? 2.0;
     this.debugMode = 0;
@@ -82,8 +82,8 @@ export class WebGPURenderer {
     this._lightView = new F32(16);
     this._lightProj = new F32(16);
 
-    this._ctrlReset = new U32(40);
-    for (const k of [0, 4, 8, 28, 32, 36]) this._ctrlReset[k] = 384;
+    this._ctrlReset = new U32(52);
+    for (const k of [0, 4, 8, 28, 32, 36, 40, 44, 48]) this._ctrlReset[k] = 384;
     this._readbackPending = false;
     this._frameNum = 0;
   }
@@ -111,20 +111,28 @@ export class WebGPURenderer {
     this.frameUbo = mkB(FRAME_UBO_BYTES, UU);
     this.matUbo = mkB(MAX_MATERIALS * 64, UU);
     this.lightUbo = mkB(MAX_LIGHTS * 32, UU);
-    this.ctrlArgs = mkB(160, US | U.INDIRECT | U.COPY_SRC);
+    this.ctrlArgs = mkB(208, US | U.INDIRECT | U.COPY_SRC);
     this.dispArgs = mkB(48, US | U.INDIRECT);
-    this._ctrlReadback = mkB(160, U.MAP_READ | U.COPY_DST);
+    this._ctrlReadback = mkB(208, U.MAP_READ | U.COPY_DST);
 
-    const shCap = Math.floor(this.maxClustersPerFrame / 3);
+    const N = this.maxClustersPerFrame;
+    const maskCap = N >>> 3, p2Cap = N >>> 2, p1Cap = N - maskCap - p2Cap;
+    const shCap = Math.floor(N / 3);
     this._mkU4 = (arr) => { const b = mkB(16, UU); d.queue.writeBuffer(b, 0, new U32(arr)); return b; };
-    this._cascadeUbos = [[0, 9, 0, shCap], [1, 33, shCap, shCap], [2, 37, shCap * 2, shCap]].map(this._mkU4);
-    this._visMaskUbo = this._mkU4([0, 0, this.maxClustersPerFrame - 16384, 0]);
+    this._cascadeUbos = [
+      [0, (41 << 16) | 9, 0, shCap],
+      [1, (45 << 16) | 33, shCap, shCap],
+      [2, (49 << 16) | 37, shCap * 2, shCap],
+    ].map(this._mkU4);
+    this._shMaskUbos = [0, 1, 2].map((c) => this._mkU4([c, 0, N + c * shCap, shCap]));
+    this._visP2Offset = p1Cap;
+    this._visMaskUbo = this._mkU4([0, 0, N - maskCap, 0]);
 
     this.instanceBuf = mkB(this._maxEnt * INSTANCE_STRIDE_F32 * 4, US);
     this.boneBuf = mkB(Math.max(64, this._maxBn * 64), US);
-    this.candQueueBuf = mkB(this.maxClustersPerFrame * 8, U.STORAGE);
-    this.visAndOccBuf = mkB(this.maxClustersPerFrame * 16, U.STORAGE);
-    this.shadowQueueBuf = mkB(this.maxClustersPerFrame * 8, U.STORAGE);
+    this.candQueueBuf = mkB(N * 8, U.STORAGE);
+    this.visAndOccBuf = mkB(N * 16, U.STORAGE);
+    this.shadowQueueBuf = mkB(N * 16, U.STORAGE);
 
     if (this._hasTs) {
       this._querySet = d.createQuerySet({ type: 'timestamp', count: 2 });
@@ -167,23 +175,34 @@ export class WebGPURenderer {
     });
     const mkRes = (format) => d.createRenderPipelineAsync({
       layout: 'auto',
-      vertex: { module: mod, entryPoint: 'rv' },
-      fragment: { module: mod, entryPoint: 'rf', targets: [{ format }] },
+      vertex: { module: mod, entryPoint: 'resolve_vs' },
+      fragment: { module: mod, entryPoint: 'resolve_fs', targets: [{ format }] },
       primitive: { topology: 'triangle-list' },
     });
+    const shDepth = { format: FMT_DEPTH, depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 1.5 };
 
     [
       this._pInstCull, this._pPrepP1, this._pPrepP2, this._pClP1, this._pClP2, this._pShCull,
-      this._pHizCopy, this._pHizRed, this._pMipGen, this._pVis, this._pVisMask, this._pShadow,
+      this._pHizCopy, this._pHizRed, this._pMipGen, this._pVis, this._pVisMask, this._pShadow, this._pShadowMask,
       this._pResolveSdr, this._pResolveHdr,
     ] = await Promise.all([
-      ...['ic', 'p1', 'p2', 'c1', 'c2', 'sc', 'hc', 'hr', 'mg'].map(mkC),
-      mkVis('vv', 'vf'), mkVis('mv', 'mf'),
+      ...[
+        'instance_cull_cs', 'prepare_p1_cs', 'prepare_p2_cs', 'cluster_cull_p1_cs', 'cluster_cull_p2_cs',
+        'shadow_cull_cs', 'hiz_copy_cs', 'hiz_reduce_cs', 'mip_gen_cs',
+      ].map(mkC),
+      mkVis('vis_vs', 'vis_fs'), mkVis('vis_mask_vs', 'vis_mask_fs'),
       d.createRenderPipelineAsync({
         layout: 'auto',
-        vertex: { module: mod, entryPoint: 'shv' },
+        vertex: { module: mod, entryPoint: 'shadow_vs' },
         primitive: primBack,
-        depthStencil: { format: FMT_DEPTH, depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 1.5 },
+        depthStencil: shDepth,
+      }),
+      d.createRenderPipelineAsync({
+        layout: 'auto',
+        vertex: { module: mod, entryPoint: 'shadow_mask_vs' },
+        fragment: { module: mod, entryPoint: 'shadow_mask_fs', targets: [] },
+        primitive: { topology: 'triangle-list', cullMode: 'none', frontFace: 'ccw' },
+        depthStencil: shDepth,
       }),
       mkRes(this.format), mkRes(FMT_HDR),
     ]);
@@ -192,7 +211,7 @@ export class WebGPURenderer {
     this._bgShCascadeCull = this._cascadeUbos.map((u) => this._bg(this._pShCull, 1, [[0, u]]));
     this._bgShCascadeDraw = this._cascadeUbos.map((u) => this._bg(this._pShadow, 1, [[0, u]]));
     this._bgVisP1Param = this._bg(this._pVis, 1, [[0, this._mkU4([0, 0, 0, 0])]]);
-    this._bgVisP2Param = this._bg(this._pVis, 1, [[0, this._mkU4([0, 0, this.maxClustersPerFrame - 65536, 0])]]);
+    this._bgVisP2Param = this._bg(this._pVis, 1, [[0, this._mkU4([0, 0, this._visP2Offset, 0])]]);
     this._mkVisMaskBg();
   }
 
@@ -200,9 +219,9 @@ export class WebGPURenderer {
   _v2a(t) { return this._v(t, { dimension: '2d-array' }); }
 
   _mkVisMaskBg() {
-    this._bgVisMaskMat = this._bg(this._pVisMask, 1, [
-      [0, this._visMaskUbo], [1, this._v2a(this.texArray)], [2, this.texSampler],
-    ]);
+    const tv = this._v2a(this.texArray);
+    this._bgVisMaskMat = this._bg(this._pVisMask, 1, [[0, this._visMaskUbo], [1, tv], [2, this.texSampler]]);
+    this._bgShMaskDraw = this._shMaskUbos.map((u) => this._bg(this._pShadowMask, 1, [[0, u], [1, tv], [2, this.texSampler]]));
   }
 
   attachPlugin(plugin) {
@@ -312,7 +331,14 @@ export class WebGPURenderer {
     this._bgVis = this._bg(this._pVis, 0, [...gb, vo]);
     this._bgVisMask = this._bg(this._pVisMask, 0, [...gb, vo, this.matUbo]);
     this._bgShadow = this._bg(this._pShadow, 0, [...gb, this.shadowQueueBuf]);
+    this._bgShadowMask = this._bg(this._pShadowMask, 0, [...gb, this.shadowQueueBuf, this.matUbo]);
     this._bgResolveGeo = this._bg(this._pResolve, 0, [...gb, vo, this.matUbo, this.lightUbo]);
+  }
+
+  _freeTexLayer(layer) {
+    this._freeTexLayers.push(layer);
+    this._usedTexCnt = Math.max(0, this._usedTexCnt - 1);
+    this._updateTexVramStats();
   }
 
   async uploadTextureBlob(texEntry) {
@@ -323,41 +349,46 @@ export class WebGPURenderer {
       layer = this._texCur++;
     }
     this._usedTexCnt++;
-    const bitmap = await createImageBitmap(new Blob([texEntry.bytes], { type: texEntry.mimeType }), {
-      resizeWidth: this.texSize, resizeHeight: this.texSize, resizeQuality: 'high',
-      colorSpaceConversion: 'none', premultiplyAlpha: 'none',
-    });
+    try {
+      const bitmap = await createImageBitmap(new Blob([texEntry.bytes], { type: texEntry.mimeType }), {
+        resizeWidth: this.texSize, resizeHeight: this.texSize, resizeQuality: 'high',
+        colorSpaceConversion: 'none', premultiplyAlpha: 'none',
+      });
 
-    if (this.texCompressor) {
-      const t0 = performance.now();
-      this.texCompressor.compressBitmapToLayer(bitmap, layer, texEntry.usage ?? 0);
-      this.stats.compressMs += performance.now() - t0;
+      if (this.texCompressor) {
+        const t0 = performance.now();
+        this.texCompressor.compressBitmapToLayer(bitmap, layer, texEntry.usage ?? 0);
+        this.stats.compressMs += performance.now() - t0;
+        bitmap.close();
+        this._updateTexVramStats();
+        return layer;
+      }
+
+      this.device.queue.copyExternalImageToTexture(
+        { source: bitmap },
+        { texture: this.texArray, origin: [0, 0, layer], mipLevel: 0 },
+        [this.texSize, this.texSize, 1],
+      );
       bitmap.close();
+
+      const enc = this.device.createCommandEncoder();
+      const pass = enc.beginComputePass();
+      pass.setPipeline(this._pMipGen);
+      let dim = this.texSize;
+      const mv = (m) => this._v(this.texArray, { dimension: '2d', baseMipLevel: m, mipLevelCount: 1, baseArrayLayer: layer, arrayLayerCount: 1 });
+      for (let m = 1; m < this.texMips; m++) {
+        dim = Math.max(1, dim >> 1);
+        pass.setBindGroup(0, this._bg(this._pMipGen, 0, [[0, mv(m - 1)], [1, mv(m)]]));
+        pass.dispatchWorkgroups(c8(dim), c8(dim), 1);
+      }
+      pass.end();
+      this.device.queue.submit([enc.finish()]);
       this._updateTexVramStats();
       return layer;
+    } catch (err) {
+      this._freeTexLayer(layer);
+      throw err;
     }
-
-    this.device.queue.copyExternalImageToTexture(
-      { source: bitmap },
-      { texture: this.texArray, origin: [0, 0, layer], mipLevel: 0 },
-      [this.texSize, this.texSize, 1],
-    );
-    bitmap.close();
-
-    const enc = this.device.createCommandEncoder();
-    const pass = enc.beginComputePass();
-    pass.setPipeline(this._pMipGen);
-    let dim = this.texSize;
-    const mv = (m) => this._v(this.texArray, { dimension: '2d', baseMipLevel: m, mipLevelCount: 1, baseArrayLayer: layer, arrayLayerCount: 1 });
-    for (let m = 1; m < this.texMips; m++) {
-      dim = Math.max(1, dim >> 1);
-      pass.setBindGroup(0, this._bg(this._pMipGen, 0, [[0, mv(m - 1)], [1, mv(m)]]));
-      pass.dispatchWorkgroups(c8(dim), c8(dim), 1);
-    }
-    pass.end();
-    this.device.queue.submit([enc.finish()]);
-    this._updateTexVramStats();
-    return layer;
   }
 
   _updateTexVramStats() {
@@ -622,13 +653,14 @@ export class WebGPURenderer {
 
     const cAtt = (view, clearValue) => ({ view, ...(clearValue ? { clearValue, loadOp: 'clear' } : { loadOp: 'load' }), storeOp: 'store' });
     const dAtt = (view, depthClearValue) => ({ view, ...(depthClearValue != null ? { depthClearValue, depthLoadOp: 'clear' } : { depthLoadOp: 'load' }), depthStoreOp: 'store' });
-    const shArgOffsets = [32, 128, 144], vv = this._v(this.visTex), dv = this._v(this.depthTex);
+    const shArgOffsets = [32, 128, 144], shMaskOffsets = [160, 176, 192], vv = this._v(this.visTex), dv = this._v(this.depthTex);
     for (let c = 0; c < numCascades; c++) {
       const sp = enc.beginRenderPass({
         colorAttachments: [],
         depthStencilAttachment: dAtt(this._v(this.shadowTex, { dimension: '2d', baseArrayLayer: c, arrayLayerCount: 1 }), 1),
       });
       stepR(sp, this._pShadow, this._bgShadow, this._bgShCascadeDraw[c], shArgOffsets[c]);
+      stepR(sp, this._pShadowMask, this._bgShadowMask, this._bgShMaskDraw[c], shMaskOffsets[c]);
       sp.end();
     }
 
@@ -664,7 +696,6 @@ export class WebGPURenderer {
     {
       const rp = enc.beginRenderPass({
         colorAttachments: [cAtt(colorTargetView, { r: 0.05, g: 0.07, b: 0.1, a: 1 })],
-        ...(!hasPostFX && recordTs ? { timestampWrites: { querySet: this._querySet, endOfPassWriteIndex: 1 } } : {}),
       });
       rp.setPipeline(this._pResolve);
       rp.setBindGroup(0, this._bgResolveGeo);
@@ -674,11 +705,15 @@ export class WebGPURenderer {
     }
 
     for (const p of this.plugins) p.onAfterOpaque?.(enc, colorTargetView, this.depthTex, scene, camera, dt);
-    if (hasPostFX) for (const p of this.plugins) p.onPostProcess?.(enc, this.hdrTex, this.depthTex, swapView, camera, recordTs ? this._querySet : null);
+    if (hasPostFX) {
+      for (const p of this.plugins) p.onPostProcess?.(enc, this.hdrTex, this.depthTex, swapView, camera, recordTs ? this._querySet : null);
+    } else if (recordTs) {
+      enc.beginComputePass({ timestampWrites: { querySet: this._querySet, endOfPassWriteIndex: 1 } }).end();
+    }
 
     const doStats = !this._readbackPending && (this._frameNum % 15 === 0);
     if (doStats) {
-      enc.copyBufferToBuffer(this.ctrlArgs, 0, this._ctrlReadback, 0, 160);
+      enc.copyBufferToBuffer(this.ctrlArgs, 0, this._ctrlReadback, 0, 208);
       if (recordTs) {
         enc.resolveQuerySet(this._querySet, 0, 2, this._queryResolveBuf, 0);
         enc.copyBufferToBuffer(this._queryResolveBuf, 0, this._queryReadBuf, 0, 16);

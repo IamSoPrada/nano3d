@@ -158,6 +158,7 @@ export async function decodeN3D(arrayBuffer) {
   }
 
   const animations = [];
+  const hasExplicitSkinIdx = !!(flags & 8);
   for (let a = 0; a < animCount; a++) {
     const nl = u16(), cc = u16(), duration = f32();
     const name = td.decode(sl(nl)); a4();
@@ -173,7 +174,8 @@ export async function decodeN3D(arrayBuffer) {
         values: ty(Float32Array, kc * stride).slice(),
       });
     }
-    animations.push({ name, duration, channels });
+    const _legacySkin = !hasExplicitSkinIdx && skinCount > 1 && channels.length > 0 && channels.every((c) => c.skinIdx === 0);
+    animations.push({ name, duration, channels, _legacySkin });
   }
 
   const nodes = [];
@@ -183,7 +185,7 @@ export async function decodeN3D(arrayBuffer) {
   }
 
   return {
-    header: { meshCount, materialCount, skinCount, animCount, nodeCount, totalClusters, totalPhys, totalCorners },
+    header: { flags, meshCount, materialCount, skinCount, animCount, nodeCount, totalClusters, totalPhys, totalCorners },
     materials, meshes, skins, animations, nodes, textures,
   };
 }

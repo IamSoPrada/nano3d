@@ -32,6 +32,7 @@ export class Nano3D {
     this._initW = canvas?.width || 1280;
     this._initH = canvas?.height || 720;
     this._lockCss = null;
+    this._pinnedCss = false;
   }
 
   async init() {
@@ -63,16 +64,25 @@ export class Nano3D {
   resize(cssWidth, cssHeight) {
     const dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
     const rect = this.canvas.getBoundingClientRect?.() || { width: 0, height: 0 };
-    if (this._lockCss && rect.width > 0 && Math.round(rect.width) !== this.renderer.width) this._lockCss = null;
+    if (this._lockCss && !this._pinnedCss && rect.width > 0 && Math.round(rect.width) !== this.renderer.width) this._lockCss = null;
     const cw = cssWidth || (this._lockCss ? this._lockCss[0] : rect.width) || this._initW;
     const ch = cssHeight || (this._lockCss ? this._lockCss[1] : rect.height) || this._initH;
     const w = Math.max(1, Math.round(cw * dpr));
     const h = Math.max(1, Math.round(ch * dpr));
     this.renderer.resize(w, h);
-    if (!cssWidth && !this._lockCss && rect.width > 0) {
+    if (cssWidth && this._pinnedCss && this.canvas.style) {
+      this._lockCss = [cw, ch];
+      this.canvas.style.width = `${cw}px`;
+      this.canvas.style.height = `${ch}px`;
+    } else if (!cssWidth && !this._lockCss && rect.width > 0) {
       const after = this.canvas.getBoundingClientRect?.();
       if (after && Math.round(after.width) === w && w !== Math.round(rect.width)) {
         this._lockCss = [rect.width, rect.height];
+        if (this.canvas.style) {
+          this.canvas.style.width = `${rect.width}px`;
+          this.canvas.style.height = `${rect.height}px`;
+          this._pinnedCss = true;
+        }
       }
     }
     this.camera.aspect = w / h;
@@ -87,8 +97,21 @@ export class Nano3D {
       ? await fetch(urlOrBuffer).then((r) => { if (!r.ok) throw Error(`HTTP ${r.status}`); return r.arrayBuffer(); })
       : urlOrBuffer;
     const { textures, materials, meshes, skins, animations, nodes } = await decodeN3D(ab);
-    const texLayers = await Promise.all(textures.map((t) => this.renderer.uploadTextureBlob(t)));
-    const materialIds = materials.map((m) => this.renderer.addMaterial(m, texLayers));
+    const settled = await Promise.allSettled(textures.map((t) => this.renderer.uploadTextureBlob(t)));
+    const failed = settled.find((s) => s.status === 'rejected');
+    if (failed) {
+      for (const s of settled) if (s.status === 'fulfilled') this.renderer._freeTexLayer(s.value);
+      throw failed.reason;
+    }
+    const texLayers = settled.map((s) => s.value);
+    const materialIds = [];
+    try {
+      for (const m of materials) materialIds.push(this.renderer.addMaterial(m, texLayers));
+    } catch (err) {
+      for (const mId of materialIds) this.renderer._freeMats.push(mId);
+      for (const l of texLayers) this.renderer._freeTexLayer(l);
+      throw err;
+    }
     const meshIds = meshes.map((m) => this.renderer.registerMesh(m, materialIds));
     const meshByName = Object.fromEntries(meshes.map((m, i) => [m.name, meshIds[i]]));
     const handle = { byteLength: ab.byteLength, meshIds, meshByName, materialIds, texLayers, skins, animations, nodes, meshes };

@@ -71,6 +71,7 @@ export function serializeN3D({
   animations = [],
   nodes = [],
   warnings = [],
+  explicitSkinIdx = true,
 }) {
   const body = new BinWriter();
   const totalClusters = compiledMeshes.reduce((s, m) => s + m.clusters.length, 0);
@@ -218,7 +219,7 @@ export function serializeN3D({
   // Outer .n3d v1 container
   const out = new BinWriter(16 + gzBody.length + textures.length * 20 + textures.reduce((s, t) => s + texBlobOf(t).length, 0));
   out.u32(0x3144334e); // "N3D1"
-  const flags = 1 | (skins.length ? 2 : 0) | (animations.length ? 4 : 0);
+  const flags = 1 | (skins.length ? 2 : 0) | (animations.length ? 4 : 0) | (explicitSkinIdx ? 8 : 0);
   out.u32(flags);
   out.u32(gzBody.length);
   out.u32(textures.length);
@@ -287,7 +288,7 @@ export function convertFile(inputPath, outputPath, options = {}) {
   }
   let scene;
   if (ext === '.glb' || ext === '.gltf') scene = parseGLTF(inputPath, options);
-  else if (ext === '.obj') scene = parseOBJ(inputPath);
+  else if (ext === '.obj') scene = parseOBJ(inputPath, options);
   else throw new Error(`Unsupported 3D model format: ${ext} (supported: .glb, .gltf, .obj)`);
 
   const { buffer, report } = packN3D(scene, options);

@@ -14,7 +14,7 @@ Initializes WebGPU device, Visibility Buffer, Reverse-Z Hi-Z pyramid, `SceneSoA`
 |---|---:|---|
 | `maxEntities` | `16384` | Maximum concurrent entities in `SceneSoA` (use `65536` for 50k+ worlds) |
 | `maxBones` | `32768` | Total bone matrix slots across all active skinned rigs (recycled on `despawn`) |
-| `maxClustersPerFrame` | `262144` | GPU cluster queue capacity |
+| `maxClustersPerFrame` | `262144` | GPU cluster queue capacity (minimum `1024`; partitioned proportionally across Phase-1/Phase-2 opaque & alpha-mask queues) |
 | `texSize` | `512` | Uniform `texture_2d_array` resolution (`256`, `512`, `1024`, `2048`) |
 | `maxTexLayers` | `64` | Texture array layer capacity |
 | `renderScale` | `1.0` | Dynamic Resolution Scale (`0.5 .. 1.0`, changeable live via `renderer.setRenderScale(s)`) |
@@ -28,7 +28,7 @@ Initializes WebGPU device, Visibility Buffer, Reverse-Z Hi-Z pyramid, `SceneSoA`
 - `await engine.loadAsset(urlOrArrayBuffer)` — Decodes `.n3d` natively via `DecompressionStream('gzip')` + `createImageBitmap(AVIF)` and uploads meshes, materials, and textures to GPU. Returns `{ meshIds, meshByName, materialIds, texLayers, skins, animations, nodes, meshes }`.
 - `engine.unloadAsset(asset) → boolean` — Despawns entities referencing `asset`, recycles its texture layers, material slots, and baked impostor slots (preserving custom `registerMesh` meshes and remaining assets' impostors), and compacts GPU Mega-Buffers cleanly.
 - `engine.spawn(meshId, opts?) → entityId` — Spawns static or skinned entity (`{ position, rotation, euler, scale, material, visible, castShadow, skin, animation }`), returning a generational entity handle.
-- `engine.spawnAssetNodes(asset, rootOffset?) → entityId[]` — Spawns all scene nodes defined inside an `.n3d` asset, resolving the full glTF parent-child hierarchy (including multi-skin characters and rigid node animations).
+- `engine.spawnAssetNodes(asset, rootOffsetOrOptions?) → AssetNodeGroup` — Spawns all scene nodes defined inside an `.n3d` asset, resolving the full glTF parent-child hierarchy (including mirrored/negative-scale parents, multi-skin characters, and rigid node animations). Accepts `[x, y, z]` or `{ position, rotation, euler, scale }` and returns an `entityId[]` array augmented with `.setPosition(x, y, z)`, `.setRotationEuler(rx, ry, rz)`, `.setRotationQuat(x, y, z, w)`, `.setScale(x, y?, z?)`, `.rig`, and `.rigs` (also accepted directly by `scene.setPosition(group, ...)` / `setRotation*` / `setScale`, while per-entity `scene.setPosition(nodeEntityId, ...)` updates that node's local transform without being overwritten by animations).
 - `engine.addPointLight(position, color, intensity, radius) → lightId` — Adds dynamic point light (up to 64 active lights, recycling freed handles).
 - `engine.removePointLight(lightId) → boolean` / `engine.clearPointLights()` — Removes one or all point lights and recycles their slots.
 - `engine.onUpdate(fn: (dt, elapsedSec) => void)` — Registers per-frame gameplay callback before animations (returns unsubscribe function).
