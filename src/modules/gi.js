@@ -105,9 +105,9 @@ fn gi_trace_cs(@builtin(global_invocation_id) gid: vec3u) {
   let mbGain = gi.cfg.z;
 
   let fastMode = gi.extra.w > 0.5;
-  let numSlices = select(4, 3, fastMode);
-  let numSteps = select(6, 4, fastMode);
-  let sliceStepAng = select(0.78539816, 1.04719755, fastMode);
+  let numSlices = select(4, 2, fastMode);
+  let numSteps = select(6, 3, fastMode);
+  let sliceStepAng = select(0.78539816, 1.57079633, fastMode);
   let invSteps = 1.0 / f32(numSteps);
 
   var accum = vec3f(0.0);

@@ -61,6 +61,7 @@ export interface DecodedMaterial {
   emissiveTex: number;
   alphaMode: 0 | 1 | 2;
   doubleSided: boolean;
+  clearcoat?: number;
 }
 
 export interface DecodedBoneBound {
@@ -187,6 +188,7 @@ export interface SpawnOptions {
   material?: number;
   visible?: boolean;
   castShadow?: boolean;
+  noMotionBlur?: boolean;
   skin?: DecodedSkin | null;
   animation?: DecodedAnimation | null;
 }
@@ -374,6 +376,7 @@ export declare class SceneSoA {
   setRotationEuler(id: number | AssetNodeGroup | SkinnedRig, rx: number, ry: number, rz: number): void;
   setScale(id: number | AssetNodeGroup | SkinnedRig, x: number, y?: number, z?: number): void;
   setVisible(id: number | number[], visible: boolean): void;
+  setNoMotionBlur(id: number | number[], enabled: boolean): void;
   setBoneRotation(rig: SkinnedRig, jointIdx: number, qx: number, qy: number, qz: number, qw: number): void;
   setBonePosition(rig: SkinnedRig, jointIdx: number, x: number, y: number, z: number): void;
   stepAnimations(dt: number): void;
@@ -423,6 +426,7 @@ export declare class WebGPURenderer {
   resize(width: number, height: number): void;
   uploadTextureBlob(texEntry: DecodedTexture): Promise<number>;
   addMaterial(mat: DecodedMaterial, texLayerMap: number[]): number;
+  setMaterialClearcoat(matId: number, clearcoat: number): void;
   registerMesh(mesh: DecodedMesh, materialIdMap?: number[], reuseId?: number): number;
   unloadAsset(asset: AssetHandle): void;
   setMeshImpostor(meshId: number, slot: number, switchDist: number): void;

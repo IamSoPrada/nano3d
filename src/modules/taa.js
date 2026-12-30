@@ -114,6 +114,7 @@ fn vel_cs(@builtin(global_invocation_id) gid: vec3u) {
 
   var prevWorldPos = worldPos;
   var maxAlpha = taa.weights.x;
+  var isNoBlur = false;
 
   if (bestZ > 0.0) {
     let zm = textureLoad(meshDepthTex, bestIp, 0).r;
@@ -121,6 +122,9 @@ fn vel_cs(@builtin(global_invocation_id) gid: vec3u) {
     if (visId != 0xffffffffu && bestZ == zm) {
       let instId = drawQueue[visId >> 7u].x;
       let curInst = instances[instId];
+      if ((curInst.info.w & 4u) != 0u) {
+        isNoBlur = true;
+      }
       if (curInst.info.y != 0xffffffffu) {
         maxAlpha = min(maxAlpha, taa.weights.y);
       }
@@ -166,7 +170,8 @@ fn vel_cs(@builtin(global_invocation_id) gid: vec3u) {
     maxAlpha = 0.0;
   }
 
-  textureStore(outVel, ip, vec4f(vel, bestZ, maxAlpha));
+  let zPacked = select(bestZ, -max(bestZ, 1e-4), isNoBlur);
+  textureStore(outVel, ip, vec4f(vel, zPacked, maxAlpha));
 }
 `;
 
@@ -300,12 +305,20 @@ fn loadHdrNeighbor(ic: vec2i, rMax: vec2i, aoMul: f32) -> vec3f {
   return toKarisYCoCg(max(textureLoad(hdrTex, clamp(ic, vec2i(0), rMax), 0).rgb, vec3f(0.0)) * aoMul);
 }
 
-fn resolvePixel(outUV: vec2f) -> vec3f {
+struct ResolveSample {
+  rgb: vec3f,
+  vel: vec2f,
+  noBlur: bool,
+}
+
+fn resolvePixelInfo(outUV: vec2f) -> ResolveSample {
   let curUV = outUV + taa.jitter.xy;
   let rMax = vec2i(taa.dims.xy) - vec2i(1);
   let vc = clamp(vec2i(curUV * taa.dims.xy), vec2i(0), rMax);
   let vC = textureLoad(velTex, vc, 0);
   let bestVel = vC.xy;
+  let taaVel = select(bestVel, vec2f(0.0), taa.cnts.z != 0u);
+  let noBlur = vC.z < 0.0;
   let maxHistAlpha = vC.w;
 
   let hdrAlloc = vec2f(textureDimensions(hdrTex));
@@ -314,11 +327,11 @@ fn resolvePixel(outUV: vec2f) -> vec3f {
   let c11 = rawCenter * aoMul;
 
   if (taa.jitter.z > 0.5 || maxHistAlpha <= 0.01) {
-    return c11;
+    return ResolveSample(c11, bestVel, noBlur);
   }
-  let histUV = outUV - bestVel;
+  let histUV = outUV - taaVel;
   if (histUV.x < 0.0 || histUV.x > 1.0 || histUV.y < 0.0 || histUV.y > 1.0) {
-    return c11;
+    return ResolveSample(c11, bestVel, noBlur);
   }
 
   // Discrete 3x3 input-texel neighborhood in Karis-weighted YCoCg (single AO evaluation + L1-cached integer loads)
@@ -344,7 +357,7 @@ fn resolvePixel(outUV: vec2f) -> vec3f {
   let mu = m1 * (1.0 / 9.0);
   let sigma = sqrt(max(m2 * (1.0 / 9.0) - mu * mu, vec3f(0.0)));
 
-  let velPx = length(bestVel * taa.dims.zw);
+  let velPx = length(taaVel * taa.dims.zw);
   let gamma = mix(1.25, 0.85, clamp(velPx * 0.06, 0.0, 1.0));
   let clipMin = max(boxMin, mu - gamma * sigma);
   let clipMax = min(boxMax, mu + gamma * sigma);
@@ -360,25 +373,49 @@ fn resolvePixel(outUV: vec2f) -> vec3f {
   let motionBoost = clamp(velPx * 0.004, 0.0, 0.10);
   let currW = clamp(mix((baseCurrW + motionBoost) * 0.50, (baseCurrW + motionBoost) * 1.35, upscaleW), 0.03, 1.0);
 
-  return fromKarisYCoCg(mix(histY, y11, currW));
+  return ResolveSample(fromKarisYCoCg(mix(histY, y11, currW)), bestVel, noBlur);
 }
 
 @fragment
 fn taa_fs(inp: VOut) -> @location(0) vec4f {
-  return vec4f(resolvePixel(inp.uv), 1.0);
+  return vec4f(resolvePixelInfo(inp.uv).rgb, 1.0);
 }
 
 @fragment
 fn taa_display_fs(inp: VOut) -> MRTOut {
-  let resolved = resolvePixel(inp.uv);
-  var dispHdr = resolved;
+  let res = resolvePixelInfo(inp.uv);
+  var dispHdr = res.rgb;
+  if (taa.bloomCfg.w > 0.001 && !res.noBlur && taa.jitter.z < 0.5) {
+    var blurVec = res.vel * taa.bloomCfg.w;
+    let bLen = length(blurVec);
+    let bPx = length(blurVec * taa.dims.zw);
+    if (bPx > 2.2) {
+      blurVec *= min(1.0, 0.042 / max(bLen, 1e-6));
+      let j = fract(52.9829189 * fract(dot(inp.pos.xy + 5.588238 * f32(taa.cnts.y & 63u), vec2f(0.06711056, 0.00583715)))) - 0.5;
+      var acc = dispHdr;
+      var wSum = 1.0;
+      let rMax = vec2i(taa.dims.xy) - vec2i(1);
+      let basePrevUv = inp.uv - select(res.vel, vec2f(0.0), taa.cnts.z != 0u);
+      for (var i = 0; i < 8; i++) {
+        let t = (f32(i) + 0.5 + j) * 0.125 - 0.5;
+        let pUv = basePrevUv + blurVec * t;
+        if (pUv.x <= 0.001 || pUv.x >= 0.999 || pUv.y <= 0.001 || pUv.y >= 0.999) { continue; }
+        let cUv = clamp(inp.uv + blurVec * t, vec2f(0.0), vec2f(1.0));
+        let sv = textureLoad(velTex, clamp(vec2i(cUv * taa.dims.xy), vec2i(0), rMax), 0);
+        if (sv.z < 0.0) { continue; }
+        acc += max(textureSampleLevel(prevHist, linSamp, pUv, 0.0).rgb, vec3f(0.0));
+        wSum += 1.0;
+      }
+      dispHdr = acc / wSum;
+    }
+  }
   if (taa.bloomCfg.x > 0.0001) {
     let blAlloc = vec2f(textureDimensions(bloomTex));
     dispHdr += textureSampleLevel(bloomTex, linSamp, toVpUv(inp.uv, taa.bloomCfg.yz, blAlloc), 0.0).rgb * taa.bloomCfg.x;
   }
   dispHdr *= taa.weights.w;
   let sdr = select(agxTonemap(dispHdr), acesTonemap(dispHdr), taa.jitter.w > 0.5);
-  return MRTOut(vec4f(resolved, 1.0), vec4f(sdr, 1.0));
+  return MRTOut(vec4f(res.rgb, 1.0), vec4f(sdr, 1.0));
 }
 `;
 
@@ -391,6 +428,7 @@ export class TAAPlugin {
     this.skinnedHistoryWeight = opts.skinnedHistoryWeight ?? 0.58;
     this.teleportDist = opts.teleportDist ?? 18;
     this.jitterScale = opts.jitterScale ?? 1.0;
+    this.motionBlur = opts.motionBlur ?? 0.0;
 
     this.meshDepthTex = null;
     this.velTex = null;
@@ -413,6 +451,8 @@ export class TAAPlugin {
     this._uboBuf = new ArrayBuffer(224);
     this._uboF32 = new Float32Array(this._uboBuf);
     this._uboU32 = new Uint32Array(this._uboBuf);
+    this._blurPrevVP = new Float32Array(16);
+    this._hasBlurPrev = false;
     this._mdDims = new Uint32Array(4);
     this._lastMdKey = '';
     this._mdBgCache = null;
@@ -423,6 +463,7 @@ export class TAAPlugin {
 
   resetHistory() {
     this.needsReset = true;
+    this._hasBlurPrev = false;
   }
 
   getJitter(rw, rh, camera, renderer) {
@@ -657,7 +698,7 @@ export class TAAPlugin {
     return bg;
   }
 
-  onResolveTAA(enc, _hdrTex, _depthTex, prep, _scene, _camera, swapView = null, timestampQuerySet = null) {
+  onResolveTAA(enc, _hdrTex, _depthTex, prep, _scene, _camera, swapView = null, timestampQuerySet = null, dt = 0.016) {
     if (!this.velTex || !this._hist) return this.r.hdrTex;
     const r = this.r;
     if (swapView && (this._outW !== r.width || this._outH !== r.height)) {
@@ -674,15 +715,21 @@ export class TAAPlugin {
     const aoW = prep?.aoW || Math.max(2, rw >> 1);
     const aoH = prep?.aoH || Math.max(2, rh >> 1);
 
+    const frozenStep = dt <= 1e-5 && this._hasBlurPrev && !this.needsReset;
+    if (!frozenStep) {
+      this._blurPrevVP.set(r.prevUnjitViewProj);
+      this._hasBlurPrev = true;
+    }
+
     const f = this._uboF32, u = this._uboU32;
     f.set(r.unjitViewProj, 0);
-    f.set(r.prevUnjitViewProj, 16);
+    f.set(frozenStep ? this._blurPrevVP : r.prevUnjitViewProj, 16);
     f[32] = rw; f[33] = rh; f[34] = outW; f[35] = outH;
     f[36] = this._curJitUvX; f[37] = this._curJitUvY; f[38] = this.needsReset ? 1 : 0; f[39] = prep ? (prep.tonemap ?? 0) : 1;
     f[40] = this.historyWeight; f[41] = this.skinnedHistoryWeight; f[42] = revealTex ? 1 : 0; f[43] = prep ? (prep.exposure ?? 1) : 1;
     f[44] = aoTex ? (prep.gtao ?? 0) : 0; f[45] = aoTex ? (prep.contactStrength ?? 0) : 0; f[46] = aoW; f[47] = aoH;
-    f[48] = bloomTex ? (prep.bloomIntensity ?? 0) : 0; f[49] = prep?.bloomW || aoW; f[50] = prep?.bloomH || aoH; f[51] = 0;
-    u[52] = r.prevEntityCount || 0; u[53] = this._phase; u[54] = 0; u[55] = 0;
+    f[48] = bloomTex ? (prep.bloomIntensity ?? 0) : 0; f[49] = prep?.bloomW || aoW; f[50] = prep?.bloomH || aoH; f[51] = this.motionBlur;
+    u[52] = r.prevEntityCount || 0; u[53] = this._phase; u[54] = frozenStep ? 1 : 0; u[55] = 0;
     r.device.queue.writeBuffer(this.taaUbo, 0, this._uboBuf);
 
     // 1. Compute dilated per-pixel motion vectors at internal resolution [rw, rh]

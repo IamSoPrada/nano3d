@@ -17,7 +17,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST_DIR = path.join(ROOT, 'dist');
 
 /** KB gzip. `budget` is the approved size, raised together with the feature that needs it. `ceiling` keeps both bundles below the smallest three.js scene (133 KB). */
-export const SIZE_LIMITS = { core: { budget: 28, ceiling: 75 }, modern: { budget: 71, ceiling: 130 } };
+export const SIZE_LIMITS = { core: { budget: 29, ceiling: 75 }, modern: { budget: 73, ceiling: 130 } };
 
 /** Returns one message per bundle that is too big. */
 export function sizeErrors(sizes, limits = SIZE_LIMITS) {

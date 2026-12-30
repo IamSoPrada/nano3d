@@ -29,6 +29,7 @@ export class QualityPlugin {
 
     this.fastMode = false;
     this.resolvedPreset = 'balanced';
+    this.degradeLevel = 0;
     this.avgFps = 0;
     this.dpr = 1;
     this.isHiDPI = false;
@@ -36,6 +37,8 @@ export class QualityPlugin {
     this._engine = null;
     this._r = null;
     this._syncedPlugins = new WeakSet();
+    this._baseMotionBlur = null;
+    this._presetTargetScale = 1.0;
     this._warmup = 1.0;
     this._accDt = 0;
     this._frames = 0;
@@ -112,18 +115,85 @@ export class QualityPlugin {
     this._capFps = 0;
   }
 
+  _hasRung(rung) {
+    const plugins = this._engine?.plugins;
+    if (!plugins || this.resolvedPreset === 'performance') return false;
+    for (let i = 0; i < plugins.length; i++) {
+      const p = plugins[i];
+      if (!p || p === this || p.enabled === false) continue;
+      if ((rung === 1 || rung === 2) && 'allowDryClearcoat' in p && 'minReflThreshold' in p) return true;
+      if (rung === 3 && (('maxActiveLights' in p && 'priorityCount' in p) || ('replacesCoreFog' in p && 'cloudSteps' in p))) return true;
+      if (rung === 4 && 'replacesCoreFog' in p && 'cloudSteps' in p) return true;
+    }
+    return false;
+  }
+
+  _nextRung() {
+    for (let r = this.degradeLevel + 1; r <= 4; r++) {
+      if (this._hasRung(r)) return r;
+    }
+    return -1;
+  }
+
+  _prevRung() {
+    for (let r = this.degradeLevel - 1; r >= 1; r--) {
+      if (this._hasRung(r)) return r;
+    }
+    return 0;
+  }
+
+  _applyQualityTier() {
+    const plugins = this._engine?.plugins;
+    if (!plugins) return;
+    const eff = this.resolvedPreset;
+    const lv = this.degradeLevel;
+    for (let i = 0; i < plugins.length; i++) {
+      const p = plugins[i];
+      if (!p || p === this) continue;
+      if ('allowDryClearcoat' in p && 'minReflThreshold' in p) {
+        if (eff === 'performance') {
+          p.enabled = false;
+        } else {
+          p.enabled = true;
+          p.maxSteps = eff === 'ultra' ? (lv >= 1 ? 20 : 36) : (lv >= 1 ? 16 : 28);
+          p.resolutionScale = lv >= 2 ? 0.5 : 1.0;
+        }
+      } else if ('replacesCoreFog' in p && 'cloudSteps' in p) {
+        if (eff === 'performance') {
+          p.enabled = false;
+        } else {
+          p.enabled = true;
+          p.activeHaloLights = lv >= 3 ? (eff === 'ultra' ? 16 : 12) : p.maxHaloLights;
+          p.fogSteps = eff === 'ultra' ? (lv >= 4 ? 14 : 24) : (lv >= 4 ? 10 : 16);
+          p.cloudSteps = eff === 'ultra' ? (lv >= 4 ? 18 : 36) : (lv >= 4 ? 14 : 24);
+          p.cloudShadowSteps = eff === 'ultra' ? (lv >= 4 ? 2 : 4) : (lv >= 4 ? 2 : 3);
+        }
+      } else if ('maxActiveLights' in p && 'priorityCount' in p) {
+        p.setEnabled?.(true);
+        p.maxActiveLights = (eff !== 'performance' && lv >= 3) ? (eff === 'ultra' ? 128 : 96) : p.maxLights;
+      } else if ('onResolveTAA' in p && 'motionBlur' in p) {
+        if (this._baseMotionBlur === null && p.motionBlur > 0) this._baseMotionBlur = p.motionBlur;
+        p.enabled = true;
+        if (this._baseMotionBlur !== null) {
+          p.motionBlur = eff === 'performance' ? 0 : this._baseMotionBlur;
+        }
+      }
+    }
+  }
+
   setPreset(preset) {
     this.preset = preset || 'auto';
     this._detectDisplay();
     this.minScale = +this._effectiveMinScale().toFixed(2);
     const eff = this.preset === 'auto' ? 'balanced' : this.preset;
     this.resolvedPreset = eff;
+    this.degradeLevel = 0;
 
     let scale, fast, lodPx, maxPreset;
     if (eff === 'performance') {
       fast = true;
       scale = this._scaleForPixels(this.perfPixels);
-      maxPreset = Math.min(this.maxScale, Math.max(scale, this._scaleForPixels(this.balancedPixels)));
+      maxPreset = Math.min(this.maxScale, scale);
       lodPx = 3.2;
     } else if (eff === 'ultra') {
       fast = false;
@@ -139,8 +209,10 @@ export class QualityPlugin {
     }
 
     const clamped = +Math.max(this.minScale, Math.min(this.maxScale, scale)).toFixed(2);
+    this._presetTargetScale = clamped;
     this._presetMaxScale = +Math.max(clamped, maxPreset).toFixed(2);
     this.setFastMode(fast);
+    this._applyQualityTier();
     if (this._r) {
       this._r.lodErrorPx = lodPx;
       this._r.setRenderScale(clamped);
@@ -173,12 +245,15 @@ export class QualityPlugin {
     // Sync any plugins attached AFTER QualityPlugin
     const plugins = this._engine?.plugins;
     if (plugins) {
+      let added = false;
       for (let i = 0; i < plugins.length; i++) {
         const p = plugins[i];
         if (p !== this && !this._syncedPlugins.has(p)) {
           this._applyFastModeToPlugin(p, this.fastMode);
+          added = true;
         }
       }
+      if (added) this._applyQualityTier();
     }
 
     if (!this.adaptiveDRS || !this._r || dt <= 0) return;
@@ -232,14 +307,22 @@ export class QualityPlugin {
     const cpuBottleneck = avgGpu === 0 && cpuMs > targetMs * 0.85;
     const vsyncCapped = avgGpu === 0 && this._capFps > 0 && avgFps >= this._capFps * 0.88;
 
-    // Proactive drop above 14.5 ms GPU (at 60 FPS) BEFORE visible frame drops occur
+    // Proactive step-down ladder above 14.5 ms GPU:
+    // 1) SSR steps -> 2) SSR resolution -> 3) active lamp count -> 4) fog & cloud steps -> 5) internal resolution
     if (
       (avgGpu > dropGpuMs) ||
       ((avgFps < this.targetFps * 0.92 || late >= 2) && !gpuClearlyIdle && !cpuBottleneck && !vsyncCapped)
     ) {
       this._resetWindow();
-      const next = Math.max(this.minScale, +(curScale - this.stepDown).toFixed(2));
       this._sinceDrop = 0;
+      const nextRung = this._nextRung();
+      if (nextRung > 0) {
+        this.degradeLevel = nextRung;
+        this._applyQualityTier();
+        this.onChange?.(this.getState());
+        return;
+      }
+      const next = Math.max(this.minScale, +(curScale - this.stepDown).toFixed(2));
       if (next < curScale - 0.004) {
         if (avgGpu === 0) this._probe = { prevScale: curScale, prevFps: avgFps };
         this._r.setRenderScale(next);
@@ -248,17 +331,32 @@ export class QualityPlugin {
       return;
     }
 
-    // Hysteresis step-up only after cooldownSec of smooth <12.0 ms headroom, staggered off CSM far-cascade frames
+    // Reverse step-up order after cooldownSec of smooth <12.0 ms headroom, staggered onto cascade-0-only frames:
+    // 1) restore internal resolution to preset target -> 2) restore rungs 4..0 -> 3) raise scale up to preset max
     if (
       this._sinceDrop >= this.cooldownSec &&
       avgFps >= this.targetFps * 0.97 &&
       late === 0 &&
       (avgGpu === 0 || avgGpu < raiseGpuMs) &&
-      curScale < this._presetMaxScale - 0.004
+      (curScale < this._presetMaxScale - 0.004 || this.degradeLevel > 0)
     ) {
       const csm = plugins?.find((p) => p.updateCascades);
       if (csm && csm.cacheFarCascades && (csm.stepIndex & 3) !== 3) return;
       this._resetWindow();
+      if (curScale < this._presetTargetScale - 0.004) {
+        const next = Math.min(this._presetTargetScale, +(curScale + this.stepUp).toFixed(2));
+        this._sinceDrop = this.cooldownSec * 0.5;
+        this._r.setRenderScale(next);
+        this.onChange?.(this.getState());
+        return;
+      }
+      if (this.degradeLevel > 0) {
+        this.degradeLevel = this._prevRung();
+        this._applyQualityTier();
+        this._sinceDrop = this.cooldownSec * 0.5;
+        this.onChange?.(this.getState());
+        return;
+      }
       const next = Math.min(this._presetMaxScale, +(curScale + this.stepUp).toFixed(2));
       if (next > curScale + 0.004) {
         this._sinceDrop = this.cooldownSec * 0.5;
@@ -275,6 +373,7 @@ export class QualityPlugin {
     return {
       preset: this.preset,
       resolvedPreset: this.resolvedPreset,
+      degradeLevel: this.degradeLevel,
       isHiDPI: this.isHiDPI,
       dpr: this.dpr,
       fastMode: this.fastMode,

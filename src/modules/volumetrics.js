@@ -406,6 +406,7 @@ export class VolumetricsPlugin {
 
     this.haloStrength = opts.haloStrength ?? 1.0;
     this.maxHaloLights = Math.max(4, Math.min(128, opts.maxHaloLights ?? 32)) | 0;
+    this.activeHaloLights = this.maxHaloLights;
 
     this.headlightStrength = opts.headlightStrength ?? 0.0;
     this.headlightPos = new Float32Array([0, -100, 0]);
@@ -443,8 +444,8 @@ export class VolumetricsPlugin {
 
   setFastMode(fast) {
     // Budget 16 fog + 24+3 cloud steps in balanced (`fast = true`), richer 24 fog + 36+4 in ultra (`fast = false`)
-    this.fogSteps = fast ? 16 : 22;
-    this.cloudSteps = fast ? 24 : 34;
+    this.fogSteps = fast ? 16 : 24;
+    this.cloudSteps = fast ? 24 : 36;
     this.cloudShadowSteps = fast ? 3 : 4;
   }
 
@@ -470,7 +471,7 @@ export class VolumetricsPlugin {
     }
 
     if (cands.length === 0) return 0;
-    const cap = Math.min(cands.length, this.maxHaloLights);
+    const cap = Math.min(cands.length, this.maxHaloLights, this.activeHaloLights ?? this.maxHaloLights);
     // Partial selection sort for top `cap` nearest lamps (zero array allocations per frame!)
     for (let k = 0; k < cap; k++) {
       let best = k;

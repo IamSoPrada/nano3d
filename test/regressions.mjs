@@ -876,4 +876,140 @@ export const regressions = [
     // Closest lamp to x=12 is i=2 (x=10), so slot 0 must hold x=10
     assert.equal(vol.haloData[0], 10);
   }],
+
+  ['Stage 8: SceneSoA noMotionBlur flag and QualityPlugin presets + 5-rung step-down/reverse-step-up ladder', async () => {
+    const { SceneSoA } = await import('../src/engine/scene-soa.js');
+    const { QualityPlugin } = await import('../src/modules/quality.js');
+    const { SSRPlugin } = await import('../src/modules/ssr.js');
+    const { ClusteredLightsPlugin } = await import('../src/modules/clustered-lights.js');
+    const { VolumetricsPlugin } = await import('../src/modules/volumetrics.js');
+    const { TAAPlugin } = await import('../src/modules/taa.js');
+
+    const scene = new SceneSoA(16, 16);
+    const carEnt = scene.spawn(0, { noMotionBlur: true });
+    const propEnt = scene.spawn(0, {});
+    assert.equal(scene.flags[0] & 4, 4, 'noMotionBlur must set flag bit 4');
+    assert.equal(scene.flags[1] & 4, 0, 'default entity must not set bit 4');
+    scene.flushTransforms();
+    const u32 = new Uint32Array(scene.gpuInstanceBuf);
+    assert.equal(u32[19] & 4, 4);
+    scene.setNoMotionBlur(carEnt, false);
+    scene.flushTransforms();
+    assert.equal(u32[19] & 4, 0);
+    scene.setNoMotionBlur(carEnt, true);
+    scene.flushTransforms();
+    assert.equal(u32[19] & 4, 4);
+    assert.ok(propEnt >= 0);
+
+    const ssr = new SSRPlugin();
+    const clustered = new ClusteredLightsPlugin({ maxLights: 512 });
+    const vol = new VolumetricsPlugin({ maxHaloLights: 32 });
+    const taa = new TAAPlugin({ motionBlur: 0.65 });
+    const csm = { updateCascades: true, cacheFarCascades: true, stepIndex: 3 };
+    const quality = new QualityPlugin({ preset: 'balanced', sampleInterval: 0.2, cooldownSec: 1.0 });
+    const mockEngine = {
+      lastFrameCpuMs: 1.0,
+      plugins: [quality, csm, clustered, ssr, vol, taa],
+      renderer: {
+        width: 3200,
+        height: 1800,
+        renderScale: 1.0,
+        lodErrorPx: 2.0,
+        stats: { gpuMs: 10.0 },
+        setRenderScale(s) { this.renderScale = s; },
+      },
+    };
+    await quality.init(mockEngine);
+
+    // 1. Performance preset: <= 1280x720, TAA + ClusteredLights ON, SSR + Volumetrics + MotionBlur OFF
+    quality.setPreset('performance');
+    assert.ok(mockEngine.renderer.renderScale <= 0.41, `performance scale=${mockEngine.renderer.renderScale}`);
+    assert.equal(ssr.enabled, false);
+    assert.equal(vol.enabled, false);
+    assert.equal(clustered.enabled, true);
+    assert.equal(taa.enabled, true);
+    assert.equal(taa.motionBlur, 0);
+
+    // 2. Ultra preset: full 1.0 scale, all effects ON at full steps
+    quality.setPreset('ultra');
+    assert.equal(mockEngine.renderer.renderScale, 1.0);
+    assert.equal(ssr.enabled, true);
+    assert.equal(ssr.maxSteps, 36);
+    assert.equal(vol.enabled, true);
+    assert.ok(vol.fogSteps >= 22);
+    assert.equal(taa.motionBlur, 0.65);
+
+    // 3. Balanced preset + 5-rung step-down ladder (SSR steps -> SSR res -> lamp count -> fog/cloud steps -> resolution)
+    quality.setPreset('balanced');
+    assert.equal(mockEngine.renderer.renderScale, 0.5);
+    assert.equal(ssr.enabled, true);
+    assert.equal(ssr.maxSteps, 28);
+    assert.equal(ssr.resolutionScale, 1.0);
+    assert.equal(clustered.maxActiveLights, 512);
+    assert.equal(vol.enabled, true);
+    assert.equal(vol.fogSteps, 16);
+    assert.equal(vol.cloudSteps, 24);
+    assert.equal(taa.motionBlur, 0.65);
+    assert.equal(quality.degradeLevel, 0);
+
+    // Advance past 1.0s warmup
+    quality.onBeforeRender(null, null, 1.1, 1.1);
+
+    const feedWindow = (gpuMs) => {
+      mockEngine.renderer.stats.gpuMs = gpuMs;
+      for (let i = 0; i < 4; i++) quality.onBeforeRender(null, null, 2.0, 0.052);
+    };
+
+    feedWindow(15.6);
+    assert.equal(quality.degradeLevel, 1);
+    assert.equal(ssr.maxSteps, 16);
+    assert.equal(mockEngine.renderer.renderScale, 0.5);
+
+    feedWindow(15.6);
+    assert.equal(quality.degradeLevel, 2);
+    assert.equal(ssr.resolutionScale, 0.5);
+    assert.equal(mockEngine.renderer.renderScale, 0.5);
+
+    feedWindow(15.6);
+    assert.equal(quality.degradeLevel, 3);
+    assert.equal(clustered.maxActiveLights, 96);
+    assert.equal(vol.activeHaloLights, 12);
+    assert.equal(mockEngine.renderer.renderScale, 0.5);
+
+    feedWindow(15.6);
+    assert.equal(quality.degradeLevel, 4);
+    assert.equal(vol.fogSteps, 10);
+    assert.equal(vol.cloudSteps, 14);
+    assert.equal(mockEngine.renderer.renderScale, 0.5);
+
+    feedWindow(15.6);
+    assert.equal(quality.degradeLevel, 4);
+    assert.equal(mockEngine.renderer.renderScale, 0.45, 'Internal resolution must drop LAST after all 4 shader rungs');
+
+    // Reverse step-up order: internal resolution restores FIRST, then 4 -> 3 -> 2 -> 1 -> 0
+    const feedRecovery = (frames) => {
+      mockEngine.renderer.stats.gpuMs = 10.2;
+      for (let i = 0; i < frames; i++) quality.onBeforeRender(null, null, 5.0, 1 / 60);
+    };
+
+    feedRecovery(73);
+    assert.equal(mockEngine.renderer.renderScale, 0.5, 'Internal resolution must restore FIRST');
+    assert.equal(quality.degradeLevel, 4);
+
+    feedRecovery(37);
+    assert.equal(quality.degradeLevel, 3);
+    assert.equal(vol.fogSteps, 16);
+
+    feedRecovery(37);
+    assert.equal(quality.degradeLevel, 2);
+    assert.equal(clustered.maxActiveLights, 512);
+
+    feedRecovery(37);
+    assert.equal(quality.degradeLevel, 1);
+    assert.equal(ssr.resolutionScale, 1.0);
+
+    feedRecovery(37);
+    assert.equal(quality.degradeLevel, 0);
+    assert.equal(ssr.maxSteps, 28);
+  }],
 ];

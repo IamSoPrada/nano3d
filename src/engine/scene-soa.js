@@ -128,7 +128,7 @@ export class SceneSoA {
     [this.sx[s], this.sy[s], this.sz[s]] = sc != null ? (typeof sc === 'number' ? [sc, sc, sc] : sc) : [1, 1, 1];
     this.meshId[s] = meshId >>> 0;
     this.matOverride[s] = opts.material !== undefined ? (opts.material >>> 0) : ~0;
-    this.flags[s] = (opts.visible === false ? 0 : 1) | (opts.castShadow === false ? 0 : 2);
+    this.flags[s] = (opts.visible === false ? 0 : 1) | (opts.castShadow === false ? 0 : 2) | (opts.noMotionBlur ? 4 : 0);
     this.skinBoneOffset[s] = ~0;
 
     if (opts.skin) {
@@ -449,6 +449,10 @@ export class SceneSoA {
   setVisible(id, vis) {
     if (Array.isArray(id)) { for (const eid of id) this.setVisible(eid, vis); return; }
     this._up(id, (s) => { vis ? (this.flags[s] |= 1) : (this.flags[s] &= ~1); });
+  }
+  setNoMotionBlur(id, enabled) {
+    if (Array.isArray(id)) { for (const eid of id) this.setNoMotionBlur(eid, enabled); return; }
+    this._up(id, (s) => { enabled ? (this.flags[s] |= 4) : (this.flags[s] &= ~4); });
   }
 
   /**

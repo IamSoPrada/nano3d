@@ -161,15 +161,15 @@ fn evalAnalyticSky(rd: vec3f) -> vec3f {
 
 fn traceSSR(ro: vec3f, rd: vec3f, j: f32, rough: f32) -> vec4f {
   if (ssr.misc.z < 0.5) { return vec4f(0.0); }
-  let isGlossyFilm = rough > 0.18;
-  let maxSteps = select(i32(ssr.march.x), min(i32(ssr.march.x), 16), isGlossyFilm);
-  let stepGrow = select(ssr.march.y, max(ssr.march.y, 1.30), isGlossyFilm);
-  let refineSteps = select(5, 3, isGlossyFilm);
+  let isShortRay = rough > 0.18 || rough < 0.055;
+  let maxSteps = select(i32(ssr.march.x), min(i32(ssr.march.x), 16), isShortRay);
+  let stepGrow = select(ssr.march.y, max(ssr.march.y, 1.30), isShortRay);
+  let refineSteps = select(5, 3, isShortRay);
   let maxStep = ssr.march.z;
   let maxDist = ssr.march.w;
 
   var t = 0.12 + 0.20 * j;
-  var st = select(0.16, 0.22, isGlossyFilm);
+  var st = select(0.16, 0.22, isShortRay);
   var tp = 0.04;
 
   for (var i = 0; i < 48; i++) {
@@ -244,12 +244,13 @@ fn ssr_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
   if (reflW <= ssr.misc.w) {
     return vec4f(0.0);
   }
-  let z = loadDepth(ip);
+  let rayCoord = select(fragCoord.xy, floor(fragCoord.xy * 0.5) * 2.0 + 1.0, ssr.skyZenith.w < 0.75);
+  let z = loadDepth(vec2i(rayCoord));
   if (z <= 0.0) {
     return vec4f(0.0);
   }
 
-  let uv = fragCoord.xy / ssr.dims.xy;
+  let uv = rayCoord / ssr.dims.xy;
   let P = worldFromDepth(uv, z);
   let toCam = frame.camPosTime.xyz - P;
   let dist = length(toCam);
@@ -257,19 +258,21 @@ fn ssr_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
     return vec4f(0.0);
   }
   let V = toCam / max(dist, 1e-4);
-  let N = decodeNormalOctY(nrmVal.rg);
-  let rough = nrmVal.b;
+  let nrmRay = select(nrmVal, textureLoad(normalTex, clamp(vec2i(rayCoord), vec2i(0), vec2i(ssr.dims.xy) - vec2i(1)), 0), ssr.skyZenith.w < 0.75);
+  let N = decodeNormalOctY(nrmRay.rg);
+  let rough = nrmRay.b;
 
-  let j1 = ignNoise(fragCoord.xy, ssr.misc.y);
-  let j2 = ignNoise(fragCoord.yx + vec2f(17.0, 31.0), ssr.misc.y);
+  let j1 = ignNoise(rayCoord, ssr.misc.y);
+  let j2 = ignNoise(rayCoord.yx + vec2f(17.0, 31.0), ssr.misc.y);
   let spread = clamp((rough - 0.07) * 0.40, 0.0, 0.105);
   let Nr = normalize(N + vec3f(j1 - 0.5, 0.0, j2 - 0.5) * spread);
   let R0 = reflect(-V, Nr);
-  let isRoad = N.y > 0.85;
+  let isClearcoat = rough < 0.055;
+  let isRoad = !isClearcoat && N.y > 0.85;
   let R = normalize(vec3f(R0.x, select(R0.y, max(R0.y, 0.014), isRoad), R0.z));
 
   let hit = traceSSR(P + N * (0.022 + dist * 0.0012), R, j2, rough);
-  let missSky = evalAnalyticSky(R) * select(0.90, 0.78, isRoad);
+  let missSky = evalAnalyticSky(R) * select(select(0.90, 1.08, isClearcoat), 0.78, isRoad);
   let reflCol = mix(missSky, hit.rgb, hit.w);
   let distFade = 1.0 - smoothstep(190.0, 255.0, dist);
   return vec4f(reflCol, clamp(reflW * distFade, 0.0, 0.94));
@@ -288,6 +291,7 @@ export class SSRPlugin {
     this.maxDist = opts.maxDist ?? 220.0;
     this.maxRadiance = opts.maxRadiance ?? 14.0;
     this.minReflThreshold = opts.minReflThreshold ?? 0.026;
+    this.resolutionScale = opts.resolutionScale ?? 1.0;
     this.wetness = opts.wetness ?? 1.0;
     this.allowDryClearcoat = opts.allowDryClearcoat ?? false;
 
@@ -312,6 +316,10 @@ export class SSRPlugin {
     if (zenith) this.skyZenith.set(zenith.subarray ? zenith.subarray(0, 3) : zenith.slice(0, 3));
     if (horizon) this.skyHorizon.set(horizon.subarray ? horizon.subarray(0, 3) : horizon.slice(0, 3));
     if (sunGlow) this.skyGlow.set(sunGlow.subarray ? sunGlow.subarray(0, 3) : sunGlow.slice(0, 3));
+  }
+
+  setFastMode(fast) {
+    this.maxSteps = fast ? 28 : 36;
   }
 
   async init(engine) {
@@ -468,15 +476,19 @@ export class SSRPlugin {
       }
     }
 
+    const halfMode = this.resolutionScale < 0.75;
     const f = this._uboF32;
     f.set(r.unjitViewProj || camera.viewProj, 0);
     f.set(r.prevUnjitViewProj || camera.viewProj, 16);
     f.set(this.skyZenith, 32);
+    f[35] = this.resolutionScale;
     f.set(this.skyHorizon, 36);
     f.set(this.skyGlow, 40);
     f[44] = rw; f[45] = rh; f[46] = histActW; f[47] = histActH;
-    f[48] = this.maxSteps; f[49] = this.stepGrow; f[50] = this.maxStep; f[51] = this.maxDist;
-    f[52] = this.maxRadiance; f[53] = this._frameIdx; f[54] = hasValidHist; f[55] = this.minReflThreshold;
+    f[48] = halfMode ? Math.min(this.maxSteps, 14) : this.maxSteps;
+    f[49] = this.stepGrow; f[50] = this.maxStep; f[51] = halfMode ? Math.min(this.maxDist, 140) : this.maxDist;
+    f[52] = this.maxRadiance; f[53] = this._frameIdx; f[54] = hasValidHist;
+    f[55] = halfMode ? Math.max(this.minReflThreshold, 0.058) : this.minReflThreshold;
 
     q.writeBuffer(this.ssrUbo, 0, f);
     q.writeBuffer(this.indirectArgsBuf, 0, this._resetIndirect);

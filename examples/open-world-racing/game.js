@@ -119,10 +119,10 @@ const CAMERA_MODES = [
 
 const DENSITY_OPTIONS = { standard: 'standard', high: 'high', ultra: 'ultra' };
 const QUALITY_PRESETS = {
-  auto:        { label: 'Авто',   banner: 'Качество: Авто',               desc: 'Умный Retina DRS + быстрые шейдеры GI/Террейн/Небо/GTAO' },
-  performance: { label: 'Произв.', banner: 'Качество: Производительность', desc: 'Максимум FPS · Агрессивный DRS и ранний QEM LOD' },
-  balanced:    { label: 'Баланс', banner: 'Качество: Баланс',             desc: 'Retina DRS + быстрые шейдеры GI/Террейн/Небо/GTAO' },
-  ultra:       { label: 'Ультра', banner: 'Качество: Ультра',             desc: '100% нативное разрешение · 48-шаговый GI · 5-окт. облака' },
+  auto:        { label: 'Авто',   banner: 'Качество: Авто',               desc: '1600×900 TAA/TSR · SSR · Объёмный туман и облака · 60 FPS лестница' },
+  performance: { label: 'Произв.', banner: 'Качество: Производительность', desc: 'До 1280×720 · TAA + кластерный свет · без SSR, объёма и смаза' },
+  balanced:    { label: 'Баланс', banner: 'Качество: Баланс',             desc: '1600×900 TAA/TSR · все эффекты (бюджетные шаги) · 60 FPS' },
+  ultra:       { label: 'Ультра', banner: 'Качество: Ультра',             desc: '100% нативное разрешение · полные шаги SSR (36), облаков (36+4) и GI' },
 };
 const BEST_LAP_KEY = 'nano_horizon_best_lap_s';
 const QUALITY_PRESET_KEY = 'nano_horizon_quality_preset';
@@ -151,6 +151,7 @@ class SpeedLinesFX {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || false;
+    this._dirty = false;
     this.streaks = Array.from({ length: 42 }, (_, i) => ({
       ang: (i / 42) * Math.PI * 2 + (Math.sin(i * 12.9898) * 0.12),
       phase: (i * 0.37) % 1,
@@ -166,15 +167,27 @@ class SpeedLinesFX {
     }
   }
 
-  draw(dt, speedKmh, nitroActive) {
-    const c = this.ctx;
-    const w = this.canvas.width, h = this.canvas.height;
-    c.clearRect(0, 0, w, h);
-    if (this.reduced) return;
+  prewarm() {
+    this.draw(0.016, 260, true);
+    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    this._dirty = false;
+  }
 
+  draw(dt, speedKmh, nitroActive) {
+    if (this.reduced) return;
     const rawInt = clamp((speedKmh - 165) / 170, 0, 1);
     const intensity = nitroActive ? Math.max(0.45, rawInt * 1.15) : rawInt;
-    if (intensity <= 0.01) return;
+    const c = this.ctx;
+    const w = this.canvas.width, h = this.canvas.height;
+    if (intensity <= 0.01) {
+      if (this._dirty) {
+        c.clearRect(0, 0, w, h);
+        this._dirty = false;
+      }
+      return;
+    }
+    c.clearRect(0, 0, w, h);
+    this._dirty = true;
 
     const cx = w * 0.5, cy = h * 0.52;
     const maxR = Math.hypot(cx, cy) * 1.06;
@@ -218,13 +231,43 @@ class MinimapRenderer {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
+    this.scale = 0.255;
+    this._mapHalf = 256;
+    this._mapCanvas = document.createElement('canvas');
+    this._mapCanvas.width = 512;
+    this._mapCanvas.height = 512;
+    this._bakeStaticMap();
+  }
+
+  _bakeStaticMap() {
+    const mc = this._mapCanvas.getContext('2d');
+    const h = this._mapHalf, s = this.scale;
+    mc.clearRect(0, 0, 512, 512);
+    for (let si = 0; si < ROAD_SEGMENTS.length; si++) {
+      const seg = ROAD_SEGMENTS[si];
+      mc.beginPath();
+      for (let i = 0; i < seg.pts.length; i++) {
+        const p = seg.pts[i];
+        const rx = h + p.x * s, ry = h + p.z * s;
+        if (i === 0) mc.moveTo(rx, ry); else mc.lineTo(rx, ry);
+      }
+      if (seg.closed) mc.closePath();
+      mc.strokeStyle = si === 0 ? 'rgba(206, 218, 236, 0.65)' : 'rgba(155, 172, 198, 0.42)';
+      mc.lineWidth = si === 0 ? 5.2 : 3.6;
+      mc.lineJoin = 'round';
+      mc.stroke();
+    }
+    mc.fillStyle = '#38e0f8';
+    for (const rp of STUNT_RAMPS) {
+      mc.fillRect(h + rp.x * s - 2.5, h + rp.z * s - 2.5, 5, 5);
+    }
   }
 
   draw(car, trafficCars, raceState) {
     const c = this.ctx;
     const w = this.canvas.width, h = this.canvas.height;
     const cx = w * 0.5, cy = h * 0.5;
-    const scale = 0.255;
+    const scale = this.scale;
 
     c.clearRect(0, 0, w, h);
     c.fillStyle = '#0e1218';
@@ -240,26 +283,10 @@ class MinimapRenderer {
       c.beginPath(); c.arc(0, 0, r, 0, Math.PI * 2); c.stroke();
     }
 
+    c.drawImage(this._mapCanvas, -this._mapHalf - car.x * scale, -this._mapHalf - car.z * scale);
+
     const toX = (wx) => (wx - car.x) * scale;
     const toY = (wz) => (wz - car.z) * scale;
-
-    for (let si = 0; si < ROAD_SEGMENTS.length; si++) {
-      const seg = ROAD_SEGMENTS[si];
-      c.beginPath();
-      for (let i = 0; i < seg.pts.length; i++) {
-        const p = seg.pts[i];
-        const rx = toX(p.x), ry = toY(p.z);
-        if (i === 0) c.moveTo(rx, ry); else c.lineTo(rx, ry);
-      }
-      if (seg.closed) c.closePath();
-      c.strokeStyle = si === 0 ? 'rgba(206, 218, 236, 0.65)' : 'rgba(155, 172, 198, 0.42)';
-      c.lineWidth = si === 0 ? 5.2 : 3.6;
-      c.lineJoin = 'round';
-      c.stroke();
-    }
-
-    c.fillStyle = '#38e0f8';
-    for (const rp of STUNT_RAMPS) c.fillRect(toX(rp.x) - 2.5, toY(rp.z) - 2.5, 5, 5);
 
     c.fillStyle = 'rgba(244, 178, 72, 0.85)';
     for (let i = 0; i < trafficCars.length; i++) {
@@ -323,8 +350,10 @@ async function main() {
   });
 
   let manualDRSOverride = false;
+  let syncWeatherFn = null;
   const syncQualityUI = (st) => {
     if (!st) return;
+    syncWeatherFn?.();
     const presetMeta = QUALITY_PRESETS[st.preset] || QUALITY_PRESETS.auto;
     const resolvedMeta = QUALITY_PRESETS[st.resolvedPreset] || QUALITY_PRESETS.balanced;
     const scalePct = Math.round(st.renderScale * 100);
@@ -374,7 +403,7 @@ async function main() {
   }));
 
   const compressor = await engine.use(new GPUBlockCompressor({ format: 'auto' }));
-  await engine.use(new CSMPlugin({ mapSize: 1536, splits: [22, 76, 210] }));
+  const csmPlugin = await engine.use(new CSMPlugin({ mapSize: 1536, splits: [22, 76, 210] }));
   const clusteredLights = await engine.use(new ClusteredLightsPlugin({ maxLights: 2048 }));
   const impostors = await engine.use(new ImpostorPlugin({ grid: 8, atlasSize: 1024, maxSlots: 14 }));
   const weather = new WeatherSystem('auto');
@@ -386,6 +415,7 @@ async function main() {
     maxSteps: 28,
     maxRadiance: 14.0,
     wetness: weather.wetness,
+    allowDryClearcoat: true,
   }));
   const volumetrics = await engine.use(new VolumetricsPlugin({
     maxHaloLights: 32,
@@ -406,21 +436,21 @@ async function main() {
     volumetrics.minFogTransmittance = tp.minFogT;
     return ws;
   };
+  syncWeatherFn = syncWeatherToPlugins;
   syncWeatherToPlugins();
   await engine.use(new TransparentPlugin({ maxClusters: 32768 }));
   const particles = await engine.use(new ParticlePlugin({ maxParticles: 8192 }));
   const giPlugin = await engine.use(new GIPlugin({
     radius: 13.0, intensity: 0.98, multiBounce: 0.55, fastMode: qualityPlugin.fastMode,
   }));
-  const taaPlugin = await engine.use(new TAAPlugin({ historyWeight: 0.92 }));
+  const taaPlugin = await engine.use(new TAAPlugin({ historyWeight: 0.92, motionBlur: 0.65 }));
   const postfx = await engine.use(new PostFXPlugin({
     gtao: true, contactShadows: true, bloom: true, bloomThreshold: 1.08, bloomIntensity: 0.34,
     tonemap: 'agx', fxaa: true, fastMode: qualityPlugin.fastMode,
   }));
   const inspector = await engine.use(new InspectorPlugin({ open: false, hotkey: 'F1' }));
-  // Sync custom world plugins (terrain/grass/sky/ocean) immediately before the first frame
-  qualityPlugin.setFastMode(qualityPlugin.fastMode);
-  syncQualityUI(qualityPlugin.getState());
+  // Sync all plugins to initial preset tier immediately before the first frame
+  qualityPlugin.setPreset(qualityPlugin.preset);
   const audio3d = new Audio3D();
   const racingAudio = new RacingAudio(audio3d);
   const speedFx = new SpeedLinesFX(speedFxCanvas);
@@ -452,9 +482,9 @@ async function main() {
   impostors.bakeMesh(B.bldg_futuristic, { switchDist: 250 });
   impostors.bakeMesh(B.bldg_hotel,      { switchDist: 230 });
   impostors.bakeMesh(B.bldg_resort,     { switchDist: 220 });
-  impostors.bakeMesh(T.tree_pine,       { switchDist: 78 });
-  impostors.bakeMesh(T.tree_oak,        { switchDist: 78 });
-  impostors.bakeMesh(P.tree_palm,       { switchDist: 78 });
+  impostors.bakeMesh(T.tree_pine,       { switchDist: 62 });
+  impostors.bakeMesh(T.tree_oak,        { switchDist: 62 });
+  impostors.bakeMesh(P.tree_palm,       { switchDist: 62 });
   impostors.bakeMesh(P.rock_cliff,      { switchDist: 210 });
   impostors.bakeMesh(P.rock_boulder,    { switchDist: 86 });
   impostors.bakeMesh(P.prop_lamp,       { switchDist: 90 });
@@ -469,15 +499,36 @@ async function main() {
     });
   }
 
-  // Spawn 4-Car Dream Garage (instant 0.01 ms live swap via `G` key!)
+  // Tag glossy vehicle body paint materials with physical automotive clearcoat (material flag, zero bounding boxes!)
+  const applyVehicleClearcoat = (vehAsset) => {
+    const f = engine.renderer._matF32;
+    const alphaArr = engine.renderer._matAlpha;
+    for (const m of vehAsset.meshes) {
+      if (!m.name.endsWith('_body')) continue;
+      for (const cl of m.clusters) {
+        const matId = vehAsset.materialIds[cl.materialIdx];
+        if (matId == null || alphaArr[matId] !== 0) continue;
+        const o = matId * 16;
+        const emMax = Math.max(f[o + 4], f[o + 5], f[o + 6]);
+        if (emMax < 0.05 && f[o + 7] <= 0.26) {
+          engine.renderer.setMaterialClearcoat(matId, 1.0);
+        }
+      }
+    }
+  };
+  for (const va of [ferrariAsset, aventadorAsset, porscheAsset, bmwm4Asset, fleetAsset]) {
+    applyVehicleClearcoat(va);
+  }
+
+  // Spawn 4-Car Dream Garage (instant 0.01 ms live swap via `G` key; `noMotionBlur: true` keeps player car razor-sharp!)
   const spawnGarageRig = (meshMap, prefix, wheelSpec) => ({
-    body: engine.spawn(meshMap[`${prefix}_body`], { position: [0, 3, 270], visible: false }),
+    body: engine.spawn(meshMap[`${prefix}_body`], { position: [0, 3, 270], visible: false, noMotionBlur: true }),
     glass: meshMap[`${prefix}_glass`] !== undefined
-      ? engine.spawn(meshMap[`${prefix}_glass`], { position: [0, 3, 270], visible: false, castShadow: false })
+      ? engine.spawn(meshMap[`${prefix}_glass`], { position: [0, 3, 270], visible: false, castShadow: false, noMotionBlur: true })
       : -1,
     wheels: ['wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr'].map((wk) => {
       const mId = meshMap[`${prefix}_${wk}`] ?? meshMap[`${prefix}_wheel`];
-      return engine.spawn(mId, { position: [0, 3, 270], visible: false });
+      return engine.spawn(mId, { position: [0, 3, 270], visible: false, noMotionBlur: true });
     }),
     wheelSpec,
   });
@@ -1237,8 +1288,16 @@ async function main() {
     setDensity: (d) => { currentDensity = d; populateWorldProps(d); },
     teleportTo: (x, z, yaw = 0) => {
       car.x = x; car.z = z; car.y = getWorldSurface(x, z).y + 0.1; car.yaw = yaw;
-      car.vx = 0; car.vy = 0; car.vz = 0;
+      car.vx = 0; car.vy = 0; car.vz = 0; car.yawRate = 0; car.speedKmh = 0;
       car.syncSceneEntities(engine.scene, carIds);
+      const fx = Math.sin(yaw), fz = Math.cos(yaw);
+      const gx = car.x - fx * 6.0, gz = car.z - fz * 6.0;
+      camPos = [gx, Math.max(car.y + 2.05, getWorldSurface(gx, gz).y + 1.2), gz];
+      camLook = [car.x + fx * 5.8, car.y + 1.08, car.z + fz * 5.8];
+      camSurge = 0; camBankRad = 0; orbitYawOff = 0;
+      engine.camera.position.set(camPos);
+      engine.camera.target.set(camLook);
+      csmPlugin.invalidate();
       taaPlugin.resetHistory();
     },
     driveDemo: (gas, steer, nitro, handbrake) => {
@@ -1263,6 +1322,31 @@ async function main() {
       assetKb: +(asset.byteLength / 1024).toFixed(1),
     }),
   };
+
+  // 8. Loading-Screen GPU Pipeline & Canvas2D Warmup (compiles & executes every active render path before gameplay!)
+  loadingSub.textContent = 'Прогрев WebGPU пайплайнов (TAA, SSR, Volumetrics, OIT, Particles)…';
+  speedFx.prewarm();
+  {
+    const savedX = car.x, savedY = car.y, savedZ = car.z, savedYaw = car.yaw;
+    particles.burst([savedX, savedY - 40, savedZ], 8, [0.1, 0.1, 0.1], 0.5);
+    car.vx = Math.sin(savedYaw) * 28;
+    car.vz = Math.cos(savedYaw) * 28;
+    engine.step(1 / 60);
+    engine.step(1 / 60);
+    await engine.renderer.device.queue.onSubmittedWorkDone();
+    car.x = savedX; car.y = savedY; car.z = savedZ; car.yaw = savedYaw;
+    car.vx = 0; car.vy = 0; car.vz = 0;
+    car.yawRate = 0; car.speedKmh = 0;
+    car.syncSceneEntities(engine.scene, carIds);
+    camPos = [car.x - Math.sin(car.yaw) * 6.5, car.y + 2.2, car.z - Math.cos(car.yaw) * 6.5];
+    camLook = [car.x, car.y + 1.0, car.z];
+    engine.camera.position.set(camPos);
+    engine.camera.target.set(camLook);
+    csmPlugin.invalidate();
+    taaPlugin.resetHistory();
+    engine.step(0);
+    await engine.renderer.device.queue.onSubmittedWorkDone();
+  }
 
   engine.start();
   loadingOverlay.hidden = true;

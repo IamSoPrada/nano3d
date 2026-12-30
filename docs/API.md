@@ -27,7 +27,7 @@ Initializes WebGPU device, Visibility Buffer, Reverse-Z Hi-Z pyramid, `SceneSoA`
 - `await engine.use(plugin)` — Initializes and attaches any plugin (`GPUBlockCompressor`, `CSMPlugin`, `ImpostorPlugin`, `TransparentPlugin`, `ParticlePlugin`, `GIPlugin`, `PostFXPlugin`, `InspectorPlugin`).
 - `await engine.loadAsset(urlOrArrayBuffer)` — Decodes `.n3d` natively via `DecompressionStream('gzip')` + `createImageBitmap(AVIF)` and uploads meshes, materials, and textures to GPU. Returns `{ meshIds, meshByName, materialIds, texLayers, skins, animations, nodes, meshes }`.
 - `engine.unloadAsset(asset) → boolean` — Despawns entities referencing `asset`, recycles its texture layers, material slots, and baked impostor slots (preserving custom `registerMesh` meshes and remaining assets' impostors), and compacts GPU Mega-Buffers cleanly.
-- `engine.spawn(meshId, opts?) → entityId` — Spawns static or skinned entity (`{ position, rotation, euler, scale, material, visible, castShadow, skin, animation }`), returning a generational entity handle.
+- `engine.spawn(meshId, opts?) → entityId` — Spawns static or skinned entity (`{ position, rotation, euler, scale, material, visible, castShadow, noMotionBlur, skin, animation }`), returning a generational entity handle (`scene.setNoMotionBlur(id, bool)` toggles per-entity motion-blur exclusion, e.g. for player vehicles; `renderer.setMaterialClearcoat(matId, clearcoat)` sets `0..1` physical automotive clearcoat specular + `normalTex` SSR reflectivity weight without bounding boxes).
 - `engine.spawnAssetNodes(asset, rootOffsetOrOptions?) → AssetNodeGroup` — Spawns all scene nodes defined inside an `.n3d` asset, resolving the full glTF parent-child hierarchy (including mirrored/negative-scale parents, multi-skin characters, and rigid node animations). Accepts `[x, y, z]` or `{ position, rotation, euler, scale }` and returns an `entityId[]` array augmented with `.setPosition(x, y, z)`, `.setRotationEuler(rx, ry, rz)`, `.setRotationQuat(x, y, z, w)`, `.setScale(x, y?, z?)`, `.rig`, and `.rigs` (also accepted directly by `scene.setPosition(group, ...)` / `setRotation*` / `setScale`, while per-entity `scene.setPosition(nodeEntityId, ...)` updates that node's local transform without being overwritten by animations). Edits of single entities are kept when the whole group moves. Edits made while the group or a parent node has zero scale are dropped.
 - `engine.addPointLight(position, color, intensity, radius) → lightId` — Adds dynamic point light (up to 64 active lights, recycling freed handles).
 - `engine.removePointLight(lightId) → boolean` / `engine.clearPointLights()` — Removes one or all point lights and recycles their slots.
@@ -108,10 +108,10 @@ const gi = await engine.use(new GIPlugin({ radius: 11.5, intensity: 0.95, multiB
 **Custom draw passes (`onAfterOpaque`):** in HDR mode (`engine.renderer.hdrMode`) the alpha channel of the color target holds the diffuse albedo luminance of the visible surface, and `GIPlugin` multiplies the bounce light by it. An opaque pass must write `dot(albedo, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - metallic)` to alpha; with `1.0` the surface receives bounce light as if it were white. A blended pass must keep the existing value: `alpha: { srcFactor: 'zero', dstFactor: 'one' }`. A blended pass that hides the surface, such as fog or water, may reduce it instead: `alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' }`.
 
 ### `TAAPlugin` (`@iamsopradayou/nano3d/taa`)
-16-phase Halton(2, 3) Temporal Anti-Aliasing & Temporal Super-Resolution Upscaler (`internal -> full canvas` resolution) with per-entity motion vectors (`visTex` + `prevInstanceBuf` guarded by `meshDepthTex`), 5-tap bicubic Catmull-Rom history sampling, and Karis-weighted 3×3 YCoCg variance clamping (`AO -> TAA -> Bloom -> single-pass Tonemap`, automatically bypassing FXAA while active):
+16-phase Halton(2, 3) Temporal Anti-Aliasing & Temporal Super-Resolution Upscaler (`internal -> full canvas` resolution) with per-entity motion vectors (`visTex` + `prevInstanceBuf` guarded by `meshDepthTex`), 5-tap bicubic Catmull-Rom history sampling, Karis-weighted 3×3 YCoCg variance clamping, and optional fused 8-tap velocity motion blur (`motionBlur: 0..1`, automatically excluding `noMotionBlur: true` entities without touching TAA history):
 ```js
 import { TAAPlugin } from '@iamsopradayou/nano3d/taa';
-const taa = await engine.use(new TAAPlugin({ historyWeight: 0.92 }));
+const taa = await engine.use(new TAAPlugin({ historyWeight: 0.92, motionBlur: 0.65 }));
 // taa.resetHistory() forces an immediate history flush (also triggered automatically on teleports, camera cuts, sun changes, and resizes)
 ```
 
@@ -151,7 +151,7 @@ await engine.use(new PostFXPlugin({ gtao: true, contactShadows: true, bloom: tru
 ```
 
 ### `QualityPlugin` (`@iamsopradayou/nano3d/quality`)
-Pixel-budget smart presets (`'auto' | 'performance' | 'balanced' | 'ultra'` targeting ~`1280×720` / `1600×900` / native internal pixel counts with a `960×540` minimum pixel floor) + hitch-free proactive Adaptive Dynamic Resolution Scaling (steps down above `14.5 ms` GPU before frame drops and up below `12.0 ms` after `2.5 s`, staggered off CSM far-cascade frames) + automatic `setFastMode(bool)` broadcast:
+Pixel-budget smart presets (`'performance'` `<= 1280×720` with TAA + ClusteredLights and SSR/Volumetrics/MotionBlur disabled; `'balanced'` / `'auto'` `~1600×900` with all effects at budget steps; `'ultra'` native `1.0` with full steps, all floored at `960×540`) + hitch-free 5-rung proactive Adaptive Quality & DRS ladder (`SSR steps -> SSR resolution -> active lamp count -> fog/cloud steps -> internal resolution` above `14.5 ms` GPU, restoring internal resolution first below `12.0 ms` after `2.5 s` staggered onto cascade-0-only frames):
 ```js
 import { QualityPlugin } from '@iamsopradayou/nano3d/quality';
 const quality = await engine.use(new QualityPlugin({

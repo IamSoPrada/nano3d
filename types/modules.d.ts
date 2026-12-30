@@ -230,6 +230,7 @@ export type QualityPreset = 'auto' | 'performance' | 'balanced' | 'ultra';
 export interface QualityState {
   preset: QualityPreset;
   resolvedPreset: 'performance' | 'balanced' | 'ultra';
+  degradeLevel: number;
   isHiDPI: boolean;
   dpr: number;
   fastMode: boolean;
@@ -259,6 +260,7 @@ export interface QualityOptions {
 export declare class QualityPlugin implements Nano3DPlugin {
   preset: QualityPreset;
   resolvedPreset: 'performance' | 'balanced' | 'ultra';
+  degradeLevel: number;
   adaptiveDRS: boolean;
   targetFps: number;
   minScale: number;
@@ -283,6 +285,7 @@ export interface TAAOptions {
   skinnedHistoryWeight?: number;
   teleportDist?: number;
   jitterScale?: number;
+  motionBlur?: number;
 }
 export declare class TAAPlugin implements Nano3DPlugin {
   enabled: boolean;
@@ -292,6 +295,7 @@ export declare class TAAPlugin implements Nano3DPlugin {
   skinnedHistoryWeight: number;
   teleportDist: number;
   jitterScale: number;
+  motionBlur: number;
   meshDepthTex: GPUTexture | null;
   velTex: GPUTexture | null;
   outputTex: GPUTexture | null;
@@ -354,6 +358,7 @@ export interface SSROptions {
   maxDist?: number;
   maxRadiance?: number;
   minReflThreshold?: number;
+  resolutionScale?: number;
   wetness?: number;
   allowDryClearcoat?: boolean;
   skyZenith?: number[] | Float32Array;
@@ -370,6 +375,7 @@ export declare class SSRPlugin implements Nano3DPlugin {
   maxDist: number;
   maxRadiance: number;
   minReflThreshold: number;
+  resolutionScale: number;
   wetness: number;
   allowDryClearcoat: boolean;
   lastActive: boolean;
@@ -377,6 +383,7 @@ export declare class SSRPlugin implements Nano3DPlugin {
   constructor(opts?: SSROptions);
   init(engine: Nano3D): Promise<void>;
   setSkyColors(zenith?: ArrayLike<number>, horizon?: ArrayLike<number>, sunGlow?: ArrayLike<number>): void;
+  setFastMode(fast: boolean): void;
   dispose(): void;
 }
 
@@ -416,6 +423,7 @@ export declare class VolumetricsPlugin implements Nano3DPlugin {
   cloudShadowSteps: number;
   haloStrength: number;
   maxHaloLights: number;
+  activeHaloLights: number;
   headlightStrength: number;
   noiseTex: GPUTexture | null;
   volTex: GPUTexture | null;

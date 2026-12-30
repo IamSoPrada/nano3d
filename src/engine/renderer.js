@@ -500,7 +500,7 @@ export class WebGPURenderer {
     const o = id * 16, f = this._matF32, i32 = this._matI32;
     const emL = (mat.emissiveTex ?? -1) >= 0 ? texLayerMap[mat.emissiveTex] : -1;
     f.set(mat.baseColor, o); f.set(mat.emissive, o + 4);
-    f[o + 7] = mat.roughness; f[o + 8] = mat.metallic; f[o + 9] = mat.normalScale; f[o + 10] = mat.alphaCutoff; f[o + 11] = 1.0;
+    f[o + 7] = mat.roughness; f[o + 8] = mat.metallic; f[o + 9] = mat.normalScale; f[o + 10] = mat.alphaCutoff; f[o + 11] = clp(mat.clearcoat ?? 0, 0, 1);
     i32[o + 12] = mat.albedoTex >= 0 ? texLayerMap[mat.albedoTex] : -1;
     i32[o + 13] = mat.normalTex >= 0 ? texLayerMap[mat.normalTex] : -1;
     i32[o + 14] = mat.ormTex >= 0 ? texLayerMap[mat.ormTex] : -1;
@@ -508,6 +508,13 @@ export class WebGPURenderer {
     this._matAlpha[id] = mat.alphaMode & 3;
     this._matDirty = true;
     return id;
+  }
+
+  setMaterialClearcoat(matId, clearcoat) {
+    if (matId >= 0 && matId < this._matCnt) {
+      this._matF32[matId * 16 + 11] = clp(clearcoat, 0, 1);
+      this._matDirty = true;
+    }
   }
 
   registerMesh(mesh, materialIdMap = [], reuseId = -1) {
@@ -859,9 +866,9 @@ export class WebGPURenderer {
       for (const p of this.plugins) if (p.onPostProcess) postPlugin = p;
       if (taaPlugin && postPlugin?.onPostPrepare) {
         const prep = postPlugin.onPostPrepare(enc, this.hdrTex, this.depthTex, camera);
-        taaPlugin.onResolveTAA(enc, this.hdrTex, this.depthTex, prep, scene, camera, swapView, recordTs ? this._querySet : null);
+        taaPlugin.onResolveTAA(enc, this.hdrTex, this.depthTex, prep, scene, camera, swapView, recordTs ? this._querySet : null, dt);
       } else if (taaPlugin && !postPlugin) {
-        taaPlugin.onResolveTAA(enc, this.hdrTex, this.depthTex, null, scene, camera, swapView, recordTs ? this._querySet : null);
+        taaPlugin.onResolveTAA(enc, this.hdrTex, this.depthTex, null, scene, camera, swapView, recordTs ? this._querySet : null, dt);
       } else {
         for (const p of this.plugins) p.onPostProcess?.(enc, this.hdrTex, this.depthTex, swapView, camera, recordTs ? this._querySet : null);
       }

@@ -433,6 +433,7 @@ export class RacingAudio {
   }
 
   playImpact(intensity = 0.6) {
+    if (!this.started || this.muted || !this.audio.ctx || this.audio.ctx.state !== 'running') return;
     if (this._buffers.crash) {
       this._playBuffer(this._buffers.crash, Math.min(0.85, 0.30 + intensity * 0.55), 0.92 + Math.random() * 0.18);
     } else {

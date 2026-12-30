@@ -852,6 +852,89 @@ const IN_PAGE_AUDIT = `(async () => {
     }
   }
 
+  // Stage 8: Material-flag clearcoat in normalTex.a and noMotionBlur entity flag in TAA velTex
+  {
+    const ccMat = eng3.renderer.addMaterial({
+      baseColor: [0.85, 0.05, 0.05, 1.0],
+      emissive: [0, 0, 0],
+      metallic: 0.72,
+      roughness: 0.16,
+      normalScale: 1.0,
+      alphaCutoff: 0.5,
+      albedoTex: -1,
+      normalTex: -1,
+      ormTex: -1,
+      emissiveTex: -1,
+      alphaMode: 0,
+      doubleSided: true,
+      clearcoat: 1.0,
+    }, []);
+    const matteMat = eng3.renderer.addMaterial({
+      baseColor: [0.3, 0.3, 0.3, 1.0],
+      emissive: [0, 0, 0],
+      metallic: 0.0,
+      roughness: 0.8,
+      normalScale: 1.0,
+      alphaCutoff: 0.5,
+      albedoTex: -1,
+      normalTex: -1,
+      ormTex: -1,
+      emissiveTex: -1,
+      alphaMode: 0,
+      doubleSided: true,
+      clearcoat: 0.0,
+    }, []);
+    const prevCamMode = eng3.camera.mode;
+    eng3.camera.mode = 'fps';
+    eng3.renderer.sunIntensity = 3.5;
+    eng3.renderer.ambientIntensity = 0.8;
+    eng3.camera.position.set([220, 2.6, 5.0]);
+    eng3.camera.target.set([220, 0.0, 0.0]);
+    const taa8 = eng3.plugins.find((p) => p.velTex);
+    const carPanel = eng3.spawn(whiteMesh, { position: [218.2, 0.0, 0.0], scale: [0.28, 1, 0.8], material: ccMat, noMotionBlur: true });
+    const roadPanel = eng3.spawn(whiteMesh, { position: [221.8, 0.0, 0.0], scale: [0.28, 1, 0.8], material: matteMat, noMotionBlur: false });
+    taa8.motionBlur = 0.75;
+    eng3.step(0.016);
+    eng3.camera.position.set([220.2, 2.6, 5.0]);
+    eng3.camera.target.set([220.2, 0.0, 0.0]);
+    eng3.step(0.016);
+
+    // Read normalTex & velTex on lower-middle screen row to verify clearcoat normalTex.a (> 0.10) vs matte (0)
+    const rw8 = eng3.renderer.renderW, rh8 = eng3.renderer.renderH;
+    const midY = Math.floor(rh8 * 0.62);
+    const leftX = Math.floor(rw8 * 0.30), rightX = Math.floor(rw8 * 0.70);
+    const nrmBpr = 256;
+    const nrmRb = dev3.createBuffer({ size: nrmBpr * 2, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const velRb = dev3.createBuffer({ size: nrmBpr * 2, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    {
+      const enc = dev3.createCommandEncoder();
+      enc.copyTextureToBuffer({ texture: eng3.renderer.normalTex, origin: [leftX, midY, 0] }, { buffer: nrmRb, offset: 0, bytesPerRow: nrmBpr }, [1, 1, 1]);
+      enc.copyTextureToBuffer({ texture: eng3.renderer.normalTex, origin: [rightX, midY, 0] }, { buffer: nrmRb, offset: nrmBpr, bytesPerRow: nrmBpr }, [1, 1, 1]);
+      enc.copyTextureToBuffer({ texture: taa8.velTex, origin: [leftX, midY, 0] }, { buffer: velRb, offset: 0, bytesPerRow: nrmBpr }, [1, 1, 1]);
+      enc.copyTextureToBuffer({ texture: taa8.velTex, origin: [rightX, midY, 0] }, { buffer: velRb, offset: nrmBpr, bytesPerRow: nrmBpr }, [1, 1, 1]);
+      dev3.queue.submit([enc.finish()]);
+    }
+    await Promise.all([nrmRb.mapAsync(GPUMapMode.READ), velRb.mapAsync(GPUMapMode.READ)]);
+    const nrmBytes = new Uint8Array(nrmRb.getMappedRange().slice(0));
+    nrmRb.unmap(); nrmRb.destroy();
+    const velWords = new Uint16Array(velRb.getMappedRange().slice(0));
+    velRb.unmap(); velRb.destroy();
+
+    const ccAlpha = nrmBytes[3] / 255;
+    const matteAlpha = nrmBytes[nrmBpr + 3] / 255;
+    if (!(ccAlpha > 0.06 && matteAlpha < 0.01)) {
+      errors.push('Material clearcoat normalTex.a mismatch: clearcoat=' + ccAlpha.toFixed(3) + ', matte=' + matteAlpha.toFixed(3));
+    }
+    const carVelZSigned = (velWords[2] & 0x8000) !== 0;
+    const roadVelZSigned = (velWords[(nrmBpr >> 1) + 2] & 0x8000) !== 0;
+    if (!(carVelZSigned && !roadVelZSigned)) {
+      errors.push('TAA noMotionBlur entity flag not encoded in velTex.z sign: carSigned=' + carVelZSigned + ', roadSigned=' + roadVelZSigned);
+    }
+    eng3.scene.despawn(carPanel);
+    eng3.scene.despawn(roadPanel);
+    eng3.camera.mode = prevCamMode;
+  }
+
   eng3.step(0.016);
   await dev3.queue.onSubmittedWorkDone();
 

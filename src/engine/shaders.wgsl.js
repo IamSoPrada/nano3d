@@ -614,6 +614,23 @@ fn perspInterpUv(lam1: f32, lam2: f32, invW0: f32, invW1: f32, invW2: f32, uv0: 
   return (uv0 * lam0 * invW0 + uv1 * lam1 * invW1 + uv2 * lam2 * invW2) / max(1e-8, lam0 * invW0 + lam1 * invW1 + lam2 * invW2);
 }
 
+fn evalClearcoatSpec(N: vec3f, V: vec3f, L: vec3f) -> f32 {
+  let nl = max(dot(N, L), 0.0);
+  if (nl <= 0.0) { return 0.0; }
+  let vl = V + L;
+  let vl2 = dot(vl, vl);
+  if (vl2 < 1e-6) { return 0.0; }
+  let H = vl * inverseSqrt(vl2);
+  let nh = clamp(dot(N, H), 0.0, 1.0);
+  let nv = max(dot(N, V), 0.05);
+  let a2 = 0.00022;
+  let d = nh * nh * (a2 - 1.0) + 1.0;
+  let vh1 = clamp(1.0 - clamp(dot(V, H), 0.0, 1.0), 0.0, 1.0);
+  let vh2 = vh1 * vh1;
+  let fc = 0.04 + 0.96 * vh2 * vh2 * vh1;
+  return min((a2 / (3.14159265 * d * d + 1e-7)) * (0.25 / max(nl * nv, 0.025)) * fc * nl, 14.0);
+}
+
 struct ResolveMRT {
   @location(0) color: vec4f,
   @location(1) normal: vec4f,
@@ -720,20 +737,28 @@ fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
   if (frame.csmSplits.w > 1.5) {
     cascadeLayer = select(select(2, 1, viewDist < frame.csmSplits.y), 0, viewDist < frame.csmSplits.x);
   }
-  let nrmPacked = vec4f(encodeNormalOctY(N), roughness, 0.0);
+  let V = (frame.camPosTime.xyz - worldPos) / max(viewDist, 1e-4);
+  let clearcoat = clamp(mat.pbrParams.w, 0.0, 1.0);
+  let nv = clamp(dot(N, V), 0.0, 1.0);
+  let omNv = 1.0 - nv;
+  let omNv2 = omNv * omNv;
+  let ccFresnel = clearcoat * (0.08 + 0.92 * omNv2 * omNv2);
+  let baseCoatScale = 1.0 - ccFresnel * 0.50;
+  let nrmPacked = vec4f(encodeNormalOctY(N), select(roughness, 0.045, clearcoat > 0.05), ccFresnel);
   if (debugMode == 1u) { return ResolveMRT(vec4f(debugHashColor(pair.y * 19u + pair.x * 7u), 1.0), nrmPacked); }
   if (debugMode == 2u) { return ResolveMRT(vec4f(N * 0.5 + 0.5, 1.0), nrmPacked); }
   if (debugMode == 3u) { return ResolveMRT(vec4f(mix(albedo, array<vec3f, 3>(vec3f(1, 0.35, 0.2), vec3f(0.2, 0.9, 0.3), vec3f(0.2, 0.5, 1))[cascadeLayer], 0.45), 1.0), nrmPacked); }
   if (debugMode == 4u) { return ResolveMRT(vec4f(mix(albedo, array<vec3f, 3>(vec3f(0.14, 0.9, 0.38), vec3f(0.98, 0.8, 0.14), vec3f(0.98, 0.32, 0.12))[min(cl.extra.z, 2u)], 0.62), 1.0), nrmPacked); }
-  let V = (frame.camPosTime.xyz - worldPos) / max(viewDist, 1e-4);
   let L = normalize(frame.sunDirInt.xyz);
-  var radiance = evalGgxBrdf(N, V, L, albedo, roughness, metallic) * frame.sunColorAmb.rgb * frame.sunDirInt.w * sampleShadowPcf(worldPos, N, L, cascadeLayer, fragCoord.xy);
+  var sunBrdf = evalGgxBrdf(N, V, L, albedo, roughness, metallic) * baseCoatScale;
+  if (clearcoat > 0.01) { sunBrdf += vec3f(clearcoat * evalClearcoatSpec(N, V, L)); }
+  var radiance = sunBrdf * frame.sunColorAmb.rgb * frame.sunDirInt.w * sampleShadowPcf(worldPos, N, L, cascadeLayer, fragCoord.xy);
   if (clusterData[0].w > 0.5) {
     let span = clusterFroxelSpan(fragCoord.xy, worldPos);
     for (var s = 0u; s < span.x; s++) {
       let ls = sampleClusterLight(clusterUnpackIndex(span.y, s), worldPos);
       if (ls.valid) {
-        radiance += min(evalGgxBrdf(N, V, ls.dir, albedo, roughness, metallic) * ls.radiance, vec3f(24.0));
+        radiance += min(evalGgxBrdf(N, V, ls.dir, albedo, roughness, metallic) * baseCoatScale * ls.radiance, vec3f(24.0));
       }
     }
   } else {
@@ -745,16 +770,18 @@ fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
       let rad = pl.posRadius.w;
       if (dist2 < rad * rad) {
         let dist = sqrt(dist2);
+        let lDir = toLight / max(dist, 1e-4);
         let atten = pow(clamp(1.0 - dist / rad, 0.0, 1.0), 2.0) / (dist2 + 0.15);
-        radiance += evalGgxBrdf(N, V, toLight / max(dist, 1e-4), albedo, roughness, metallic) * pl.colorInt.rgb * pl.colorInt.w * atten;
+        radiance += evalGgxBrdf(N, V, lDir, albedo, roughness, metallic) * baseCoatScale * pl.colorInt.rgb * pl.colorInt.w * atten;
       }
     }
   }
   let skyHemisphere = mix(vec3f(0.11, 0.12, 0.14), vec3f(0.32, 0.42, 0.58), N.y * 0.5 + 0.5);
   let F0 = mix(vec3f(0.04), albedo, metallic);
-  let fresnelAmb = F0 + (max(vec3f(1.0 - roughness), F0) - F0) * pow(1.0 - max(dot(N, V), 0.0), 5.0);
-  let iblSpec = fresnelAmb * mix(evalProceduralSky(reflect(-V, N)), skyHemisphere, roughness * roughness) * (1.0 - roughness * 0.55);
-  radiance += ((vec3f(1.0) - fresnelAmb) * (1.0 - metallic) * albedo * skyHemisphere + iblSpec) * ao * frame.sunColorAmb.w + emissive;
+  let fresnelAmb = F0 + (max(vec3f(1.0 - roughness), F0) - F0) * (omNv2 * omNv2 * omNv);
+  let reflSky = evalProceduralSky(reflect(-V, N));
+  let iblSpec = fresnelAmb * mix(reflSky, skyHemisphere, roughness * roughness) * (1.0 - roughness * 0.55) * baseCoatScale + reflSky * (ccFresnel * 0.55);
+  radiance += ((vec3f(1.0) - fresnelAmb) * (1.0 - metallic) * albedo * skyHemisphere * baseCoatScale + iblSpec) * ao * frame.sunColorAmb.w + emissive;
   let fogT = select(clamp((viewDist - 135.0) / 400.0, 0.0, 0.85), 0.0, (modeFlags & 64u) != 0u);
   radiance = mix(radiance, evalProceduralSky(-V), fogT * fogT);
   // HDR alpha: diffuse albedo luminance after fog, read by the GI pass
