@@ -412,6 +412,68 @@ const IN_PAGE_AUDIT = `(async () => {
   for (let i = 0; i < 40; i++) eng3.step(0.1); // the particles burn out
   expectAlpha('impostor', await hdrCentre(), 0.3);
   if (!(await impostorCount(imp3, dev3))) errors.push('HDR alpha: the impostor was not drawn');
+
+  // Stage 1: PostFX tonemaps once at internal resolution before FXAA (with GPU timestamp on pass 2), single-pass when fxaa=false
+  eng3.renderer.setRenderScale(0.5);
+  const pfx3 = await eng3.use(new mod.PostFXPlugin({ fxaa: true, gtao: false, contactShadows: false, bloom: false }));
+  if (!pfx3.toneTex || pfx3.toneTex.width !== eng3.renderer.renderW || pfx3.toneTex.height !== eng3.renderer.renderH) {
+    errors.push('PostFX toneTex missing or not internal renderW x renderH');
+  } else {
+    const recPasses = (fxaa) => {
+      pfx3.fxaa = fxaa;
+      const passes = [], enc = dev3.createCommandEncoder(), orig = enc.beginRenderPass.bind(enc);
+      enc.beginRenderPass = (desc) => { passes.push(desc); return orig(desc); };
+      const sw = eng3.renderer.context.getCurrentTexture().createView();
+      const qs = eng3.renderer._querySet || { fake: true };
+      pfx3.onPostProcess(enc, eng3.renderer.hdrTex, eng3.renderer.depthTex, sw, eng3.camera, qs === eng3.renderer._querySet ? qs : null);
+      dev3.queue.submit([enc.finish()]);
+      return passes;
+    };
+    const pOn = recPasses(true), pOff = recPasses(false);
+    if (pOn.length !== 2) errors.push('PostFX fxaa=true expected 2 render passes, got ' + pOn.length);
+    else if (eng3.renderer._querySet && (pOn[0].timestampWrites || pOn[1].timestampWrites?.endOfPassWriteIndex !== 1)) {
+      errors.push('PostFX fxaa=true must record endOfPassWriteIndex=1 on pass 2 only');
+    }
+    if (pOff.length !== 1) errors.push('PostFX fxaa=false expected 1 render pass, got ' + pOff.length);
+    else if (eng3.renderer._querySet && pOff[0].timestampWrites?.endOfPassWriteIndex !== 1) {
+      errors.push('PostFX fxaa=false must record endOfPassWriteIndex=1 on its single pass');
+    }
+    const probe3 = document.createElement('canvas'); probe3.width = 16; probe3.height = 12;
+    const ctx3 = probe3.getContext('2d', { willReadFrequently: true });
+    const samplePfx = (fxaa) => { pfx3.fxaa = fxaa; eng3.step(0.016); ctx3.drawImage(c3, 0, 0, 16, 12); return ctx3.getImageData(8, 6, 1, 1).data; };
+    const pxOn = samplePfx(true), pxOff = samplePfx(false);
+    if (pxOff[0] < 20 || Math.abs(pxOn[0] - pxOff[0]) > 3) {
+      errors.push('PostFX fxaa=true vs false pixel mismatch: ' + pxOn[0] + ' vs ' + pxOff[0]);
+    }
+  }
+
+  // Stage 1b: OceanWaterPlugin uses hardware read-only depthStencilAttachment and skips render pass when no water is in view
+  const { OceanWaterPlugin } = await import('/examples/open-world-racing/ocean-water.js');
+  const ocean = await eng3.use(new OceanWaterPlugin('sunset'));
+  const countOceanPasses = (pos, tgt, far) => {
+    eng3.camera.far = far;
+    eng3.camera.position.set(pos);
+    eng3.camera.target.set(tgt);
+    eng3.camera.updateMatrices();
+    const passes = [], enc = dev3.createCommandEncoder(), orig = enc.beginRenderPass.bind(enc);
+    enc.beginRenderPass = (desc) => { passes.push(desc); return orig(desc); };
+    ocean.onAfterOpaque(enc, eng3.renderer.hdrTex.createView(), eng3.renderer.depthTex, eng3.scene, eng3.camera, 0.016);
+    dev3.queue.submit([enc.finish()]);
+    return passes;
+  };
+  if (countOceanPasses([0, 10, 0], [0, 30, -1], 500).length !== 0) {
+    errors.push('OceanWaterPlugin drew water when camera looked straight up into sky');
+  }
+  if (countOceanPasses([60, 8, 272], [60, 2, 272], 25).length !== 0) {
+    errors.push('OceanWaterPlugin drew water when camera looked down at dry inland downtown road');
+  }
+  const coastPasses = countOceanPasses([380, 6, 40], [520, 0, 40], 1650);
+  if (coastPasses.length !== 1 || !coastPasses[0].depthStencilAttachment?.depthReadOnly) {
+    errors.push('OceanWaterPlugin coastal view expected 1 render pass with depthReadOnly=true');
+  }
+  eng3.step(0.016);
+  await dev3.queue.onSubmittedWorkDone();
+
   eng3.dispose();
 
   return { skipped: false, errors, lostFiredOnDispose, shadersChecked: compShaders.length + 14 };

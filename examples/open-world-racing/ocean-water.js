@@ -9,8 +9,10 @@
  * - 5-wave multi-directional physical Gerstner displacement (34m, 21m, 13m, 7.5m, 4.2m) with exact
  *   analytical tangent/bitangent/normal + shore amplitude damping (laps beaches without flooding coastal
  *   highways at y >= 2.2m) + distance-adaptive dual-layer crossing quintic-gradient capillary ripples.
- * - Zero WebGPU depth-attachment hazard: omits `depthStencilAttachment` and reads `this.r.depthTex`
- *   directly via `textureLoad` for exact Reverse-Z occlusion AND `invViewProj` seabed depth reconstruction.
+ * - Hardware Reverse-Z early-Z occlusion (`depthCompare: 'greater'`, `depthWriteEnabled: false`,
+ *   `depthReadOnly: true` attachment): rejects occluded water before fragment shading while reading
+ *   `this.r.depthTex` via `textureLoad` in the same pass with zero WebGPU depth hazard, plus frustum
+ *   water-patch culling to skip the pass completely when no water is in view.
  * - Triple-A optical shading: Beer-Lambert RGB depth absorption & sunlit turquoise shallows with subtle
  *   underwater caustics, animated shoreline breaking surf & lacy Worley/FBM seafoam, wave-crest subsurface
  *   scattering & offshore whitecaps, Schlick Fresnel reflections matching `SKY_PRESETS` (sunset/night/noon),
@@ -18,6 +20,7 @@
  *   perspective dissolve with zero hard cutoff seam.
  */
 import { SKY_PRESETS } from './sky-atmosphere.js';
+import { getTerrainHeight, WORLD_HALF } from './world-data.mjs';
 
 export const WATER_LEVEL = 0.0;
 
@@ -384,13 +387,10 @@ fn gSmithSchlick(NdotV: f32, NdotL: f32, roughness: f32) -> f32 {
 
 @fragment
 fn ocean_fs(inp: OceanVOut) -> @location(0) vec4f {
-  // 1. Exact Reverse-Z occlusion test + seabed depth reconstruction (NO depth attachment!)
+  // 1. Hardware Reverse-Z early-Z rejects occluded water; read read-only depthTex for seabed depth reconstruction
   let dDim = vec2i(textureDimensions(depthTex));
   let px = clamp(vec2i(inp.pos.xy), vec2i(0), dDim - vec2i(1));
   let sceneZ = textureLoad(depthTex, vec2u(px), 0);
-
-  // Reverse-Z: near = 1.0, far = 0.0 (sky = 0.0). Water is visible iff closer than scene.
-  if (inp.pos.z <= sceneZ) { discard; }
 
   let screenUV = inp.pos.xy / vec2f(dDim);
   let hasSeabed = sceneZ > 1e-5;
@@ -642,6 +642,46 @@ function buildConcentricOceanMesh(gridN = 184, maxRadius = 1560) {
   return { positions, indices };
 }
 
+/**
+ * Builds conservative world-space AABBs `[minX, minY, minZ, maxX, maxY, maxZ]` for all regions
+ * that can expose water (`terrainHeight <= WATER_LEVEL + 1.35` or open ocean outside the island).
+ */
+function buildWaterPatchBounds(maxRadius = 1560) {
+  const y0 = WATER_LEVEL - 0.75, y1 = WATER_LEVEL + 0.75;
+  const edge = WORLD_HALF - 30, lim = maxRadius + 5;
+  const boxes = [
+    -lim, y0, -lim,  lim, y1, -edge,
+    -lim, y0,  edge, lim, y1,  lim,
+    -lim, y0, -edge, -edge, y1, edge,
+    edge, y0, -edge,  lim, y1, edge,
+  ];
+  const N = 32, step = (edge * 2) / N;
+  for (let iz = 0; iz < N; iz++) {
+    const z0 = -edge + iz * step, z1 = z0 + step;
+    for (let ix = 0; ix < N; ix++) {
+      const x0 = -edge + ix * step, x1 = x0 + step;
+      let wet = false;
+      for (let sz = 0; sz <= 3 && !wet; sz++) {
+        const z = z0 + (sz / 3) * step;
+        for (let sx = 0; sx <= 3; sx++) {
+          if (getTerrainHeight(x0 + (sx / 3) * step, z) <= WATER_LEVEL + 1.35) { wet = true; break; }
+        }
+      }
+      if (wet) boxes.push(x0 - 3, y0, z0 - 3, x1 + 3, y1, z1 + 3);
+    }
+  }
+  return new Float32Array(boxes);
+}
+
+function boxInFrustum(planes, x0, y0, z0, x1, y1, z1) {
+  for (let p = 0; p < 24; p += 4) {
+    const nx = planes[p], ny = planes[p + 1], nz = planes[p + 2], d = planes[p + 3];
+    const px = nx >= 0 ? x1 : x0, py = ny >= 0 ? y1 : y0, pz = nz >= 0 ? z1 : z0;
+    if (nx * px + ny * py + nz * pz + d < 0) return false;
+  }
+  return true;
+}
+
 export class OceanWaterPlugin {
   constructor(preset = 'sunset') {
     this.enabled = true;
@@ -677,9 +717,10 @@ export class OceanWaterPlugin {
     const d = this.r.device;
     const U = GPUBufferUsage;
 
-    // 1. Concentric shoreline-dense ocean mesh buffers (1 draw call)
+    // 1. Concentric shoreline-dense ocean mesh buffers (1 draw call) + frustum water-patch AABBs
     const { positions, indices } = buildConcentricOceanMesh(184, 1560);
     this.indexCount = indices.length;
+    this._waterPatches = buildWaterPatchBounds(1560);
 
     this.vbo = d.createBuffer({ size: positions.byteLength, usage: U.VERTEX | U.COPY_DST });
     this.ibo = d.createBuffer({ size: indices.byteLength, usage: U.INDEX | U.COPY_DST });
@@ -697,7 +738,7 @@ export class OceanWaterPlugin {
       throw new Error(`WGSL [oceanWater]: ${errs.map((e) => `L${e.lineNum}:${e.linePos} ${e.message}`).join(' | ')}`);
     }
 
-    // 3. Build SDR + HDR alpha-blended pipelines (NO depthStencil attachment — depth read via textureLoad!)
+    // 3. Build SDR + HDR alpha-blended pipelines with Reverse-Z read-only hardware early-Z test
     const mkPipe = (format) => d.createRenderPipelineAsync({
       layout: 'auto',
       vertex: {
@@ -721,6 +762,7 @@ export class OceanWaterPlugin {
         }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none', frontFace: 'ccw' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'greater' },
     });
 
     [this.pSdr, this.pHdr] = await Promise.all([mkPipe(this.r.format), mkPipe('rgba16float')]);
@@ -729,7 +771,8 @@ export class OceanWaterPlugin {
 
   onResize() {
     if (!this.pHdr || !this.r.depthTex) return;
-    const entries = [[0, this.r.frameUbo], [1, this.ubo], [2, this.r.depthTex.createView()]];
+    this.depthView = this.r.depthTex.createView();
+    const entries = [[0, this.r.frameUbo], [1, this.ubo], [2, this.depthView]];
     this.bgSdr = this.r._bg(this.pSdr, 0, entries);
     this.bgHdr = this.r._bg(this.pHdr, 0, entries);
   }
@@ -741,17 +784,31 @@ export class OceanWaterPlugin {
     }
   }
 
-  onAfterOpaque(enc, targetView) {
+  _hasVisibleWater(planes) {
+    if (!planes || !this._waterPatches) return true;
+    if (!boxInFrustum(planes, -1565, WATER_LEVEL - 0.75, -1565, 1565, WATER_LEVEL + 0.75, 1565)) return false;
+    const b = this._waterPatches;
+    for (let i = 0; i < b.length; i += 6) {
+      if (boxInFrustum(planes, b[i], b[i + 1], b[i + 2], b[i + 3], b[i + 4], b[i + 5])) return true;
+    }
+    return false;
+  }
+
+  onAfterOpaque(enc, targetView, _depthTex, _scene, camera) {
     if (!this.enabled) return;
     if (!this.bgHdr) this.onResize();
-    if (!this.bgHdr) return;
+    if (!this.bgHdr || !this.depthView) return;
     // Skip in non-PBR debug visualizations (LOD heatmap, cluster IDs, normals, CSM cascades)
     if (this.r.debugMode !== 0 && this.r.debugMode !== 5) return;
+    if (!this.r.hdrMode && (this.r.renderW !== this.r.width || this.r.renderH !== this.r.height)) return;
+    const planes = camera?.frustumPlanes || this.r._frameF32.subarray(100, 124);
+    if (!this._hasVisibleWater(planes)) return;
 
     const pipe = this.r.hdrMode ? this.pHdr : this.pSdr;
     const bg = this.r.hdrMode ? this.bgHdr : this.bgSdr;
     const rp = enc.beginRenderPass({
       colorAttachments: [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
+      depthStencilAttachment: { view: this.depthView, depthReadOnly: true },
     });
     rp.setPipeline(pipe);
     rp.setBindGroup(0, bg);

@@ -4,7 +4,8 @@
  * - Runs half-res Horizon-Based GTAO + 5-step Screen-Space Contact Shadows directly from Reverse-Z depth32float
  *   with edge-preserving bilateral blur (zero extra G-Buffer bandwidth!).
  * - 4-level Dual-Kawase HDR Bloom extracts emissive & specular highlights (> threshold) with zero aliasing.
- * - Final Composite combines HDR * GTAO * ContactShadow + Bloom -> AgX / ACES Tonemapping + Luma-Adaptive FXAA.
+ * - Final Composite tonemaps HDR * GTAO * ContactShadow + Bloom -> AgX / ACES once at internal resolution,
+ *   followed by Luma-Adaptive FXAA to the swapchain (or a single pass when FXAA is disabled).
  */
 
 const SHADER_GTAO = /* wgsl */ `
@@ -275,31 +276,52 @@ fn sampleTone(uv: vec2f) -> vec3f {
 
 @fragment
 fn comp_fs(inp: CompOut) -> @location(0) vec4f {
-  let dim = vec2f(textureDimensions(hdrTex));
-  let inv = 1.0 / dim;
-  let uv = inp.uv;
-  let cM = sampleTone(uv);
-  if (post.misc.y < 0.5) { return vec4f(cM, 1.0); }
+  return vec4f(sampleTone(inp.uv), 1.0);
+}
 
-  // Lightweight 5-tap FXAA edge anti-aliasing
-  let cNW = sampleTone(uv + vec2f(-inv.x, -inv.y));
-  let cNE = sampleTone(uv + vec2f( inv.x, -inv.y));
-  let cSW = sampleTone(uv + vec2f(-inv.x,  inv.y));
-  let cSE = sampleTone(uv + vec2f( inv.x,  inv.y));
-  let lM = luma(cM);
-  let lNW = luma(cNW); let lNE = luma(cNE); let lSW = luma(cSW); let lSE = luma(cSE);
-  let lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
-  let lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
-  if (lMax - lMin < max(0.04, lMax * 0.12)) { return vec4f(cM, 1.0); }
+@fragment
+fn tone_fs(inp: CompOut) -> @location(0) vec4f {
+  let c = sampleTone(inp.uv);
+  return vec4f(c, luma(c));
+}
+`;
+
+const SHADER_AA = /* wgsl */ `
+@group(0) @binding(0) var toneTex: texture_2d<f32>;
+@group(0) @binding(1) var linSamp: sampler;
+
+struct AAOut {
+  @builtin(position) pos: vec4f,
+  @location(0) uv: vec2f,
+}
+
+@vertex
+fn aa_vs(@builtin(vertex_index) vi: u32) -> AAOut {
+  let xy = vec2f(f32(i32(vi & 1u) * 4 - 1), f32(i32(vi >> 1u) * 4 - 1));
+  return AAOut(vec4f(xy, 0.0, 1.0), vec2f(xy.x * 0.5 + 0.5, 0.5 - xy.y * 0.5));
+}
+
+fn sampleAA(uv: vec2f) -> vec4f { return textureSampleLevel(toneTex, linSamp, uv, 0.0); }
+
+@fragment
+fn aa_fs(inp: AAOut) -> @location(0) vec4f {
+  let inv = 1.0 / vec2f(textureDimensions(toneTex));
+  let uv = inp.uv;
+  let cM = sampleAA(uv);
+  let lNW = sampleAA(uv - inv).a;
+  let lNE = sampleAA(uv + vec2f(inv.x, -inv.y)).a;
+  let lSW = sampleAA(uv + vec2f(-inv.x, inv.y)).a;
+  let lSE = sampleAA(uv + inv).a;
+  let lMin = min(cM.a, min(min(lNW, lNE), min(lSW, lSE)));
+  let lMax = max(cM.a, max(max(lNW, lNE), max(lSW, lSE)));
+  if (lMax - lMin < max(0.04, lMax * 0.12)) { return vec4f(cM.rgb, 1.0); }
 
   let dir = vec2f(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
   let dirRed = max((lNW + lNE + lSW + lSE) * 0.03125, 1.0 / 128.0);
-  let rcp = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirRed);
-  let step = clamp(dir * rcp, vec2f(-4.0), vec2f(4.0)) * inv;
-  let cA = 0.5 * (sampleTone(uv + step * (1.0 / 6.0)) + sampleTone(uv - step * (1.0 / 6.0)));
-  let cB = cA * 0.5 + 0.25 * (sampleTone(uv + step * 0.5) + sampleTone(uv - step * 0.5));
-  let lB = luma(cB);
-  return vec4f(select(cB, cA, lB < lMin || lB > lMax), 1.0);
+  let st = clamp(dir / (min(abs(dir.x), abs(dir.y)) + dirRed), vec2f(-4.0), vec2f(4.0)) * inv;
+  let cA = 0.5 * (sampleAA(uv + st * (1.0 / 6.0)) + sampleAA(uv - st * (1.0 / 6.0)));
+  let cB = cA * 0.5 + 0.25 * (sampleAA(uv + st * 0.5) + sampleAA(uv - st * 0.5));
+  return vec4f(select(cB.rgb, cA.rgb, cB.a < lMin || cB.a > lMax), 1.0);
 }
 `;
 
@@ -340,15 +362,16 @@ export class PostFXPlugin {
       if (errs.length) throw new Error(`WGSL [${label}]: ` + errs.map((e) => `L${e.lineNum}:${e.linePos} ${e.message}`).join(' | '));
       return m;
     };
-    const [mAO, mBlur, mDown, mUp, mComp] = await Promise.all([
+    const [mAO, mBlur, mDown, mUp, mComp, mAA] = await Promise.all([
       mkMod('gtao', SHADER_GTAO),
       mkMod('aoBlur', SHADER_AO_BLUR),
       mkMod('bloomDown', SHADER_BLOOM_DOWN),
       mkMod('bloomUp', SHADER_BLOOM_UP),
       mkMod('postComp', SHADER_COMPOSITE),
+      mkMod('postAA', SHADER_AA),
     ]);
 
-    [this.pAO, this.pBlur, this.pDown, this.pUp, this.pComp] = await Promise.all([
+    [this.pAO, this.pBlur, this.pDown, this.pUp, this.pComp, this.pTone, this.pAA] = await Promise.all([
       d.createComputePipelineAsync({ layout: 'auto', compute: { module: mAO, entryPoint: 'gtao_cs' } }),
       d.createComputePipelineAsync({ layout: 'auto', compute: { module: mBlur, entryPoint: 'ao_blur_cs' } }),
       d.createComputePipelineAsync({ layout: 'auto', compute: { module: mDown, entryPoint: 'bloom_down_cs' } }),
@@ -357,6 +380,18 @@ export class PostFXPlugin {
         layout: 'auto',
         vertex: { module: mComp, entryPoint: 'comp_vs' },
         fragment: { module: mComp, entryPoint: 'comp_fs', targets: [{ format: this.r.format }] },
+        primitive: { topology: 'triangle-list' },
+      }),
+      d.createRenderPipelineAsync({
+        layout: 'auto',
+        vertex: { module: mComp, entryPoint: 'comp_vs' },
+        fragment: { module: mComp, entryPoint: 'tone_fs', targets: [{ format: 'rgba8unorm' }] },
+        primitive: { topology: 'triangle-list' },
+      }),
+      d.createRenderPipelineAsync({
+        layout: 'auto',
+        vertex: { module: mAA, entryPoint: 'aa_vs' },
+        fragment: { module: mAA, entryPoint: 'aa_fs', targets: [{ format: this.r.format }] },
         primitive: { topology: 'triangle-list' },
       }),
     ]);
@@ -385,7 +420,7 @@ export class PostFXPlugin {
   }
 
   onResize(rw, rh) {
-    this.aoTex?.destroy(); this.aoBlurTex?.destroy();
+    this.aoTex?.destroy(); this.aoBlurTex?.destroy(); this.toneTex?.destroy();
     for (const t of this._bloomDownTex) t.destroy();
     for (const t of this._bloomUpTex) t.destroy();
     this._bloomDownTex = []; this._bloomUpTex = [];
@@ -396,6 +431,12 @@ export class PostFXPlugin {
     this.aoH = Math.max(2, rh >> 1);
     this.aoTex = d.createTexture({ size: [this.aoW, this.aoH], format: 'rgba8unorm', usage: u });
     this.aoBlurTex = d.createTexture({ size: [this.aoW, this.aoH], format: 'rgba8unorm', usage: u });
+    this.toneTex = d.createTexture({
+      size: [rw, rh],
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.toneView = this.toneTex.createView();
 
     // 4-level Dual-Kawase bloom pyramid
     let bw = this.aoW, bh = this.aoH;
@@ -431,10 +472,13 @@ export class PostFXPlugin {
         ]),
       });
     }
-    this.bgComp = this.r._bg(this.pComp, 0, [
+    const compEntries = [
       [0, this.postUbo], [1, this.r.hdrTex.createView()],
       [2, this.aoBlurTex.createView()], [3, this._bloomUpTex[0].createView()], [4, this.linSamp],
-    ]);
+    ];
+    this.bgComp = this.r._bg(this.pComp, 0, compEntries);
+    this.bgTone = this.r._bg(this.pTone, 0, compEntries);
+    this.bgAA = this.r._bg(this.pAA, 0, [[0, this.toneView], [1, this.linSamp]]);
   }
 
   onBeforeRender() { this._writeParams(); }
@@ -466,19 +510,39 @@ export class PostFXPlugin {
     }
     cp.end();
 
-    // 2. Final HDR -> AgX/ACES + FXAA Composite to Swapchain
-    const rp = enc.beginRenderPass({
-      colorAttachments: [{ view: swapView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
-      ...(timestampQuerySet ? { timestampWrites: { querySet: timestampQuerySet, endOfPassWriteIndex: 1 } } : {}),
-    });
-    rp.setPipeline(this.pComp);
-    rp.setBindGroup(0, this.bgComp);
-    rp.draw(3);
-    rp.end();
+    // 2. Final HDR -> AgX/ACES Tonemap (once at internal resolution) + FXAA to Swapchain
+    const ts = timestampQuerySet ? { timestampWrites: { querySet: timestampQuerySet, endOfPassWriteIndex: 1 } } : {};
+    if (this.fxaa) {
+      const tp = enc.beginRenderPass({
+        colorAttachments: [{ view: this.toneView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
+      });
+      tp.setPipeline(this.pTone);
+      tp.setBindGroup(0, this.bgTone);
+      tp.draw(3);
+      tp.end();
+
+      const rp = enc.beginRenderPass({
+        colorAttachments: [{ view: swapView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
+        ...ts,
+      });
+      rp.setPipeline(this.pAA);
+      rp.setBindGroup(0, this.bgAA);
+      rp.draw(3);
+      rp.end();
+    } else {
+      const rp = enc.beginRenderPass({
+        colorAttachments: [{ view: swapView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
+        ...ts,
+      });
+      rp.setPipeline(this.pComp);
+      rp.setBindGroup(0, this.bgComp);
+      rp.draw(3);
+      rp.end();
+    }
   }
 
   dispose() {
-    this.aoTex?.destroy(); this.aoBlurTex?.destroy();
+    this.aoTex?.destroy(); this.aoBlurTex?.destroy(); this.toneTex?.destroy();
     for (const t of this._bloomDownTex) t.destroy();
     for (const t of this._bloomUpTex) t.destroy();
     this.postUbo?.destroy(); this.bloomCfgFirst?.destroy(); this.bloomCfgNext?.destroy();

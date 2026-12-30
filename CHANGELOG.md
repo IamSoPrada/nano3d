@@ -4,6 +4,11 @@ All notable changes to **Nano3D** (`@iamsopradayou/nano3d`) are documented in th
 
 > **License:** Proprietary Commercial License (All Rights Reserved) © 2026 Tarasevich Rustem. See [LICENSE](./LICENSE).
 
+## [Unreleased]
+
+### Performance
+- **`PostFXPlugin` (`src/modules/postfx.js`, `+0.12 KB` gzip Modern Pack, `+0.00 KB` Core):** Separated internal-resolution AgX/ACES tonemapping (`tone_fs` -> `rgba8unorm` with luma in alpha) from swapchain FXAA (`aa_fs`) when `fxaa` is enabled, avoiding 5–9 redundant AO/bloom/tonemap evaluations per canvas pixel and keeping the closing GPU timestamp query on the final pass (single-pass path preserved when `fxaa: false`). Combined with read-only hardware early-Z (`depthCompare: 'greater'`, `depthReadOnly: true`) and frustum water-patch culling in `OceanWaterPlugin`, GPU frame time at 3200×1800 (1600×900 internal) on Apple M1 Pro dropped from `12.08 ms -> 8.42 ms` (`-3.66 ms`) in `city_night` and `16.65 ms -> 12.45 ms` (`-4.20 ms`) in `alpine`.
+
 ## [1.1.4] - 2026-12-30
 
 ### Added
