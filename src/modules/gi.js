@@ -15,9 +15,10 @@ struct FrameUniforms {
   camPosTime: vec4f, screenParams: vec4f, sunDirInt: vec4f, sunColorAmb: vec4f, counts: vec4u, hizInfo: vec4u,
 }
 struct GIParams {
-  cfg: vec4f,   // x=radiusWorld, y=intensity, z=multiBounce, w=temporalAlpha
-  extra: vec4f, // x=frameIdx, y=enabled, z=maxBounceLum, w=fastMode
-  dims: vec4f,  // x=giW, y=giH, z=prevGiW, w=prevGiH
+  cfg: vec4f,      // x=radiusWorld, y=intensity, z=multiBounce, w=temporalAlpha
+  extra: vec4f,    // x=frameIdx, y=enabled, z=maxBounceLum, w=fastMode
+  dims: vec4f,     // x=giW, y=giH, z=prevGiW, w=prevGiH
+  prevVP: mat4x4f, // unjittered previous viewProj (immune to TAA Halton jitter)
 }
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -194,9 +195,9 @@ fn gi_trace_cs(@builtin(global_invocation_id) gid: vec3u) {
     curGi *= min(direct.a * tint, vec3f(0.95));
   }
 
-  // Temporal reprojection with Reverse-Z depth validation (turns 8 rays into ~40+ noise-free rays!)
+  // Temporal reprojection with unjittered prevVP + Reverse-Z depth validation (turns 8 rays into ~40+ noise-free rays!)
   if (gi.extra.x > 0.5 && gi.cfg.w > 0.01) {
-    let prevClip = frame.prevViewProj * vec4f(posC, 1.0);
+    let prevClip = gi.prevVP * vec4f(posC, 1.0);
     if (prevClip.w > 0.1) {
       let pNdc = prevClip.xyz / prevClip.w;
       let pUV = vec2f(pNdc.x * 0.5 + 0.5, 0.5 - pNdc.y * 0.5);
@@ -261,7 +262,7 @@ struct FrameUniforms {
   csmViewProj: array<mat4x4f, 3>, csmSplits: vec4f, frustumPlanes: array<vec4f, 6>,
   camPosTime: vec4f, screenParams: vec4f, sunDirInt: vec4f, sunColorAmb: vec4f, counts: vec4u, hizInfo: vec4u,
 }
-struct GIParams { cfg: vec4f, extra: vec4f, dims: vec4f }
+struct GIParams { cfg: vec4f, extra: vec4f, dims: vec4f, prevVP: mat4x4f }
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> gi: GIParams;
@@ -310,7 +311,7 @@ export class GIPlugin {
     this.maxBounceLum = opts.maxBounceLum ?? 4.8;
     this.fastMode = !!opts.fastMode;
     this._frame = 0;
-    this._uboF32 = new Float32Array(12);
+    this._uboF32 = new Float32Array(28);
     this._prevGiW = 0;
     this._prevGiH = 0;
     this._lastStepKey = '';
@@ -324,7 +325,7 @@ export class GIPlugin {
     this.r = engine.renderer;
     const d = this.r.device;
     const U = GPUBufferUsage;
-    this.giUbo = d.createBuffer({ size: 48, usage: U.UNIFORM | U.COPY_DST });
+    this.giUbo = d.createBuffer({ size: 112, usage: U.UNIFORM | U.COPY_DST });
     this._step1Ubo = d.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST });
     this._step2Ubo = d.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST });
     d.queue.writeBuffer(this._step1Ubo, 0, new Uint32Array([1, 0, 0, 0]));
@@ -411,6 +412,7 @@ export class GIPlugin {
     f[0] = this.radius; f[1] = this.intensity; f[2] = this.multiBounce; f[3] = this.temporalAlpha;
     f[4] = this._frame; f[5] = this.enabled ? 1 : 0; f[6] = this.maxBounceLum; f[7] = this.fastMode ? 1 : 0;
     f[8] = this.giW; f[9] = this.giH; f[10] = pw; f[11] = ph;
+    f.set(this.r.prevUnjitViewProj, 12);
     const q = this.r.device.queue;
     q.writeBuffer(this.giUbo, 0, f);
     const sKey = `${this.giW}x${this.giH}`;

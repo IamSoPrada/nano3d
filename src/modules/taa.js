@@ -1,0 +1,730 @@
+/**
+ * Nano3D Module: Temporal Anti-Aliasing & Temporal Super-Resolution Upscaler (`@iamsopradayou/nano3d/taa`).
+ *
+ * - 16-phase centered Halton(2, 3) subpixel projection jitter (separates jittered Hi-Z `frame.prevViewProj`
+ *   from unjittered camera & entity reprojection matrices).
+ * - Viewport-scoped mesh-depth capture (`onAfterResolve`) + hybrid per-pixel motion vectors with 5-tap
+ *   closest-depth velocity dilation at internal resolution (`[renderW, renderH]`): exact rigid/affine entity
+ *   motion from `visTex` + `prevInstanceBuf` guarded by `meshDepthTex == depthTex` (so terrain, grass, and
+ *   impostors drawn over background meshes never inherit stale mesh velocity), camera reprojection elsewhere,
+ *   and reduced history weight on skinned meshes and OIT transparency (`TransparentPlugin.revealTex`).
+ * - Single-pass MRT full-canvas TSR history & display resolve: 5-tap bicubic Catmull-Rom history fetch,
+ *   single-AO + discrete `textureLoad` 3x3 Karis-weighted YCoCg variance/cross-box clamping, subpixel kernel
+ *   weighting, and fused linear HDR history + Bloom + AgX/ACES swapchain output (eliminating a 46 MB full-canvas
+ *   DRAM round-trip).
+ * - Automatic history reset on camera teleports, camera cuts, time-of-day / sun jumps, and canvas resizes.
+ */
+
+function halton(index, base) {
+  let result = 0;
+  let f = 1 / base;
+  let i = index;
+  while (i > 0) {
+    result += f * (i % base);
+    i = Math.floor(i / base);
+    f /= base;
+  }
+  return result;
+}
+
+const HALTON_16 = Array.from({ length: 16 }, (_, i) => [
+  halton(i + 1, 2) - 0.5,
+  halton(i + 1, 3) - 0.5,
+]);
+// Center the 16-sample sequence to zero mean so average projection center never drifts by ~0.03 px
+{
+  let sx = 0, sy = 0;
+  for (const [x, y] of HALTON_16) { sx += x; sy += y; }
+  sx /= 16; sy /= 16;
+  for (const p of HALTON_16) {
+    p[0] = Math.max(-0.5, Math.min(0.5, p[0] - sx));
+    p[1] = Math.max(-0.5, Math.min(0.5, p[1] - sy));
+  }
+}
+
+const SHADER_MESH_DEPTH = /* wgsl */ `
+@group(0) @binding(0) var depthTex: texture_depth_2d;
+@group(0) @binding(1) var outMeshDepth: texture_storage_2d<r32float, write>;
+@group(0) @binding(2) var<uniform> mdDims: vec4u;
+
+@compute @workgroup_size(8, 8)
+fn md_cs(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= mdDims.x || gid.y >= mdDims.y) { return; }
+  textureStore(outMeshDepth, gid.xy, vec4f(textureLoad(depthTex, gid.xy, 0), 0.0, 0.0, 0.0));
+}
+`;
+
+const SHADER_TAA_VEL = /* wgsl */ `
+struct FrameUniforms {
+  viewProj: mat4x4f, prevViewProj: mat4x4f, invViewProj: mat4x4f,
+  csmViewProj: array<mat4x4f, 3>, csmSplits: vec4f, frustumPlanes: array<vec4f, 6>,
+  camPosTime: vec4f, screenParams: vec4f, sunDirInt: vec4f, sunColorAmb: vec4f, counts: vec4u, hizInfo: vec4u,
+}
+struct InstanceData { model: mat4x4f, info: vec4u }
+struct TAAParams {
+  unjitVP: mat4x4f,
+  prevUnjitVP: mat4x4f,
+  dims: vec4f,     // x=rw, y=rh, z=outW, w=outH
+  jitter: vec4f,   // x=jitUvX, y=jitUvY, z=resetFlag, w=tonemapMode (0=AgX, 1=ACES)
+  weights: vec4f,  // x=historyWeight, y=skinnedWeight, z=hasOitReveal, w=exposure
+  aoCfg: vec4f,    // x=enableGTAO, y=enableContact, z=aoW, w=aoH
+  bloomCfg: vec4f, // x=bloomIntensity, y=bloomW, z=bloomH, w=0
+  cnts: vec4u,     // x=prevEntityCount, y=frameIdx, z=0, w=0
+}
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<uniform> taa: TAAParams;
+@group(0) @binding(2) var depthTex: texture_depth_2d;
+@group(0) @binding(3) var meshDepthTex: texture_2d<f32>;
+@group(0) @binding(4) var visTex: texture_2d<u32>;
+@group(0) @binding(5) var revealTex: texture_2d<f32>;
+@group(0) @binding(6) var<storage, read> drawQueue: array<vec2u>;
+@group(0) @binding(7) var<storage, read> instances: array<InstanceData>;
+@group(0) @binding(8) var<storage, read> prevInstances: array<InstanceData>;
+@group(0) @binding(9) var outVel: texture_storage_2d<rgba16float, write>;
+
+@compute @workgroup_size(8, 8)
+fn vel_cs(@builtin(global_invocation_id) gid: vec3u) {
+  let rDim = vec2u(taa.dims.xy);
+  if (gid.x >= rDim.x || gid.y >= rDim.y) { return; }
+
+  // 5-tap X-footprint closest-depth dilation at internal resolution (Reverse-Z: larger z is closer)
+  let ip = vec2i(gid.xy);
+  let rMax = vec2i(rDim) - vec2i(1);
+  var bestIp = ip;
+  var bestZ = textureLoad(depthTex, ip, 0);
+  let q0 = clamp(ip + vec2i(-1, -1), vec2i(0), rMax);
+  let z0 = textureLoad(depthTex, q0, 0);
+  if (z0 > bestZ) { bestZ = z0; bestIp = q0; }
+  let q1 = clamp(ip + vec2i(1, -1), vec2i(0), rMax);
+  let z1 = textureLoad(depthTex, q1, 0);
+  if (z1 > bestZ) { bestZ = z1; bestIp = q1; }
+  let q2 = clamp(ip + vec2i(-1, 1), vec2i(0), rMax);
+  let z2 = textureLoad(depthTex, q2, 0);
+  if (z2 > bestZ) { bestZ = z2; bestIp = q2; }
+  let q3 = clamp(ip + vec2i(1, 1), vec2i(0), rMax);
+  let z3 = textureLoad(depthTex, q3, 0);
+  if (z3 > bestZ) { bestZ = z3; bestIp = q3; }
+
+  let uvJit = (vec2f(bestIp) + 0.5) / taa.dims.xy;
+  let zSample = select(1e-4, bestZ, bestZ > 0.0);
+  let ndcJit = vec4f(uvJit.x * 2.0 - 1.0, 1.0 - uvJit.y * 2.0, zSample, 1.0);
+  let wPos4 = frame.invViewProj * ndcJit;
+  let worldPos = wPos4.xyz / max(abs(wPos4.w), 1e-6);
+
+  var prevWorldPos = worldPos;
+  var maxAlpha = taa.weights.x;
+
+  if (bestZ > 0.0) {
+    let zm = textureLoad(meshDepthTex, bestIp, 0).r;
+    let visId = textureLoad(visTex, bestIp, 0).r;
+    if (visId != 0xffffffffu && bestZ == zm) {
+      let instId = drawQueue[visId >> 7u].x;
+      let curInst = instances[instId];
+      if (curInst.info.y != 0xffffffffu) {
+        maxAlpha = min(maxAlpha, taa.weights.y);
+      }
+      if (instId < taa.cnts.x) {
+        let prevInst = prevInstances[instId];
+        if (prevInst.info.x == curInst.info.x) {
+          let moved = any(curInst.model[0] != prevInst.model[0]) ||
+                      any(curInst.model[1] != prevInst.model[1]) ||
+                      any(curInst.model[2] != prevInst.model[2]) ||
+                      any(curInst.model[3] != prevInst.model[3]);
+          if (moved) {
+            let c0 = curInst.model[0].xyz;
+            let c1 = curInst.model[1].xyz;
+            let c2 = curInst.model[2].xyz;
+            let r0 = cross(c1, c2);
+            let det = dot(c0, r0);
+            if (abs(det) > 1e-8) {
+              let invDet = 1.0 / det;
+              let d = worldPos - curInst.model[3].xyz;
+              let localPos = vec3f(dot(r0, d), dot(cross(c2, c0), d), dot(cross(c0, c1), d)) * invDet;
+              prevWorldPos = (prevInst.model * vec4f(localPos, 1.0)).xyz;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (taa.weights.z > 0.5) {
+    let rev = textureLoad(revealTex, ip, 0).r;
+    let oitOpacity = clamp(1.0 - rev, 0.0, 1.0);
+    maxAlpha *= 1.0 - oitOpacity * 0.75;
+  }
+
+  let curClip = taa.unjitVP * vec4f(worldPos, 1.0);
+  let prvClip = taa.prevUnjitVP * vec4f(prevWorldPos, 1.0);
+  var vel = vec2f(0.0);
+  if (curClip.w > 1e-4 && prvClip.w > 1e-4) {
+    let curUv = vec2f(curClip.x / curClip.w * 0.5 + 0.5, 0.5 - curClip.y / curClip.w * 0.5);
+    let prvUv = vec2f(prvClip.x / prvClip.w * 0.5 + 0.5, 0.5 - prvClip.y / prvClip.w * 0.5);
+    vel = curUv - prvUv;
+  } else {
+    maxAlpha = 0.0;
+  }
+
+  textureStore(outVel, ip, vec4f(vel, bestZ, maxAlpha));
+}
+`;
+
+const SHADER_TAA_RESOLVE = /* wgsl */ `
+struct TAAParams {
+  unjitVP: mat4x4f,
+  prevUnjitVP: mat4x4f,
+  dims: vec4f,
+  jitter: vec4f,
+  weights: vec4f,
+  aoCfg: vec4f,
+  bloomCfg: vec4f,
+  cnts: vec4u,
+}
+
+@group(0) @binding(0) var<uniform> taa: TAAParams;
+@group(0) @binding(1) var hdrTex: texture_2d<f32>;
+@group(0) @binding(2) var velTex: texture_2d<f32>;
+@group(0) @binding(3) var prevHist: texture_2d<f32>;
+@group(0) @binding(4) var aoTex: texture_2d<f32>;
+@group(0) @binding(5) var bloomTex: texture_2d<f32>;
+@group(0) @binding(6) var linSamp: sampler;
+
+struct VOut {
+  @builtin(position) pos: vec4f,
+  @location(0) uv: vec2f,
+}
+
+struct MRTOut {
+  @location(0) hist: vec4f,
+  @location(1) disp: vec4f,
+}
+
+@vertex
+fn taa_vs(@builtin(vertex_index) vi: u32) -> VOut {
+  let xy = vec2f(f32(i32(vi & 1u) * 4 - 1), f32(i32(vi >> 1u) * 4 - 1));
+  return VOut(vec4f(xy, 0.0, 1.0), vec2f(xy.x * 0.5 + 0.5, 0.5 - xy.y * 0.5));
+}
+
+fn toVpUv(uv: vec2f, actDim: vec2f, texDim: vec2f) -> vec2f {
+  return clamp(uv * (actDim / texDim), vec2f(0.5) / texDim, (actDim - 0.5) / texDim);
+}
+
+fn evalAoFactor(uv: vec2f, lum: f32) -> f32 {
+  if (taa.aoCfg.x <= 0.5 && taa.aoCfg.y <= 0.01) { return 1.0; }
+  let aoAlloc = vec2f(textureDimensions(aoTex));
+  let aoVal = textureSampleLevel(aoTex, linSamp, toVpUv(uv, taa.aoCfg.zw, aoAlloc), 0.0);
+  let emProtect = clamp(1.0 - max(0.0, lum - 1.2) * 0.5, 0.0, 1.0);
+  let aoTerm = select(1.0, aoVal.r, taa.aoCfg.x > 0.5);
+  let csTerm = select(1.0, mix(1.0, aoVal.g, 0.55), taa.aoCfg.y > 0.01);
+  return mix(1.0, aoTerm * csTerm, emProtect);
+}
+
+fn toKarisYCoCg(rgb: vec3f) -> vec3f {
+  let w = 1.0 / (1.0 + max(rgb.r, max(rgb.g, rgb.b)));
+  let c = rgb * w;
+  let co = c.r - c.b;
+  let t = c.b + co * 0.5;
+  let cg = c.g - t;
+  let y = t + cg * 0.5;
+  return vec3f(y, co, cg);
+}
+
+fn fromKarisYCoCg(ycg: vec3f) -> vec3f {
+  let t = ycg.x - ycg.z * 0.5;
+  let g = ycg.z + t;
+  let b = t - ycg.y * 0.5;
+  let r = ycg.y + b;
+  let c = max(vec3f(r, g, b), vec3f(0.0));
+  let peak = min(max(c.r, max(c.g, c.b)), 0.9995);
+  return c / (1.0 - peak);
+}
+
+fn agxTonemap(colIn: vec3f) -> vec3f {
+  let m = mat3x3f(
+    vec3f(0.842479, 0.042328, 0.042376),
+    vec3f(0.078434, 0.878469, 0.078434),
+    vec3f(0.079224, 0.079166, 0.879143),
+  );
+  var v = max(m * colIn, vec3f(1e-6));
+  v = clamp((log2(v) + 12.47393) / 16.5, vec3f(0.0), vec3f(1.0));
+  let x2 = v * v;
+  let x4 = x2 * x2;
+  v = 15.5 * x4 * x2 - 40.14 * x4 * v + 31.96 * x4 - 6.868 * x2 * v + 0.4298 * x2 + 0.1191 * v - 0.00232;
+  let invM = mat3x3f(
+    vec3f(1.196879, -0.052897, -0.052972),
+    vec3f(-0.098021, 1.151903, -0.098043),
+    vec3f(-0.099030, -0.098961, 1.151074),
+  );
+  var out = clamp(invM * v, vec3f(0.0), vec3f(1.0));
+  let lm = dot(out, vec3f(0.2126, 0.7152, 0.0722));
+  out = pow(out, vec3f(1.32));
+  out = mix(vec3f(pow(lm, 1.32)), out, 1.28);
+  return clamp(out, vec3f(0.0), vec3f(1.0));
+}
+
+fn acesTonemap(x: vec3f) -> vec3f {
+  let a = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
+  return select(1.055 * pow(a, vec3f(1.0 / 2.4)) - 0.055, a * 12.92, a <= vec3f(0.0031308));
+}
+
+// 5-tap bicubic Catmull-Rom history fetch on full-canvas history target
+fn sampleCatmullRom(uv: vec2f, texDim: vec2f) -> vec3f {
+  let samplePos = uv * texDim;
+  let tc1 = floor(samplePos - 0.5) + 0.5;
+  let f = samplePos - tc1;
+  if (max(abs(f.x), abs(f.y)) < 0.004) {
+    return max(textureSampleLevel(prevHist, linSamp, uv, 0.0).rgb, vec3f(0.0));
+  }
+  let f2 = f * f;
+  let f3 = f2 * f;
+  let w0 = f2 - 0.5 * (f3 + f);
+  let w1 = 1.5 * f3 - 2.5 * f2 + 1.0;
+  let w3 = 0.5 * (f3 - f2);
+  let w2 = 1.0 - w0 - w1 - w3;
+  let w12 = w1 + w2;
+  let invDim = 1.0 / texDim;
+  let tc0 = clamp((tc1 - 1.0) * invDim, invDim * 0.5, 1.0 - invDim * 0.5);
+  let tc3 = clamp((tc1 + 2.0) * invDim, invDim * 0.5, 1.0 - invDim * 0.5);
+  let tc12 = clamp((tc1 + w2 / max(w12, vec2f(1e-5))) * invDim, invDim * 0.5, 1.0 - invDim * 0.5);
+  var s = textureSampleLevel(prevHist, linSamp, vec2f(tc12.x, tc0.y), 0.0).rgb * (w12.x * w0.y);
+  s += textureSampleLevel(prevHist, linSamp, vec2f(tc0.x, tc12.y), 0.0).rgb * (w0.x * w12.y);
+  s += textureSampleLevel(prevHist, linSamp, vec2f(tc12.x, tc12.y), 0.0).rgb * (w12.x * w12.y);
+  s += textureSampleLevel(prevHist, linSamp, vec2f(tc3.x, tc12.y), 0.0).rgb * (w3.x * w12.y);
+  s += textureSampleLevel(prevHist, linSamp, vec2f(tc12.x, tc3.y), 0.0).rgb * (w12.x * w3.y);
+  let wSum = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+  return max(s / max(wSum, 1e-5), vec3f(0.0));
+}
+
+fn loadHdrNeighbor(ic: vec2i, rMax: vec2i, aoMul: f32) -> vec3f {
+  return toKarisYCoCg(max(textureLoad(hdrTex, clamp(ic, vec2i(0), rMax), 0).rgb, vec3f(0.0)) * aoMul);
+}
+
+fn resolvePixel(outUV: vec2f) -> vec3f {
+  let curUV = outUV + taa.jitter.xy;
+  let rMax = vec2i(taa.dims.xy) - vec2i(1);
+  let vc = clamp(vec2i(curUV * taa.dims.xy), vec2i(0), rMax);
+  let vC = textureLoad(velTex, vc, 0);
+  let bestVel = vC.xy;
+  let maxHistAlpha = vC.w;
+
+  let hdrAlloc = vec2f(textureDimensions(hdrTex));
+  let rawCenter = max(textureSampleLevel(hdrTex, linSamp, toVpUv(curUV, taa.dims.xy, hdrAlloc), 0.0).rgb, vec3f(0.0));
+  let aoMul = evalAoFactor(curUV, max(rawCenter.r, max(rawCenter.g, rawCenter.b)));
+  let c11 = rawCenter * aoMul;
+
+  if (taa.jitter.z > 0.5 || maxHistAlpha <= 0.01) {
+    return c11;
+  }
+  let histUV = outUV - bestVel;
+  if (histUV.x < 0.0 || histUV.x > 1.0 || histUV.y < 0.0 || histUV.y > 1.0) {
+    return c11;
+  }
+
+  // Discrete 3x3 input-texel neighborhood in Karis-weighted YCoCg (single AO evaluation + L1-cached integer loads)
+  let y11 = toKarisYCoCg(c11);
+  let y01 = loadHdrNeighbor(vc + vec2i(-1,  0), rMax, aoMul);
+  let y21 = loadHdrNeighbor(vc + vec2i( 1,  0), rMax, aoMul);
+  let y10 = loadHdrNeighbor(vc + vec2i( 0, -1), rMax, aoMul);
+  let y12 = loadHdrNeighbor(vc + vec2i( 0,  1), rMax, aoMul);
+  let y00 = loadHdrNeighbor(vc + vec2i(-1, -1), rMax, aoMul);
+  let y20 = loadHdrNeighbor(vc + vec2i( 1, -1), rMax, aoMul);
+  let y02 = loadHdrNeighbor(vc + vec2i(-1,  1), rMax, aoMul);
+  let y22 = loadHdrNeighbor(vc + vec2i( 1,  1), rMax, aoMul);
+
+  let crossMin = min(y11, min(min(y01, y21), min(y10, y12)));
+  let crossMax = max(y11, max(max(y01, y21), max(y10, y12)));
+  let fullMin = min(crossMin, min(min(y00, y20), min(y02, y22)));
+  let fullMax = max(crossMax, max(max(y00, y20), max(y02, y22)));
+  let boxMin = 0.5 * (crossMin + fullMin);
+  let boxMax = 0.5 * (crossMax + fullMax);
+
+  let m1 = y00 + y10 + y20 + y01 + y11 + y21 + y02 + y12 + y22;
+  let m2 = y00 * y00 + y10 * y10 + y20 * y20 + y01 * y01 + y11 * y11 + y21 * y21 + y02 * y02 + y12 * y12 + y22 * y22;
+  let mu = m1 * (1.0 / 9.0);
+  let sigma = sqrt(max(m2 * (1.0 / 9.0) - mu * mu, vec3f(0.0)));
+
+  let velPx = length(bestVel * taa.dims.zw);
+  let gamma = mix(1.25, 0.85, clamp(velPx * 0.06, 0.0, 1.0));
+  let clipMin = max(boxMin, mu - gamma * sigma);
+  let clipMax = min(boxMax, mu + gamma * sigma);
+
+  let histRgb = sampleCatmullRom(histUV, taa.dims.zw);
+  let histY = clamp(toKarisYCoCg(histRgb), clipMin, clipMax);
+
+  // TSR subpixel kernel confidence preserves sharp full-canvas detail between low-res jitter phases
+  let srcCoord = curUV * taa.dims.xy - 0.5;
+  let subDelta = srcCoord - round(srcCoord);
+  let upscaleW = exp(-2.29 * dot(subDelta, subDelta));
+  let baseCurrW = 1.0 - min(maxHistAlpha, 0.93);
+  let motionBoost = clamp(velPx * 0.004, 0.0, 0.10);
+  let currW = clamp(mix((baseCurrW + motionBoost) * 0.50, (baseCurrW + motionBoost) * 1.35, upscaleW), 0.03, 1.0);
+
+  return fromKarisYCoCg(mix(histY, y11, currW));
+}
+
+@fragment
+fn taa_fs(inp: VOut) -> @location(0) vec4f {
+  return vec4f(resolvePixel(inp.uv), 1.0);
+}
+
+@fragment
+fn taa_display_fs(inp: VOut) -> MRTOut {
+  let resolved = resolvePixel(inp.uv);
+  var dispHdr = resolved;
+  if (taa.bloomCfg.x > 0.0001) {
+    let blAlloc = vec2f(textureDimensions(bloomTex));
+    dispHdr += textureSampleLevel(bloomTex, linSamp, toVpUv(inp.uv, taa.bloomCfg.yz, blAlloc), 0.0).rgb * taa.bloomCfg.x;
+  }
+  dispHdr *= taa.weights.w;
+  let sdr = select(agxTonemap(dispHdr), acesTonemap(dispHdr), taa.jitter.w > 0.5);
+  return MRTOut(vec4f(resolved, 1.0), vec4f(sdr, 1.0));
+}
+`;
+
+export class TAAPlugin {
+  constructor(opts = {}) {
+    this.enabled = opts.enabled !== false;
+    this.requiresHDR = true;
+    this.requiresMotion = true;
+    this.historyWeight = opts.historyWeight ?? 0.92;
+    this.skinnedHistoryWeight = opts.skinnedHistoryWeight ?? 0.58;
+    this.teleportDist = opts.teleportDist ?? 18;
+    this.jitterScale = opts.jitterScale ?? 1.0;
+
+    this.meshDepthTex = null;
+    this.velTex = null;
+    this.outputTex = null;
+    this.needsReset = true;
+
+    this._phase = 0;
+    this._ping = 0;
+    this._hasPrevState = false;
+    this._prevCam = new Float32Array(3);
+    this._prevFwd = new Float32Array([0, 0, -1]);
+    this._prevFov = 60;
+    this._prevSun = new Float32Array(3);
+    this._prevSunInt = -1;
+    this._curJitUvX = 0;
+    this._curJitUvY = 0;
+
+    this._uboBuf = new ArrayBuffer(224);
+    this._uboF32 = new Float32Array(this._uboBuf);
+    this._uboU32 = new Uint32Array(this._uboBuf);
+    this._mdDims = new Uint32Array(4);
+    this._lastMdKey = '';
+    this._mdBgCache = null;
+    this._velBgCache = null;
+    this._resBgCache = [null, null];
+    this._dispBgCache = [null, null];
+  }
+
+  resetHistory() {
+    this.needsReset = true;
+  }
+
+  getJitter(rw, rh, camera, renderer) {
+    if (!this.enabled || rw < 2 || rh < 2) {
+      this._curJitUvX = 0;
+      this._curJitUvY = 0;
+      return [0, 0];
+    }
+
+    if (camera) {
+      const cx = camera.position[0], cy = camera.position[1], cz = camera.position[2];
+      const v = camera.view;
+      const fx = -v[2], fy = -v[6], fz = -v[10];
+      const fov = camera.fov ?? 60;
+      const sx = renderer?.sunDir?.[0] ?? 0, sy = renderer?.sunDir?.[1] ?? 1, sz = renderer?.sunDir?.[2] ?? 0;
+      const sInt = renderer?.sunIntensity ?? 1;
+
+      if (!this._hasPrevState) {
+        this.needsReset = true;
+        this._hasPrevState = true;
+      } else {
+        const jump2 = (cx - this._prevCam[0]) ** 2 + (cy - this._prevCam[1]) ** 2 + (cz - this._prevCam[2]) ** 2;
+        const fwdDot = fx * this._prevFwd[0] + fy * this._prevFwd[1] + fz * this._prevFwd[2];
+        const sunDiff2 = (sx - this._prevSun[0]) ** 2 + (sy - this._prevSun[1]) ** 2 + (sz - this._prevSun[2]) ** 2;
+        if (
+          jump2 > this.teleportDist * this.teleportDist ||
+          fwdDot < 0.5 ||
+          Math.abs(fov - this._prevFov) > 8.0 ||
+          sunDiff2 > 1e-4 ||
+          Math.abs(sInt - this._prevSunInt) > 0.5
+        ) {
+          this.needsReset = true;
+        }
+      }
+      this._prevCam[0] = cx; this._prevCam[1] = cy; this._prevCam[2] = cz;
+      this._prevFwd[0] = fx; this._prevFwd[1] = fy; this._prevFwd[2] = fz;
+      this._prevFov = fov;
+      this._prevSun[0] = sx; this._prevSun[1] = sy; this._prevSun[2] = sz;
+      this._prevSunInt = sInt;
+    }
+
+    const [hx, hy] = HALTON_16[this._phase & 15];
+    this._phase = (this._phase + 1) >>> 0;
+    const px = hx * this.jitterScale;
+    const py = hy * this.jitterScale;
+    const ndcX = (2.0 * px) / rw;
+    const ndcY = (-2.0 * py) / rh;
+    this._curJitUvX = ndcX * 0.5;
+    this._curJitUvY = -ndcY * 0.5;
+    return [ndcX, ndcY];
+  }
+
+  async init(engine) {
+    this.engine = engine;
+    this.r = engine.renderer;
+    const d = this.r.device;
+    const U = GPUBufferUsage, T = GPUTextureUsage;
+    this.taaUbo = d.createBuffer({ size: 224, usage: U.UNIFORM | U.COPY_DST });
+    this.mdUbo = d.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST });
+    this.linSamp = d.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
+
+    this._whiteTex = d.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: T.TEXTURE_BINDING | T.COPY_DST });
+    d.queue.writeTexture({ texture: this._whiteTex }, new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4 }, [1, 1]);
+    this._whiteView = this._whiteTex.createView();
+
+    this._blackTex = d.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: T.TEXTURE_BINDING | T.COPY_DST });
+    d.queue.writeTexture({ texture: this._blackTex }, new Uint8Array([0, 0, 0, 0]), { bytesPerRow: 4 }, [1, 1]);
+    this._blackView = this._blackTex.createView();
+
+    const mkMod = async (label, code) => {
+      const m = d.createShaderModule({ label, code });
+      const info = await m.getCompilationInfo();
+      const errs = info.messages.filter((x) => x.type === 'error');
+      if (errs.length) throw new Error(`WGSL [${label}]: ` + errs.map((e) => `L${e.lineNum}:${e.linePos} ${e.message}`).join(' | '));
+      return m;
+    };
+    const [mMd, mVel, mRes] = await Promise.all([
+      mkMod('taaMeshDepth', SHADER_MESH_DEPTH),
+      mkMod('taaVel', SHADER_TAA_VEL),
+      mkMod('taaRes', SHADER_TAA_RESOLVE),
+    ]);
+
+    [this.pMeshDepth, this.pVel, this.pResolve, this.pResolveDisplay] = await Promise.all([
+      d.createComputePipelineAsync({ layout: 'auto', compute: { module: mMd, entryPoint: 'md_cs' } }),
+      d.createComputePipelineAsync({ layout: 'auto', compute: { module: mVel, entryPoint: 'vel_cs' } }),
+      d.createRenderPipelineAsync({
+        layout: 'auto',
+        vertex: { module: mRes, entryPoint: 'taa_vs' },
+        fragment: { module: mRes, entryPoint: 'taa_fs', targets: [{ format: 'rgba16float' }] },
+        primitive: { topology: 'triangle-list' },
+      }),
+      d.createRenderPipelineAsync({
+        layout: 'auto',
+        vertex: { module: mRes, entryPoint: 'taa_vs' },
+        fragment: {
+          module: mRes,
+          entryPoint: 'taa_display_fs',
+          targets: [{ format: 'rgba16float' }, { format: this.r.format }],
+        },
+        primitive: { topology: 'triangle-list' },
+      }),
+    ]);
+
+    if (this.r.allocW || this.r.width) {
+      this.onResize(this.r.allocW || this.r.width, this.r.allocH || this.r.height, this.r.width, this.r.height);
+    }
+  }
+
+  onMegaRebuilt() {
+    this._velBgCache = null;
+  }
+
+  onResize(allocW, allocH, canvasW, canvasH) {
+    const outW = canvasW || allocW;
+    const outH = canvasH || allocH;
+    this.meshDepthTex?.destroy();
+    this.velTex?.destroy();
+    this._hist?.[0]?.destroy();
+    this._hist?.[1]?.destroy();
+
+    const d = this.r.device, T = GPUTextureUsage;
+    this.meshDepthTex = d.createTexture({
+      size: [allocW, allocH],
+      format: 'r32float',
+      usage: T.STORAGE_BINDING | T.TEXTURE_BINDING,
+    });
+    this._meshDepthView = this.meshDepthTex.createView();
+
+    this.velTex = d.createTexture({
+      size: [allocW, allocH],
+      format: 'rgba16float',
+      usage: T.STORAGE_BINDING | T.TEXTURE_BINDING | T.COPY_SRC,
+    });
+    this._velView = this.velTex.createView();
+
+    const hu = T.RENDER_ATTACHMENT | T.TEXTURE_BINDING | T.COPY_SRC;
+    this._hist = [
+      d.createTexture({ size: [outW, outH], format: 'rgba16float', usage: hu }),
+      d.createTexture({ size: [outW, outH], format: 'rgba16float', usage: hu }),
+    ];
+    this._histViews = [this._hist[0].createView(), this._hist[1].createView()];
+    this.outputTex = this._hist[0];
+    this._outW = outW;
+    this._outH = outH;
+    this._ping = 0;
+    this.needsReset = true;
+    this._lastMdKey = '';
+    this._mdBgCache = null;
+    this._velBgCache = null;
+    this._resBgCache = [null, null];
+    this._dispBgCache = [null, null];
+  }
+
+  onAfterResolve(enc) {
+    if (!this.enabled || !this.meshDepthTex || !this.pMeshDepth) return;
+    const r = this.r;
+    const rw = r.renderW || 2, rh = r.renderH || 2;
+    const mdKey = `${rw}x${rh}`;
+    if (this._lastMdKey !== mdKey) {
+      this._lastMdKey = mdKey;
+      this._mdDims[0] = rw;
+      this._mdDims[1] = rh;
+      r.device.queue.writeBuffer(this.mdUbo, 0, this._mdDims);
+    }
+    if (!this._mdBgCache || this._lastMdDepth !== r.depthTex) {
+      this._lastMdDepth = r.depthTex;
+      this._mdBgCache = r._bg(this.pMeshDepth, 0, [
+        [0, r.depthTex.createView()],
+        [1, this._meshDepthView],
+        [2, this.mdUbo],
+      ]);
+    }
+    const cp = enc.beginComputePass();
+    cp.setPipeline(this.pMeshDepth);
+    cp.setBindGroup(0, this._mdBgCache);
+    cp.dispatchWorkgroups(Math.ceil(rw / 8), Math.ceil(rh / 8), 1);
+    cp.end();
+  }
+
+  _getVelBg(revealTex) {
+    const r = this.r;
+    const rev = revealTex || this._whiteTex;
+    if (
+      this._velBgCache &&
+      this._lastRevTex === rev &&
+      this._lastDepth === r.depthTex &&
+      this._lastInst === r.instanceBuf &&
+      this._lastPrevInst === r.prevInstanceBuf
+    ) {
+      return this._velBgCache;
+    }
+    this._lastRevTex = rev;
+    this._lastDepth = r.depthTex;
+    this._lastInst = r.instanceBuf;
+    this._lastPrevInst = r.prevInstanceBuf;
+    this._velBgCache = r._bg(this.pVel, 0, [
+      [0, r.frameUbo],
+      [1, this.taaUbo],
+      [2, r.depthTex.createView()],
+      [3, this._meshDepthView],
+      [4, r.visTex.createView()],
+      [5, rev === this._whiteTex ? this._whiteView : rev.createView()],
+      [6, r.visAndOccBuf],
+      [7, r.instanceBuf],
+      [8, r.prevInstanceBuf || r.instanceBuf],
+      [9, this._velView],
+    ]);
+    return this._velBgCache;
+  }
+
+  _getResolveBg(pipe, cacheArr, ping, aoTex, bloomTex) {
+    const ao = aoTex || this._whiteTex;
+    const bl = bloomTex || this._blackTex;
+    let slot = cacheArr[ping];
+    if (slot && slot.ao === ao && slot.bl === bl && slot.hdr === this.r.hdrTex) {
+      return slot.bg;
+    }
+    const bg = this.r._bg(pipe, 0, [
+      [0, this.taaUbo],
+      [1, this.r.hdrTex.createView()],
+      [2, this._velView],
+      [3, this._histViews[1 - ping]],
+      [4, ao === this._whiteTex ? this._whiteView : ao.createView()],
+      [5, bl === this._blackTex ? this._blackView : bl.createView()],
+      [6, this.linSamp],
+    ]);
+    cacheArr[ping] = { ao, bl, hdr: this.r.hdrTex, bg };
+    return bg;
+  }
+
+  onResolveTAA(enc, _hdrTex, _depthTex, prep, _scene, _camera, swapView = null, timestampQuerySet = null) {
+    if (!this.velTex || !this._hist) return this.r.hdrTex;
+    const r = this.r;
+    if (swapView && (this._outW !== r.width || this._outH !== r.height)) {
+      this.onResize(r.allocW || r.width, r.allocH || r.height, r.width, r.height);
+    }
+    const rw = r.renderW || 2, rh = r.renderH || 2;
+    const outW = this._outW || r.width, outH = this._outH || r.height;
+
+    const transPlugin = r.plugins.find((p) => p.revealTex);
+    const revealTex = transPlugin?.revealTex || null;
+
+    const aoTex = prep?.aoTex || null;
+    const bloomTex = prep?.bloomTex || null;
+    const aoW = prep?.aoW || Math.max(2, rw >> 1);
+    const aoH = prep?.aoH || Math.max(2, rh >> 1);
+
+    const f = this._uboF32, u = this._uboU32;
+    f.set(r.unjitViewProj, 0);
+    f.set(r.prevUnjitViewProj, 16);
+    f[32] = rw; f[33] = rh; f[34] = outW; f[35] = outH;
+    f[36] = this._curJitUvX; f[37] = this._curJitUvY; f[38] = this.needsReset ? 1 : 0; f[39] = prep ? (prep.tonemap ?? 0) : 1;
+    f[40] = this.historyWeight; f[41] = this.skinnedHistoryWeight; f[42] = revealTex ? 1 : 0; f[43] = prep ? (prep.exposure ?? 1) : 1;
+    f[44] = aoTex ? (prep.gtao ?? 0) : 0; f[45] = aoTex ? (prep.contactStrength ?? 0) : 0; f[46] = aoW; f[47] = aoH;
+    f[48] = bloomTex ? (prep.bloomIntensity ?? 0) : 0; f[49] = prep?.bloomW || aoW; f[50] = prep?.bloomH || aoH; f[51] = 0;
+    u[52] = r.prevEntityCount || 0; u[53] = this._phase; u[54] = 0; u[55] = 0;
+    r.device.queue.writeBuffer(this.taaUbo, 0, this._uboBuf);
+
+    // 1. Compute dilated per-pixel motion vectors at internal resolution [rw, rh]
+    const cp = enc.beginComputePass();
+    cp.setPipeline(this.pVel);
+    cp.setBindGroup(0, this._getVelBg(revealTex));
+    cp.dispatchWorkgroups(Math.ceil(rw / 8), Math.ceil(rh / 8), 1);
+    cp.end();
+
+    // 2. Single-pass MRT resolve: full-canvas linear HDR history + tonemapped display output
+    const curIdx = this._ping;
+    if (swapView) {
+      const rp = enc.beginRenderPass({
+        colorAttachments: [
+          { view: this._histViews[curIdx], loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } },
+          { view: swapView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } },
+        ],
+        ...(timestampQuerySet ? { timestampWrites: { querySet: timestampQuerySet, endOfPassWriteIndex: 1 } } : {}),
+      });
+      rp.setPipeline(this.pResolveDisplay);
+      rp.setBindGroup(0, this._getResolveBg(this.pResolveDisplay, this._dispBgCache, curIdx, aoTex, bloomTex));
+      rp.draw(3);
+      rp.end();
+    } else {
+      const rp = enc.beginRenderPass({
+        colorAttachments: [{ view: this._histViews[curIdx], loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
+        ...(timestampQuerySet ? { timestampWrites: { querySet: timestampQuerySet, endOfPassWriteIndex: 1 } } : {}),
+      });
+      rp.setPipeline(this.pResolve);
+      rp.setBindGroup(0, this._getResolveBg(this.pResolve, this._resBgCache, curIdx, aoTex, bloomTex));
+      rp.draw(3);
+      rp.end();
+    }
+
+    this.outputTex = this._hist[curIdx];
+    this._ping = 1 - curIdx;
+    this.needsReset = false;
+    return this.outputTex;
+  }
+
+  dispose() {
+    this.meshDepthTex?.destroy();
+    this.velTex?.destroy();
+    this._hist?.[0]?.destroy();
+    this._hist?.[1]?.destroy();
+    this._whiteTex?.destroy();
+    this._blackTex?.destroy();
+    this.taaUbo?.destroy();
+    this.mdUbo?.destroy();
+  }
+}

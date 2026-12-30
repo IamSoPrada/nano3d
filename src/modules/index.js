@@ -12,3 +12,4 @@ export { GPUBlockCompressor } from './gpu-compress.js';
 export { ImpostorPlugin } from './impostor.js';
 export { GIPlugin } from './gi.js';
 export { QualityPlugin } from './quality.js';
+export { TAAPlugin } from './taa.js';

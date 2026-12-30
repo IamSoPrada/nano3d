@@ -762,4 +762,37 @@ export const regressions = [
     qHi.onBeforeRender(null, null, 4, 1 / 60);
     assert.ok(hi.renderer.renderScale > afterDrop + 0.01, 'Expected step-up on cascade-0-only frame once gpuMs < 12 ms');
   }],
+
+  ['TAAPlugin generates 16 distinct centered Halton(2,3) subpixel phases and resets on teleport or sun jump', async () => {
+    const { TAAPlugin } = await import('../src/modules/taa.js');
+    const taa = new TAAPlugin();
+    const cam = {
+      position: new Float32Array([0, 5, 10]),
+      target: new Float32Array([0, 2, 0]),
+      view: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      fov: 60,
+    };
+    const r = { sunDir: new Float32Array([0.4, 0.8, 0.3]), sunIntensity: 3.5 };
+    const seen = new Set();
+    let sumX = 0, sumY = 0;
+    const first = taa.getJitter(1600, 900, cam, r);
+    for (let i = 0; i < 16; i++) {
+      const [jx, jy] = i === 0 ? first : taa.getJitter(1600, 900, cam, r);
+      // NDC shift for +-0.5 internal pixel must stay within (-1/rw, +1/rw) and (-1/rh, +1/rh)
+      assert.ok(Math.abs(jx) <= 1 / 1600 + 1e-7 && Math.abs(jy) <= 1 / 900 + 1e-7, `Jitter out of 1px bounds: ${jx}, ${jy}`);
+      seen.add(`${jx.toFixed(7)},${jy.toFixed(7)}`);
+      sumX += jx; sumY += jy;
+    }
+    assert.equal(seen.size, 16, 'Expected 16 distinct Halton(2,3) phases');
+    assert.ok(Math.abs(sumX) < 0.2 / 1600 && Math.abs(sumY) < 0.2 / 900, '16-phase Halton jitter mean must stay centered near 0');
+    const cycle16 = taa.getJitter(1600, 900, cam, r);
+    assert.ok(Math.abs(cycle16[0] - first[0]) < 1e-7 && Math.abs(cycle16[1] - first[1]) < 1e-7, 'Phase 16 must repeat phase 0');
+
+    taa.needsReset = false; // cleared after frame 0 resolve
+    taa.getJitter(1600, 900, cam, r);
+    assert.equal(taa.needsReset, false, 'Steady camera should not request history reset');
+    cam.position[0] = 50; // teleport > 18m
+    taa.getJitter(1600, 900, cam, r);
+    assert.equal(taa.needsReset, true, 'Camera teleport must flag history reset');
+  }],
 ];

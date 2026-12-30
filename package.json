@@ -87,6 +87,10 @@
       "types": "./types/modules.d.ts",
       "import": "./src/modules/quality.js"
     },
+    "./taa": {
+      "types": "./types/modules.d.ts",
+      "import": "./src/modules/taa.js"
+    },
     "./inspector": {
       "types": "./types/modules.d.ts",
       "import": "./src/modules/inspector.js"

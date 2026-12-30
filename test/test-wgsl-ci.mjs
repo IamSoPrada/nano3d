@@ -570,6 +570,109 @@ const IN_PAGE_AUDIT = `(async () => {
     eng3.scene.despawn(bigDim);
   }
 
+  // Stage 4: TAAPlugin jittered vs unjittered matrices, per-entity motion vectors, meshDepthTex terrain guard, and AO->TAA->Bloom->Tonemap upscale
+  {
+    const r3 = eng3.renderer;
+    r3.setRenderScale(0.5);
+    if (!mod.TAAPlugin) {
+      errors.push('TAAPlugin not exported from Modern Pack');
+    } else {
+      const taa3 = await eng3.use(new mod.TAAPlugin());
+      eng3.camera.position.set([0, 2, 8]);
+      eng3.camera.target.set([0, 0.5, 0]);
+      const capFrameUbo = () => {
+        let ubo = null;
+        const orig = dev3.queue.writeBuffer.bind(dev3.queue);
+        dev3.queue.writeBuffer = (buf, off, data, ...rest) => {
+          if (buf === r3.frameUbo && off === 0) {
+            const ab = ArrayBuffer.isView(data) ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) : data.slice(0);
+            ubo = new Float32Array(ab);
+          }
+          return orig(buf, off, data, ...rest);
+        };
+        eng3.step(0.016);
+        dev3.queue.writeBuffer = orig;
+        return ubo;
+      };
+      const u0 = capFrameUbo();
+      const unjit0 = Float32Array.from(r3.unjitViewProj);
+      const u1 = capFrameUbo();
+      const jitVP0 = u0.slice(0, 16), jitVP1 = u1.slice(0, 16), prevVP1 = u1.slice(16, 32);
+      if (jitVP0.every((v, i) => v === jitVP1[i])) errors.push('TAA must jitter frame.viewProj across consecutive frames');
+      if (!prevVP1.every((v, i) => v === jitVP0[i])) errors.push('Hi-Z frame.prevViewProj must hold previous frame JITTERED viewProj');
+      if (!r3.prevUnjitViewProj.every((v, i) => v === unjit0[i])) errors.push('renderer.prevUnjitViewProj must hold UNJITTERED previous viewProj');
+      if (jitVP0.every((v, i) => v === unjit0[i])) errors.push('frame.viewProj must differ from unjittered camera.viewProj when TAA is active');
+      if (!taa3.outputTex || taa3.outputTex.width !== r3.width || taa3.outputTex.height !== r3.height) {
+        errors.push('TAA outputTex must match full canvas size');
+      }
+
+      // Spawn a moving mesh across the center of view and verify velTex records non-zero horizontal velocity at center pixel
+      const mover = eng3.spawn(whiteMesh, { position: [-0.8, 0.5, 0], scale: 0.6 });
+      eng3.step(0.016);
+      eng3.scene.setPosition(mover, 0.4, 0.5, 0);
+      eng3.step(0.016);
+      const readVelCenter = async () => {
+        const cx = r3.renderW >> 1, cy = r3.renderH >> 1;
+        const vb = dev3.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+        const enc = dev3.createCommandEncoder();
+        enc.copyTextureToBuffer({ texture: taa3.velTex, origin: [cx, cy] }, { buffer: vb, bytesPerRow: 256 }, [1, 1]);
+        dev3.queue.submit([enc.finish()]);
+        await vb.mapAsync(GPUMapMode.READ);
+        const h16 = new Uint16Array(vb.getMappedRange()).slice(0, 4);
+        const res = [...h16].map(half);
+        vb.unmap(); vb.destroy();
+        return res;
+      };
+      const velMesh = await readVelCenter();
+      if (!(Math.abs(velMesh[0]) > 0.02)) {
+        errors.push('TAA velTex did not capture moving entity horizontal motion vector: vx=' + velMesh[0]);
+      }
+
+      // Now attach a custom onAfterOpaque pass that writes closer depth over center (like terrain/grass) WITHOUT updating visTex;
+      // while the behind-terrain mesh moves again, meshDepthTex != depthTex must reject the mesh motion vector (vx ~ 0)!
+      const dPipe = await dev3.createRenderPipelineAsync({
+        layout: 'auto',
+        vertex: {
+          module: dev3.createShaderModule({ code: '@vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{let p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));return vec4f(p[i],0.95,1);}' }),
+          entryPoint: 'vs',
+        },
+        fragment: {
+          module: dev3.createShaderModule({ code: '@fragment fn fs()->@location(0) vec4f{return vec4f(0.2,0.3,0.2,0.2);}' }),
+          entryPoint: 'fs',
+          targets: [{ format: 'rgba16float' }],
+        },
+        primitive: { topology: 'triangle-list' },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
+      });
+      const fakeTerrain = {
+        enabled: true,
+        onAfterOpaque(enc, tv, dt) {
+          if (!this.enabled) return;
+          const p = enc.beginRenderPass({
+            colorAttachments: [{ view: tv, loadOp: 'load', storeOp: 'store' }],
+            depthStencilAttachment: { view: dt.createView(), depthLoadOp: 'load', depthStoreOp: 'store' },
+          });
+          p.setPipeline(dPipe); p.draw(3); p.end();
+        },
+      };
+      await eng3.use(fakeTerrain);
+      eng3.scene.setPosition(mover, -0.8, 0.5, 0);
+      eng3.step(0.016);
+      fakeTerrain.enabled = false;
+      eng3.scene.despawn(mover);
+      const velCovered = await readVelCenter();
+      if (Math.abs(velCovered[0]) > 0.002) {
+        errors.push('TAA used behind-terrain visTex entity motion despite depth overwrite: vx=' + velCovered[0]);
+      }
+
+      // Verify fallback path when taa3.enabled = false restores PostFX FXAA seamlessly
+      taa3.enabled = false;
+      eng3.step(0.016);
+      taa3.enabled = true;
+      eng3.step(0.016);
+    }
+  }
+
   eng3.step(0.016);
   await dev3.queue.onSubmittedWorkDone();
 
@@ -586,6 +689,7 @@ const IN_PAGE_AUDIT = `(async () => {
     await eRaw.use(new rawMod.ParticlePlugin({ maxParticles: 64 }));
     await eRaw.use(new rawMod.ImpostorPlugin({ grid: 4, atlasSize: 128, maxSlots: 1, maxInstances: 8 }));
     await eRaw.use(new rawMod.GIPlugin({ fastMode: true }));
+    await eRaw.use(new rawMod.TAAPlugin());
     await eRaw.use(new rawMod.PostFXPlugin({ fastMode: true }));
     eRaw.step(0.016);
     eRaw.dispose();

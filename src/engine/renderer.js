@@ -4,7 +4,7 @@
  * - Two-Phase Reverse-Z Hi-Z Occlusion + Alpha-Mask Foliage Cutout + 1..3 Cascade Shadow Array
  * - Composable Plugin Hooks: CSM, Transparent/OIT, GPU Compute Particles, PostFX (GTAO/Bloom/AgX/FXAA)
  */
-import { mat4LookAt, mat4Mul, mat4OrthoWebGPU } from './math.js';
+import { mat4Invert, mat4LookAt, mat4Mul, mat4OrthoWebGPU } from './math.js';
 import { INSTANCE_STRIDE_F32 } from './scene-soa.js';
 import { SHADER_CORE } from './shaders.wgsl.js';
 
@@ -79,7 +79,13 @@ export class WebGPURenderer {
     this._frameF32 = new F32(this._frameBuf);
     this._frameU32 = new U32(this._frameBuf);
     this._prevViewProj = new F32(16);
+    this.unjitViewProj = new F32(16);
+    this.prevUnjitViewProj = new F32(16);
+    this._jitVP = new F32(16);
+    this._jitInvVP = new F32(16);
     this._hasPrevVP = false;
+    this.motionMode = false;
+    this.prevEntityCount = 0;
     this._csmMatrices = [new F32(16), new F32(16), new F32(16)];
     this._csmSplits = new F32([18, 68, 240, 1]);
     this._lightView = new F32(16);
@@ -132,7 +138,7 @@ export class WebGPURenderer {
     this._visMaskUbo = this._mkU4([0, 0, N - maskCap, 0]);
     this._hizUbos = Array.from({ length: 14 }, () => mkB(16, UU));
 
-    this.instanceBuf = mkB(this._maxEnt * INSTANCE_STRIDE_F32 * 4, US);
+    this.instanceBuf = mkB(this._maxEnt * INSTANCE_STRIDE_F32 * 4, US | U.COPY_SRC);
     this.boneBuf = mkB(Math.max(64, this._maxBn * 64), US);
     this.candQueueBuf = mkB(N * 8, U.STORAGE);
     this.visAndOccBuf = mkB(N * 16, U.STORAGE);
@@ -237,6 +243,13 @@ export class WebGPURenderer {
       this._pResolve = this._pResolveHdr;
       this._rebuildScreenBindGroups();
       this._rebuildMegaBindGroups();
+    }
+    if (plugin.requiresMotion && !this.motionMode) {
+      this.motionMode = true;
+      this.prevInstanceBuf = this.device.createBuffer({
+        size: this._maxEnt * INSTANCE_STRIDE_F32 * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
     }
     if (this.width && this.height) plugin.onResize?.(this.allocW, this.allocH, this.width, this.height);
   }
@@ -631,10 +644,11 @@ export class WebGPURenderer {
 
     const sLen = Math.hypot(this.sunDir[0], this.sunDir[1], this.sunDir[2]) || 1;
     const sx = this.sunDir[0] / sLen, sy = this.sunDir[1] / sLen, sz = this.sunDir[2] / sLen;
-    let csmPlugin = null;
+    let csmPlugin = null, taaPlugin = null;
     for (const p of this.plugins) {
       p.onBeforeRender?.(scene, camera, elapsedSec, dt);
       if (p.updateCascades) csmPlugin = p;
+      if (p.onResolveTAA && p.enabled !== false) taaPlugin = p;
     }
 
     let cascadeMask = 1;
@@ -651,8 +665,35 @@ export class WebGPURenderer {
 
     const rw = this.hdrMode ? this.renderW : this.width, rh = this.hdrMode ? this.renderH : this.height;
     const f = this._frameF32, u = this._frameU32;
-    if (!this._hasPrevVP) { this._prevViewProj.set(camera.viewProj); this._hasPrevVP = true; }
-    f.set(camera.viewProj, 0); f.set(this._prevViewProj, 16); f.set(camera.invViewProj, 32);
+    if (!this._hasPrevVP) {
+      this._prevViewProj.set(camera.viewProj);
+      this.unjitViewProj.set(camera.viewProj);
+      this.prevUnjitViewProj.set(camera.viewProj);
+      this._hasPrevVP = true;
+    } else {
+      this.prevUnjitViewProj.set(this.unjitViewProj);
+      this.unjitViewProj.set(camera.viewProj);
+    }
+
+    let vpMat = camera.viewProj, invVpMat = camera.invViewProj;
+    if (taaPlugin?.getJitter) {
+      const [jx, jy] = taaPlugin.getJitter(rw, rh, camera, this);
+      if (jx || jy) {
+        const src = camera.viewProj, dst = this._jitVP;
+        for (let c = 0; c < 16; c += 4) {
+          const w = src[c + 3];
+          dst[c] = src[c] + jx * w;
+          dst[c + 1] = src[c + 1] + jy * w;
+          dst[c + 2] = src[c + 2];
+          dst[c + 3] = w;
+        }
+        mat4Invert(this._jitInvVP, dst);
+        vpMat = dst;
+        invVpMat = this._jitInvVP;
+      }
+    }
+
+    f.set(vpMat, 0); f.set(this._prevViewProj, 16); f.set(invVpMat, 32);
     f.set(this._csmMatrices[0], 48); f.set(this._csmMatrices[1], 64); f.set(this._csmMatrices[2], 80);
     f.set(this._csmSplits, 96); f.set(camera.frustumPlanes, 100);
     f.set(camera.position, 124); f[127] = elapsedSec;
@@ -665,7 +706,7 @@ export class WebGPURenderer {
     u[144] = this.hizMips; u[145] = modeFlags; u[146] = this.maxClustersPerFrame; u[147] = this.maxClustersPerFrame;
     d.queue.writeBuffer(this.frameUbo, 0, this._frameBuf);
     d.queue.writeBuffer(this.ctrlArgs, 0, this._ctrlReset);
-    this._prevViewProj.set(camera.viewProj);
+    this._prevViewProj.set(vpMat);
 
     const enc = d.createCommandEncoder();
     const doStats = !this._readbackPending && (this._frameNum % 5 === 0);
@@ -755,6 +796,8 @@ export class WebGPURenderer {
       rp.end();
     }
 
+    for (const p of this.plugins) p.onAfterResolve?.(enc);
+
     const origRP = enc.beginRenderPass;
     if (rw !== this.allocW || rh !== this.allocH) {
       enc.beginRenderPass = (desc) => {
@@ -765,10 +808,24 @@ export class WebGPURenderer {
     }
     for (const p of this.plugins) p.onAfterOpaque?.(enc, colorTargetView, this.depthTex, scene, camera, dt);
     enc.beginRenderPass = origRP;
-    if (hasPostFX) {
-      for (const p of this.plugins) p.onPostProcess?.(enc, this.hdrTex, this.depthTex, swapView, camera, recordTs ? this._querySet : null);
+    if (hasPostFX || taaPlugin) {
+      let postPlugin = null;
+      for (const p of this.plugins) if (p.onPostProcess) postPlugin = p;
+      if (taaPlugin && postPlugin?.onPostPrepare) {
+        const prep = postPlugin.onPostPrepare(enc, this.hdrTex, this.depthTex, camera);
+        taaPlugin.onResolveTAA(enc, this.hdrTex, this.depthTex, prep, scene, camera, swapView, recordTs ? this._querySet : null);
+      } else if (taaPlugin && !postPlugin) {
+        taaPlugin.onResolveTAA(enc, this.hdrTex, this.depthTex, null, scene, camera, swapView, recordTs ? this._querySet : null);
+      } else {
+        for (const p of this.plugins) p.onPostProcess?.(enc, this.hdrTex, this.depthTex, swapView, camera, recordTs ? this._querySet : null);
+      }
     } else if (recordTs) {
       enc.beginComputePass({ timestampWrites: { querySet: this._querySet, endOfPassWriteIndex: 1 } }).end();
+    }
+
+    if (this.motionMode && this.prevInstanceBuf && scene.count > 0) {
+      enc.copyBufferToBuffer(this.instanceBuf, 0, this.prevInstanceBuf, 0, scene.count * INSTANCE_STRIDE_F32 * 4);
+      this.prevEntityCount = scene.count;
     }
 
     if (doStats) {
@@ -824,6 +881,6 @@ export class WebGPURenderer {
 
   dispose() {
     this._disposed = true;
-    for (const x of [this.depthTex, this.visTex, this.hizTex, this.hdrTex, this.texArray, this.shadowTex, this.device]) x?.destroy();
+    for (const x of [this.depthTex, this.prevInstanceBuf, this.visTex, this.hizTex, this.hdrTex, this.texArray, this.shadowTex, this.device]) x?.destroy();
   }
 }

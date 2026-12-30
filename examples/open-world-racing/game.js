@@ -21,6 +21,7 @@ import {
   TransparentPlugin,
   ParticlePlugin,
   GIPlugin,
+  TAAPlugin,
   PostFXPlugin,
   QualityPlugin,
   Audio3D,
@@ -350,6 +351,7 @@ async function main() {
   const giPlugin = await engine.use(new GIPlugin({
     radius: 13.0, intensity: 0.98, multiBounce: 0.55, fastMode: qualityPlugin.fastMode,
   }));
+  const taaPlugin = await engine.use(new TAAPlugin({ historyWeight: 0.92 }));
   const postfx = await engine.use(new PostFXPlugin({
     gtao: true, contactShadows: true, bloom: true, bloomThreshold: 1.08, bloomIntensity: 0.34,
     tonemap: 'agx', fxaa: true, fastMode: qualityPlugin.fastMode,
@@ -633,6 +635,7 @@ async function main() {
       if (engine.renderer.lights[li]) engine.renderer.lights[li].intensity = 24 * tp.neonBoost;
     }
     engine.renderer._lightsDirty = true;
+    taaPlugin.resetHistory();
     $('btnTimeLabel').textContent = tp.label;
   }
   applyTimePreset(0);
@@ -782,6 +785,7 @@ async function main() {
   $('btnCam').addEventListener('click', () => {
     camIdx = (camIdx + 1) % CAMERA_MODES.length;
     orbitYawOff = 0;
+    taaPlugin.resetHistory();
     $('btnCamLabel').textContent = CAMERA_MODES[camIdx].label;
   });
   $('btnMute').addEventListener('click', () => {
@@ -1083,19 +1087,20 @@ async function main() {
   });
 
   window.__NANO_HORIZON__ = {
-    engine, car, traffic, raceState, terrainRoad, grassField, skyPlugin, oceanWater, giPlugin, postfx, qualityPlugin, impostors, particles, inspector, compressor, garageCars, racingAudio,
+    engine, car, traffic, raceState, terrainRoad, grassField, skyPlugin, oceanWater, giPlugin, taaPlugin, postfx, qualityPlugin, impostors, particles, inspector, compressor, garageCars, racingAudio,
     applyTimePreset,
     applyHighOptimization,
     setQualityPreset,
     setAdaptiveDRS,
     selectGarageCar,
-    setCameraMode: (i) => { camIdx = i % CAMERA_MODES.length; $('btnCamLabel').textContent = CAMERA_MODES[camIdx].label; },
+    setCameraMode: (i) => { camIdx = i % CAMERA_MODES.length; taaPlugin.resetHistory(); $('btnCamLabel').textContent = CAMERA_MODES[camIdx].label; },
     startRace: () => toggleRace(true),
     setDensity: (d) => { currentDensity = d; populateWorldProps(d); },
     teleportTo: (x, z, yaw = 0) => {
       car.x = x; car.z = z; car.y = getWorldSurface(x, z).y + 0.1; car.yaw = yaw;
       car.vx = 0; car.vy = 0; car.vz = 0;
       car.syncSceneEntities(engine.scene, carIds);
+      taaPlugin.resetHistory();
     },
     driveDemo: (gas, steer, nitro, handbrake) => {
       touchCtrl.gas = !!gas; touchCtrl.left = steer > 0; touchCtrl.right = steer < 0;

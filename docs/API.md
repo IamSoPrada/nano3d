@@ -107,6 +107,14 @@ const gi = await engine.use(new GIPlugin({ radius: 11.5, intensity: 0.95, multiB
 ```
 **Custom draw passes (`onAfterOpaque`):** in HDR mode (`engine.renderer.hdrMode`) the alpha channel of the color target holds the diffuse albedo luminance of the visible surface, and `GIPlugin` multiplies the bounce light by it. An opaque pass must write `dot(albedo, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - metallic)` to alpha; with `1.0` the surface receives bounce light as if it were white. A blended pass must keep the existing value: `alpha: { srcFactor: 'zero', dstFactor: 'one' }`. A blended pass that hides the surface, such as fog or water, may reduce it instead: `alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' }`.
 
+### `TAAPlugin` (`@iamsopradayou/nano3d/taa`)
+16-phase Halton(2, 3) Temporal Anti-Aliasing & Temporal Super-Resolution Upscaler (`internal -> full canvas` resolution) with per-entity motion vectors (`visTex` + `prevInstanceBuf` guarded by `meshDepthTex`), 5-tap bicubic Catmull-Rom history sampling, and Karis-weighted 3×3 YCoCg variance clamping (`AO -> TAA -> Bloom -> single-pass Tonemap`, automatically bypassing FXAA while active):
+```js
+import { TAAPlugin } from '@iamsopradayou/nano3d/taa';
+const taa = await engine.use(new TAAPlugin({ historyWeight: 0.92 }));
+// taa.resetHistory() forces an immediate history flush (also triggered automatically on teleports, camera cuts, sun changes, and resizes)
+```
+
 ### `PostFXPlugin` (`@iamsopradayou/nano3d/postfx`)
 Half-res Reverse-Z GTAO + 5-step Screen-Space Contact Shadows + 4-level Dual-Kawase HDR Bloom + AgX Punchy / ACES + FXAA (`postfx.setFastMode(true)` switches GTAO & contact shadows to fast HiDPI mode):
 ```js

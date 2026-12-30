@@ -277,6 +277,31 @@ export declare class QualityPlugin implements Nano3DPlugin {
   dispose(): void;
 }
 
+export interface TAAOptions {
+  enabled?: boolean;
+  historyWeight?: number;
+  skinnedHistoryWeight?: number;
+  teleportDist?: number;
+  jitterScale?: number;
+}
+export declare class TAAPlugin implements Nano3DPlugin {
+  enabled: boolean;
+  requiresHDR: true;
+  requiresMotion: true;
+  historyWeight: number;
+  skinnedHistoryWeight: number;
+  teleportDist: number;
+  jitterScale: number;
+  meshDepthTex: GPUTexture | null;
+  velTex: GPUTexture | null;
+  outputTex: GPUTexture | null;
+  needsReset: boolean;
+  constructor(opts?: TAAOptions);
+  init(engine: Nano3D): Promise<void>;
+  resetHistory(): void;
+  dispose(): void;
+}
+
 export interface InspectorOptions {
   open?: boolean;
   hotkey?: string;

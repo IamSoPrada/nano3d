@@ -546,6 +546,50 @@ export class PostFXPlugin {
 
   onBeforeRender() { this._writeParams(); }
 
+  /** Runs internal-resolution GTAO + Contact Shadows + Dual-Kawase Bloom prior to fused TAA + Tonemap display resolve. */
+  onPostPrepare(enc) {
+    if (!this.bgComp) return null;
+    this._writeParams();
+    const doAO = this.gtao || this.contactShadows;
+    if (doAO || this.bloom) {
+      const cp = enc.beginComputePass();
+      if (doAO) {
+        cp.setPipeline(this.pAO);
+        cp.setBindGroup(0, this.bgAO);
+        cp.dispatchWorkgroups(Math.ceil(this.aoW / 8), Math.ceil(this.aoH / 8), 1);
+        cp.setPipeline(this.pBlur);
+        cp.setBindGroup(0, this.bgBlur);
+        cp.dispatchWorkgroups(Math.ceil(this.aoW / 8), Math.ceil(this.aoH / 8), 1);
+      }
+      if (this.bloom) {
+        cp.setPipeline(this.pDown);
+        for (let i = 0; i < 4; i++) {
+          cp.setBindGroup(0, this.bgDown[i]);
+          cp.dispatchWorkgroups(Math.ceil(this._bloomDims[i][0] / 8), Math.ceil(this._bloomDims[i][1] / 8), 1);
+        }
+        cp.setPipeline(this.pUp);
+        for (const u of this.bgUp) {
+          cp.setBindGroup(0, u.bg);
+          cp.dispatchWorkgroups(Math.ceil(this._bloomDims[u.level][0] / 8), Math.ceil(this._bloomDims[u.level][1] / 8), 1);
+        }
+      }
+      cp.end();
+    }
+    return {
+      aoTex: doAO ? this.aoBlurTex : null,
+      aoW: this.aoW,
+      aoH: this.aoH,
+      gtao: this.gtao ? 1 : 0,
+      contactStrength: this.contactShadows ? this.contactStrength : 0,
+      bloomTex: this.bloom ? this._bloomUpTex[0] : null,
+      bloomW: this._bloomDims[0]?.[0] || this.aoW,
+      bloomH: this._bloomDims[0]?.[1] || this.aoH,
+      bloomIntensity: this.bloom ? this.bloomIntensity : 0,
+      exposure: this.exposure,
+      tonemap: this.tonemap,
+    };
+  }
+
   onPostProcess(enc, _hdrTex, _depthTex, swapView, _camera, timestampQuerySet) {
     if (!this.bgComp) return;
     this._writeParams();
