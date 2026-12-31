@@ -1,11 +1,7 @@
 {
-  "source_glb_kb": 11647.07,
-  "source_glb_gz_kb": 8774.64,
-  "compiled_n3d_kb": 1043.08,
-  "ratio_vs_glb_raw": 11.17,
-  "ratio_vs_glb_gz": 8.41,
-  "meshes": 12,
-  "materials": 18,
-  "textures": 31,
-  "geom_bytes_per_tri": 6.73
+  "source_glb_kb": 2357.9,
+  "compiled_n3d_kb": 100.3,
+  "meshes": 5,
+  "materials": 8,
+  "textures": 16
 }

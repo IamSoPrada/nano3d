@@ -140,13 +140,7 @@ export const ROAD_SEGMENTS = [
   { id: 'cross_ew_e', pts: sampleSpline(CROSS_EW_CTRL.slice(3), 10, false), halfWidth: 7.6, closed: false },
 ];
 
-export const STUNT_RAMPS = [
-  { name: 'Central Stunt Launch',   x:    0, z:   16, yaw: 0.0,         length: 18, width: 8.5, height: 4.4 },
-  { name: 'Central Reverse Jump',   x:    0, z:  -16, yaw: Math.PI,     length: 18, width: 8.5, height: 4.4 },
-  { name: 'Coastal Overlook Jump',  x:  390, z:  -32, yaw: Math.PI,     length: 16, width: 7.5, height: 3.6 },
-  { name: 'Downtown Boulevard Fly', x:  -65, z:  276, yaw: Math.PI * 0.5, length: 16, width: 7.5, height: 3.4 },
-  { name: 'Canyon Crest Launch',    x: -366, z:   92, yaw: 0.12,        length: 16, width: 7.5, height: 3.8 },
-];
+export const STUNT_RAMPS = [];
 
 export const RACE_CHECKPOINTS = (() => {
   const count = 14;
@@ -286,24 +280,6 @@ export function getWorldSurface(x, z) {
     surface = 'asphalt';
   }
 
-  for (let i = 0; i < STUNT_RAMPS.length; i++) {
-    const rp = STUNT_RAMPS[i];
-    const dx = x - rp.x, dz = z - rp.z;
-    const c = Math.cos(rp.yaw), s = Math.sin(rp.yaw);
-    const lx = dx * c - dz * s;
-    const lz = dx * s + dz * c;
-    const halfW = rp.width * 0.5, halfL = rp.length * 0.5;
-    if (Math.abs(lx) <= halfW && Math.abs(lz) <= halfL) {
-      const base = getTerrainHeight(rp.x, rp.z);
-      const u = (lz + halfL) / rp.length;
-      const rampY = base + (u * u * 0.35 + u * 0.65) * rp.height;
-      if (rampY > y) {
-        y = rampY;
-        surface = 'ramp';
-      }
-    }
-  }
-
   return { y, surface, road, biome };
 }
 
@@ -320,7 +296,7 @@ export function getSurfaceNormal(x, z, out = [0, 1, 0]) {
 }
 
 export function getDistrictName(x, z) {
-  if (Math.hypot(x, z) < 78) return 'Центральная арена';
+  if (Math.hypot(x, z) < 78) return 'Центральная площадь';
   if (z > 135 && Math.abs(x) < 285) return 'Неон-Даунтаун';
   if (x > 210 && z > -240) return 'Прибрежное шоссе';
   if (z < -165) return 'Альпийский серпантин';
@@ -363,6 +339,7 @@ export function generateWorldPlacement(density = 'high') {
   };
 
   const buildings = [];
+  const urbanProps = [];
   const spruces = [];
   const oaks = [];
   const palms = [];
@@ -376,54 +353,114 @@ export function generateWorldPlacement(density = 'high') {
   const trafficLights = [];
   const bridgePylons = [];
 
-  // 1. Real 20k-Tri CC0 Multi-Architecture Downtown Skyline + Oceanfront Luxury Beach Resorts!
-  //    Uses 5 genuinely distinct artist-authored architectures (`bldg_artdeco`, `bldg_office`,
-  //    `bldg_futuristic`, `bldg_hotel`, `bldg_resort`) spaced cleanly on a 38m city grid so
-  //    ZERO buildings ever overlap or clip into roads!
+  // 1. Multi-Architecture Photorealistic Downtown Street-Wall & Skyline + Oceanfront Luxury Beach Resorts!
   const bldgCatalog = [
-    { kind: 'bldg_artdeco',    halfFoot: 7.5,  minSy: 0.85, maxSy: 1.25 },
-    { kind: 'bldg_office',     halfFoot: 11.8, minSy: 0.85, maxSy: 1.28 },
-    { kind: 'bldg_futuristic', halfFoot: 14.5, minSy: 0.88, maxSy: 1.22 },
-    { kind: 'bldg_hotel',      halfFoot: 13.0, minSy: 0.85, maxSy: 1.18 },
-    { kind: 'bldg_resort',     halfFoot: 18.2, minSy: 0.92, maxSy: 1.12 },
+    { kind: 'bldg_artdeco',       halfFoot: 9.2,  minSy: 0.90, maxSy: 1.24 },
+    { kind: 'bldg_office',        halfFoot: 11.8, minSy: 0.88, maxSy: 1.26 },
+    { kind: 'bldg_futuristic',    halfFoot: 12.2, minSy: 0.90, maxSy: 1.20 },
+    { kind: 'bldg_hotel',         halfFoot: 12.4, minSy: 0.88, maxSy: 1.16 },
+    { kind: 'bldg_corner_retail', halfFoot: 11.2, minSy: 0.92, maxSy: 1.14 },
+    { kind: 'bldg_resort',        halfFoot: 18.2, minSy: 0.92, maxSy: 1.12 },
   ];
 
-  for (let gx = -266; gx <= 266; gx += 38) {
-    for (let gz = 148; gz <= 356; gz += 38) {
-      const x = gx + (rand() - 0.5) * 5;
-      const z = gz + (rand() - 0.5) * 5;
-      if (Math.hypot(x, z) < 96) continue;
-      const h = getTerrainHeight(x, z);
-      if (h < 1.35) continue;
+  const canPlaceBuilding = (x, z, footR, roadPad = 2.5) => {
+    if (Math.hypot(x, z) < 92) return false;
+    const h = getTerrainHeight(x, z);
+    if (h < 1.38) return false;
+    const r = queryRoad(x, z);
+    if (r.dist < r.halfWidth + footR + roadPad) return false;
+    for (let i = 0; i < buildings.length; i++) {
+      const b = buildings[i];
+      const minSep = footR + b.footprintR + 2.6;
+      const dx = x - b.x, dz = z - b.z;
+      if (dx * dx + dz * dz < minSep * minSep) return false;
+    }
+    return true;
+  };
 
-      const r = queryRoad(x, z);
-      // Downtown core (near boulevard center) gets tall skyscrapers; outer ring gets hotels!
-      const isCore = Math.abs(x) < 155 && z > 170 && z < 320;
-      const roll = rand();
-      let spec;
-      if (isCore) {
-        spec = roll < 0.28 ? bldgCatalog[0]
-          : roll < 0.56 ? bldgCatalog[1]
-          : roll < 0.78 ? bldgCatalog[2]
-          : bldgCatalog[3];
-      } else {
-        spec = roll < 0.20 ? bldgCatalog[0]
-          : roll < 0.44 ? bldgCatalog[1]
-          : roll < 0.66 ? bldgCatalog[2]
-          : bldgCatalog[3];
-      }
-
-      const sx = 0.88 + rand() * 0.24;
+  // 1a. Continuous Street-Wall Frontage right along Downtown Boulevard & South Cross Avenue sidewalks!
+  //     Eliminates the barren 20m grey desert between road curbs and building storefronts!
+  const dtLoopPts = [];
+  for (let i = 0; i < MAIN_LOOP.length; i++) {
+    const p = MAIN_LOOP[i];
+    if (p.z > 168 && Math.abs(p.x) < 248) dtLoopPts.push(p);
+  }
+  let lastFrontS = -999;
+  for (let i = 0; i < dtLoopPts.length; i++) {
+    const p = dtLoopPts[i];
+    if (Math.abs(p.s - lastFrontS) < 27.5) continue;
+    if (Math.abs(p.x) < 26) continue; // keep Central Cross Avenue intersection wide open
+    const streetYaw = Math.atan2(p.tx, p.tz);
+    let placedHere = false;
+    for (const side of [-1, 1]) {
+      const nearCorner = Math.abs(Math.abs(p.x) - 34) < 18 || Math.abs(Math.abs(p.x) - 96) < 18;
+      const spec = nearCorner
+        ? bldgCatalog[4] // bldg_corner_retail at intersection corners!
+        : bldgCatalog[(Math.abs(Math.round(p.x + side * 17)) + i) % 5];
+      const sx = 0.94 + rand() * 0.12;
       const sy = spec.minSy + rand() * (spec.maxSy - spec.minSy);
-      const sz = 0.88 + rand() * 0.24;
-      const footprintR = spec.halfFoot * Math.max(sx, sz);
-      if (r.dist < r.halfWidth + footprintR + 5.2) continue;
+      const sz = 0.94 + rand() * 0.12;
+      const footR = spec.halfFoot * Math.max(sx, sz);
+      const off = 9.6 + 3.0 + footR;
+      const bx = p.x + p.nx * off * side;
+      const bz = p.z + p.nz * off * side;
+      if (!canPlaceBuilding(bx, bz, footR, 2.35)) continue;
+      const faceYaw = streetYaw + (side > 0 ? Math.PI : 0);
+      const h = getTerrainHeight(bx, bz);
+      buildings.push({
+        kind: spec.kind,
+        x: bx, y: h - 0.04, z: bz, yaw: faceYaw, sx, sy, sz,
+        footprintR: footR,
+        radius: footR * 0.90,
+      });
+      placedHere = true;
+    }
+    if (placedHere) lastFrontS = p.s;
+  }
 
+  // Frontage along South Cross Avenue (`z = 142..242`)
+  for (let az = 148; az <= 236; az += 30) {
+    for (const side of [-1, 1]) {
+      const spec = (az === 148 || az === 236) ? bldgCatalog[4] : bldgCatalog[(az + (side > 0 ? 1 : 3)) % 4];
+      const sx = 0.92 + rand() * 0.12, sy = spec.minSy + rand() * (spec.maxSy - spec.minSy), sz = 0.92 + rand() * 0.12;
+      const footR = spec.halfFoot * Math.max(sx, sz);
+      const bx = 8.0 + side * (7.6 + 3.2 + footR);
+      const bz = az;
+      if (!canPlaceBuilding(bx, bz, footR, 2.4)) continue;
+      const h = getTerrainHeight(bx, bz);
+      buildings.push({
+        kind: spec.kind,
+        x: bx, y: h - 0.04, z: bz, yaw: side > 0 ? -Math.PI * 0.5 : Math.PI * 0.5, sx, sy, sz,
+        footprintR: footR,
+        radius: footR * 0.90,
+      });
+    }
+  }
+
+  // 1b. Dense Mid-Block & Back-Row Downtown Skyline Grid
+  for (let gx = -260; gx <= 260; gx += 34) {
+    for (let gz = 144; gz <= 356; gz += 34) {
+      const x = gx + (rand() - 0.5) * 3.2;
+      const z = gz + (rand() - 0.5) * 3.2;
+      const isCore = Math.abs(x) < 165 && z > 170 && z < 325;
+      const roll = rand();
+      const spec = isCore
+        ? (roll < 0.28 ? bldgCatalog[0] : roll < 0.56 ? bldgCatalog[1] : roll < 0.76 ? bldgCatalog[2] : roll < 0.90 ? bldgCatalog[3] : bldgCatalog[4])
+        : (roll < 0.18 ? bldgCatalog[0] : roll < 0.38 ? bldgCatalog[1] : roll < 0.58 ? bldgCatalog[2] : roll < 0.80 ? bldgCatalog[3] : bldgCatalog[4]);
+
+      const sx = 0.90 + rand() * 0.20;
+      const sy = spec.minSy + rand() * (spec.maxSy - spec.minSy);
+      const sz = 0.90 + rand() * 0.20;
+      const footR = spec.halfFoot * Math.max(sx, sz);
+      if (!canPlaceBuilding(x, z, footR, 3.0)) continue;
+
+      const h = getTerrainHeight(x, z);
       const yaw = Math.floor(rand() * 4) * (Math.PI * 0.5);
       buildings.push({
         kind: spec.kind,
-        x, y: h - 0.15, z, yaw, sx, sy, sz,
-        radius: footprintR * 0.92,
+        x, y: h - 0.06, z, yaw, sx, sy, sz,
+        footprintR: footR,
+        radius: footR * 0.90,
       });
     }
   }
@@ -441,7 +478,85 @@ export function generateWorldPlacement(density = 'high') {
     if (h > 1.2 && r.dist > r.halfWidth + 19.5) {
       buildings.push({
         kind: 'bldg_resort', x: rx, y: h - 0.2, z: rz, yaw,
-        sx: 1.0, sy: 1.0, sz: 1.0, radius: 17.5,
+        sx: 1.0, sy: 1.0, sz: 1.0, footprintR: 18.2, radius: 17.5,
+      });
+    }
+  }
+
+  // 1c. Real Photoscanned Poly Haven CC0 Downtown Sidewalk Furniture, Planters, Street Trees & HVAC!
+  for (let i = 0; i < MAIN_LOOP.length; i += 2) {
+    const p = MAIN_LOOP[i];
+    if (p.z < 152 || Math.abs(p.x) > 258) continue;
+    const tangYaw = Math.atan2(p.tx, p.tz);
+    const sidewalkY = p.y + 0.185;
+    for (const side of [-1, 1]) {
+      // Keep Cross-Avenue junction & mid-boulevard crosswalk ramps completely unobstructed
+      if (Math.abs(p.x) < 22 || Math.abs(Math.abs(p.x) - 96) < 4.5) continue;
+      const px = (off, fwd = 0) => p.x + p.nx * off * side + p.tx * fwd;
+      const pz = (off, fwd = 0) => p.z + p.nz * off * side + p.tz * fwd;
+      const inwardYaw = tangYaw + (side > 0 ? -Math.PI * 0.5 : Math.PI * 0.5);
+
+      if ((i % 6) === 0) {
+        // Photoscanned street planter box overflowing with shrub greenery + deciduous urban street tree!
+        const ux = px(11.45), uz = pz(11.45);
+        urbanProps.push({ kind: 'urban_planter', x: ux, y: sidewalkY, z: uz, yaw: tangYaw, sc: 1.0 });
+        if (((i + (side > 0 ? 0 : 6)) % 12) === 0) {
+          oaks.push({ x: ux, y: sidewalkY + 0.24, z: uz, yaw: rand() * Math.PI * 2, sc: 0.56 + rand() * 0.16 });
+        }
+      } else if ((i % 6) === 2) {
+        // Photoscanned heritage cast-iron pedestrian sidewalk lamp + wooden sidewalk bench + metal trash bin!
+        urbanProps.push({ kind: 'urban_lamp',  x: px(10.42),       y: sidewalkY, z: pz(10.42),       yaw: inwardYaw, sc: 1.0 });
+        urbanProps.push({ kind: 'urban_bench', x: px(12.25, 0.0),  y: sidewalkY, z: pz(12.25, 0.0),  yaw: inwardYaw, sc: 1.0 });
+        urbanProps.push({ kind: 'urban_trash', x: px(12.18, 1.38), y: sidewalkY, z: pz(12.18, 1.38), yaw: tangYaw,   sc: 1.0 });
+      } else if ((i % 12) === 4) {
+        // Photoscanned red cast-iron fire hydrant near curb + sidewalk telecom/signal utility cabinet!
+        urbanProps.push({ kind: 'urban_hydrant', x: px(10.22, -0.4), y: sidewalkY, z: pz(10.22, -0.4), yaw: inwardYaw, sc: 1.0 });
+        urbanProps.push({ kind: 'urban_utility', x: px(12.42,  0.8), y: sidewalkY, z: pz(12.42,  0.8), yaw: tangYaw,   sc: 1.0 });
+      }
+    }
+  }
+
+  // Mount photoscanned HVAC condenser units & plaza shrubs on the first 32 Downtown buildings
+  for (let bi = 0; bi < Math.min(32, buildings.length); bi++) {
+    const b = buildings[bi];
+    if (b.kind === 'bldg_resort') continue;
+    const cy = Math.cos(b.yaw), sy = Math.sin(b.yaw);
+    const sideDist = b.footprintR * 0.78;
+    // Side-alley wall-mounted HVAC unit pair
+    urbanProps.push({
+      kind: 'urban_ac',
+      x: b.x + cy * sideDist,
+      y: b.y + 3.4,
+      z: b.z - sy * sideDist,
+      yaw: b.yaw + Math.PI * 0.5,
+      sc: 1.15,
+    });
+    // Forecourt corner landscaping shrub
+    if ((bi & 1) === 0) {
+      const frontDist = b.footprintR + 1.45;
+      urbanProps.push({
+        kind: 'urban_shrub',
+        x: b.x + sy * frontDist + cy * 4.4,
+        y: b.y + 0.16,
+        z: b.z + cy * frontDist - sy * 4.4,
+        yaw: rand() * Math.PI * 2,
+        sc: 0.78,
+      });
+    }
+  }
+
+  // Photoscanned concrete Jersey road barriers guarding coastal suspension bridge approaches (aligned lengthwise!)
+  for (const idx of [64, 65, 67, 68, 80, 81, 83, 84, 96, 97, 99, 100]) {
+    const p = MAIN_LOOP[idx % MAIN_LOOP.length];
+    const yaw = Math.atan2(p.tx, p.tz) + Math.PI * 0.5;
+    for (const side of [-1, 1]) {
+      urbanProps.push({
+        kind: 'urban_barrier',
+        x: p.x + p.nx * 10.35 * side,
+        y: p.y + 0.04,
+        z: p.z + p.nz * 10.35 * side,
+        yaw,
+        sc: 1.0,
       });
     }
   }
@@ -465,6 +580,8 @@ export function generateWorldPlacement(density = 'high') {
   }
   for (const [tx, tz, yaw] of [
     [11, 265, Math.PI], [-11, 289, 0],
+    [99, 259, Math.PI], [-99, 281, 0],
+    [-93, 259, Math.PI], [93, 281, 0],
     [10, 62, Math.PI], [-10, -62, 0],
     [62, -10, -Math.PI * 0.5], [-62, 10, Math.PI * 0.5],
   ]) {
@@ -573,6 +690,8 @@ export function generateWorldPlacement(density = 'high') {
     const x = Math.cos(ang) * rad, z = Math.sin(ang) * rad;
     const h = getTerrainHeight(x, z);
     if (h < 0.65 || h > 9.0) continue;
+    // Keep Downtown concrete blocks clear of wild beach palms (Downtown sidewalks have structured planters!)
+    if (z > 132 && Math.abs(x) < 276) continue;
     const r = queryRoad(x, z);
     if (r.dist < r.halfWidth + 5.8) continue;
     palms.push({ x, y: h - 0.15, z, yaw: rand() * Math.PI * 2, sc: 0.85 + rand() * 0.62 });
@@ -614,7 +733,7 @@ export function generateWorldPlacement(density = 'high') {
   }
 
   return {
-    buildings, spruces, oaks, palms, boulders, cliffs, lamps, arches,
+    buildings, urbanProps, spruces, oaks, palms, boulders, cliffs, lamps, arches,
     guardrails, chevrons, billboards, trafficLights, bridgePylons,
   };
 }

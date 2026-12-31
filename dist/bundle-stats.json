@@ -1,18 +1,18 @@
 {
-  "minified_bytes": 80279,
-  "minified_kb": 78.4,
-  "gzip_bytes": 30949,
-  "gzip_kb": 30.22,
-  "brotli_bytes": 27358,
-  "brotli_kb": 26.72,
+  "minified_bytes": 80470,
+  "minified_kb": 78.58,
+  "gzip_bytes": 31054,
+  "gzip_kb": 30.33,
+  "brotli_bytes": 27419,
+  "brotli_kb": 26.78,
   "wasm_bytes": 0,
   "modern_pack": {
-    "minified_bytes": 271530,
-    "minified_kb": 265.17,
-    "gzip_bytes": 90846,
-    "gzip_kb": 88.72,
-    "brotli_bytes": 74575,
-    "brotli_kb": 72.83
+    "minified_bytes": 271988,
+    "minified_kb": 265.61,
+    "gzip_bytes": 91038,
+    "gzip_kb": 88.9,
+    "brotli_bytes": 74619,
+    "brotli_kb": 72.87
   },
   "inspector_devtools": {
     "minified_bytes": 18750,
@@ -72,8 +72,8 @@
       "brotli_kb": 3.04
     },
     "ssr": {
-      "gzip_kb": 4.45,
-      "brotli_kb": 4.08
+      "gzip_kb": 4.49,
+      "brotli_kb": 4.11
     },
     "volumetrics": {
       "gzip_kb": 5.78,
@@ -95,8 +95,8 @@
     "three_webgpu_min_kb": 1120.42,
     "three_webgpu_gzip_kb": 309.2,
     "three_webgpu_plus_gltf_gzip_kb": 322.69,
-    "ratio_core_vs_three_webgl_gzip": 6.27,
-    "ratio_core_vs_three_webgpu_plus_gltf_gzip": 10.68,
-    "ratio_modern_vs_three_webgpu_plus_gltf_gzip": 3.64
+    "ratio_core_vs_three_webgl_gzip": 6.25,
+    "ratio_core_vs_three_webgpu_plus_gltf_gzip": 10.64,
+    "ratio_modern_vs_three_webgpu_plus_gltf_gzip": 3.63
   }
 }

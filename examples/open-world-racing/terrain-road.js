@@ -447,12 +447,25 @@ fn evalRoadPixel(inp: RVOut) -> SurfMRT {
   let dist = length(toCam);
   let V = toCam / max(dist, 1e-4);
 
-  let paintMask = smoothstep(0.14, 0.30, max(alb.r, alb.g));
+  var paintMask = smoothstep(0.14, 0.30, max(alb.r, alb.g));
   let curb = 1.0 - smoothstep(0.058, 0.068, uv.x) * smoothstep(0.942, 0.932, uv.x);
+  // In Downtown & Central Plaza, replace red-white racetrack rumble blocks with dark granite urban street gutters + storm drains!
+  let inUrban = max(
+    smoothstep(134.0, 152.0, wp.z) * (1.0 - smoothstep(262.0, 282.0, abs(wp.x))),
+    1.0 - smoothstep(62.0, 80.0, length(wp.xz)),
+  );
   var ao = clamp(arm.r, 0.25, 1.0);
   var rough = clamp(arm.g, 0.34, 0.88);
   var metal = clamp(arm.b * 0.18, 0.0, 0.12);
   var N = normalize(T * nRaw.x * 1.05 + B * nRaw.y * 1.05 + geoN * max(0.40, nRaw.z));
+  if (curb > 0.005 && inUrban > 0.01) {
+    let drainSlot = step(0.93, fract(uv.y * 0.35)) * step(0.22, fract(uv.y * 18.0));
+    let graniteGutter = mix(vec3f(0.068, 0.071, 0.076) * (0.82 + 0.34 * arm.r), vec3f(0.018, 0.020, 0.022), drainSlot * 0.75);
+    let urbanCurbW = curb * inUrban;
+    alb = mix(alb, graniteGutter, urbanCurbW);
+    rough = mix(rough, mix(0.68, 0.42, drainSlot), urbanCurbW);
+    N = normalize(mix(N, geoN, urbanCurbW * 0.75));
+  }
 
   let fastRoad = (i32(round(surfSky.cloudCol.w)) & 1) != 0;
   let scanNear = select(48.0, 34.0, fastRoad);
@@ -497,8 +510,29 @@ fn evalRoadPixel(inp: RVOut) -> SurfMRT {
 
   alb *= 0.88 + macroWear * 0.24;
 
-  // Exclude raised outer FIA red-white curbs (u < 0.064 || u > 0.936)
-  let roadInterior = smoothstep(0.062, 0.115, uv.x) * smoothstep(0.938, 0.885, uv.x);
+  // Weathered white thermoplastic pedestrian zebra crosswalks at Downtown Boulevard intersections!
+  if (inUrban > 0.5 && curb < 0.1) {
+    let xwMain = (1.0 - smoothstep(1.6, 2.0, abs(abs(wp.x) - 16.5))) * (1.0 - smoothstep(8.2, 9.2, abs(wp.z - 277.0)));
+    let xwMid  = (1.0 - smoothstep(1.6, 2.0, abs(abs(wp.x) - 96.0))) * (1.0 - smoothstep(8.2, 9.2, abs(wp.z - 271.0)));
+    let xwCross = (1.0 - smoothstep(1.5, 1.9, abs(wp.z - 256.0))) * (1.0 - smoothstep(6.6, 7.4, abs(wp.x)));
+    let xwZone = max(max(xwMain, xwMid), xwCross);
+    if (xwZone > 0.01) {
+      let barCoord = select(uv.x * 12.0, wp.x * 0.85, xwCross > 0.5);
+      let bar = smoothstep(0.32, 0.37, fract(barCoord)) * (1.0 - smoothstep(0.83, 0.88, fract(barCoord)));
+      let xwWear = clamp(0.52 + 0.55 * ao - 0.30 * (1.0 - macroWear), 0.25, 0.92);
+      let xwMask = xwZone * bar * xwWear * (1.0 - smoothstep(0.06, 0.11, min(uv.x, 1.0 - uv.x)));
+      alb = mix(alb, vec3f(0.54, 0.55, 0.57) * (0.80 + 0.25 * ao), xwMask);
+      rough = mix(rough, 0.54, xwMask * 0.75);
+      paintMask = max(paintMask, xwMask);
+    }
+  }
+
+  // Exclude raised outer FIA red-white curbs (u < 0.064 || u > 0.936), while allowing wet downtown granite gutters!
+  let roadInterior = mix(
+    smoothstep(0.062, 0.115, uv.x) * smoothstep(0.938, 0.885, uv.x),
+    1.0,
+    inUrban,
+  );
 
   // Weather-driven wetness with organic dry/damp patches & raised thermoplastic paint drainage so lane markings stay legible!
   let filmGlobal = clamp(surfSky.horizonCol.w, 0.0, 1.0);

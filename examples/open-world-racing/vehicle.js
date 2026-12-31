@@ -323,11 +323,7 @@ export class PlayerVehicle {
     if (this.grounded) {
       const slopeDy = groundY - prevY;
       const expectedVy = slopeDy / Math.max(dt, 1e-4);
-      if (surf.surface === 'ramp' && nextSurf.surface !== 'ramp' && speedHoriz > 16) {
-        this.grounded = false;
-        this.vy = Math.max(6.4, Math.min(19.5, speedHoriz * 0.29));
-        this.airtime = 0; this.jumpOriginX = this.x; this.jumpOriginZ = this.z;
-      } else if (groundY < prevY - 1.35 && speedHoriz > 24) {
+      if (groundY < prevY - 1.35 && speedHoriz > 24) {
         this.grounded = false;
         this.vy = Math.max(1.5, expectedVy * 0.35);
         this.airtime = 0; this.jumpOriginX = this.x; this.jumpOriginZ = this.z;
@@ -341,14 +337,6 @@ export class PlayerVehicle {
       this.suspSquat = -Math.min(0.20, impactVel * 0.014);
       for (let w = 0; w < 4; w++) this.wheelTravelVel[w] = Math.min(2.5, impactVel * 0.25);
       if (impactVel > 2.2) this.onEvent?.('landing', { impactVel });
-      if (this.airtime > 0.45) {
-        const jumpDist = Math.hypot(this.x - this.jumpOriginX, this.z - this.jumpOriginZ);
-        if (jumpDist > 12) {
-          const pts = Math.round(jumpDist * 18 + this.airtime * 120);
-          this.totalScore += pts;
-          this.onEvent?.('stuntJump', { distance: Math.round(jumpDist), airtime: this.airtime, points: pts });
-        }
-      }
       this.airtime = 0;
     }
 

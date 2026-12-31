@@ -368,7 +368,9 @@ fn evalUnifiedIbl(
   let viewDist = length(frame.camPosTime.xyz - worldPos);
   let ssrDistW = 1.0 - smoothstep(190.0, 255.0, viewDist);
   let hBase = select(0.0, clamp(wetSsrCover, 0.0, 1.0) * ssrDistW, ssrMode >= 0.5);
-  let hCC = select(0.0, (1.0 - pw) * ssrDistW, ssrMode > 1.5 && clearcoat > 0.01);
+  // Exclude only the player car's own body (< 3.2m from probe anchor) from SSR so nearby storefront glass reflects the car!
+  let selfCarProbe = select(0.0, 1.0 - smoothstep(2.3, 3.4, distance(worldPos, envP[1].xyz)), envP[0].y > 0.5);
+  let hCC = select(0.0, (1.0 - selfCarProbe) * ssrDistW, ssrMode > 1.5 && clearcoat > 0.01);
 
   let diffTerm = (vec3f(1.0) - fresnelAmb) * (1.0 - metallic) * albedo * envDiff * baseCoatScale * ao;
   let baseSpecVec = fresnelAmb * specAtten * ao;
@@ -376,7 +378,10 @@ fn evalUnifiedIbl(
   var ssrWeight = hBase * dot(baseSpecVec, vec3f(0.33333334));
 
   if (clearcoat > 0.01) {
-    let wCC = clearcoat * (0.045 + 0.955 * omNv5) * ao;
+    // clearcoat 0..1 = dielectric car lacquer (F0=0.045); >1.0 = double-glazed Low-E architectural glass (F0 up to 0.28)
+    let ccStrength = min(clearcoat, 1.0);
+    let ccF0 = mix(0.045, 0.28, clamp(clearcoat - 1.0, 0.0, 1.0));
+    let wCC = ccStrength * (ccF0 + (1.0 - ccF0) * omNv5) * ao;
     let ccSpec = evalEnvSpecular(worldPos, R, 0.04);
     specTerm += ccSpec * (wCC * (1.0 - hCC));
     ssrWeight = max(ssrWeight, hCC * wCC);
@@ -983,12 +988,14 @@ fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
   let viewDist = length(frame.camPosTime.xyz - worldPos);
   let cascadeLayer = selectCsmCascade(viewDist);
   let V = (frame.camPosTime.xyz - worldPos) / max(viewDist, 1e-4);
-  let clearcoat = clamp(mat.pbrParams.w, 0.0, 1.0);
+  let rawClearcoat = clamp(mat.pbrParams.w, 0.0, 2.0);
+  let clearcoat = min(rawClearcoat, 1.0);
   let nv = clamp(dot(N, V), 0.0, 1.0);
   let omNv = 1.0 - nv;
-  let ccFresnel = clearcoat * (0.08 + 0.92 * omNv * omNv * omNv * omNv);
+  let ccF0Core = mix(0.08, 0.28, clamp(rawClearcoat - 1.0, 0.0, 1.0));
+  let ccFresnel = clearcoat * (ccF0Core + (1.0 - ccF0Core) * omNv * omNv * omNv * omNv);
   let baseCoatScale = 1.0 - ccFresnel * 0.50;
-  let iblOut = evalUnifiedIbl(worldPos, N, V, albedo, roughness, metallic, ao, clearcoat, 0.0);
+  let iblOut = evalUnifiedIbl(worldPos, N, V, albedo, roughness, metallic, ao, rawClearcoat, 0.0);
   let nrmPacked = vec4f(encodeNormalOctY(N), select(roughness, 0.045, clearcoat > 0.05), iblOut.a);
   if (debugMode == 1u) { return ResolveMRT(vec4f(debugHashColor(pair.y * 19u + pair.x * 7u), 1.0), nrmPacked); }
   if (debugMode == 2u) { return ResolveMRT(vec4f(N * 0.5 + 0.5, 1.0), nrmPacked); }

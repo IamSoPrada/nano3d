@@ -32,7 +32,7 @@ import {
 } from '../../src/modules/index.js';
 import { InspectorPlugin } from '../../src/modules/inspector.js';
 import {
-  MAIN_LOOP, ROAD_SEGMENTS, STUNT_RAMPS, RACE_CHECKPOINTS,
+  MAIN_LOOP, ROAD_SEGMENTS, RACE_CHECKPOINTS,
   getWorldSurface, generateWorldPlacement,
 } from './world-data.mjs';
 import { PlayerVehicle, TrafficSystem } from './vehicle.js';
@@ -40,6 +40,7 @@ import { RacingAudio } from './audio-engine.js';
 import { SkyAtmospherePlugin, SKY_PRESETS, getSkyShaderWGSL } from './sky-atmosphere.js';
 import { TerrainRoadPlugin } from './terrain-road.js';
 import { GrassFieldPlugin } from './grass-field.js';
+import { AwningClothPlugin } from './awning-cloth.js';
 import { OceanWaterPlugin } from './ocean-water.js';
 import { WeatherSystem } from './weather.js';
 import { ChaseCamera } from './chase-camera.js';
@@ -264,10 +265,6 @@ class MinimapRenderer {
       mc.lineJoin = 'round';
       mc.stroke();
     }
-    mc.fillStyle = '#38e0f8';
-    for (const rp of STUNT_RAMPS) {
-      mc.fillRect(h + rp.x * s - 2.5, h + rp.z * s - 2.5, 5, 5);
-    }
   }
 
   draw(car, trafficCars, raceState) {
@@ -415,17 +412,18 @@ async function main() {
   const compressor = await engine.use(new GPUBlockCompressor({ format: 'auto' }));
   const csmPlugin = await engine.use(new CSMPlugin({ mapSize: 1536, splits: [22, 76, 210] }));
   const clusteredLights = await engine.use(new ClusteredLightsPlugin({ maxLights: 2048 }));
-  const impostors = await engine.use(new ImpostorPlugin({ grid: 8, atlasSize: 1024, maxSlots: 14 }));
+  const impostors = await engine.use(new ImpostorPlugin({ grid: 8, atlasSize: 1024, maxSlots: 16 }));
   const weather = new WeatherSystem('auto');
   const terrainRoad = await engine.use(new TerrainRoadPlugin('sunset'));
   const grassField = await engine.use(new GrassFieldPlugin());
+  const awningCloth = await engine.use(new AwningClothPlugin());
   const skyPlugin = await engine.use(new SkyAtmospherePlugin('sunset'));
   const oceanWater = await engine.use(new OceanWaterPlugin('sunset'));
   const ssrPlugin = await engine.use(new SSRPlugin({
     maxSteps: 28,
     maxRadiance: 14.0,
     wetness: weather.wetness,
-    allowDryClearcoat: false,
+    allowDryClearcoat: true,
   }));
   const volumetrics = await engine.use(new VolumetricsPlugin({
     maxHaloLights: 32,
@@ -471,9 +469,10 @@ async function main() {
 
   // 2. Load Photoreal Poly Haven World + CAD Buildings + Botanical Trees + Watertight Cliffs/Palms/Props + 4 Studio Garage Cars + Spinning-Wheel Traffic!
   loadingSub.textContent = 'Загрузка мира (Poly Haven PBR) + 4 студийных суперкара (Ferrari / Aventador / Porsche 911 / BMW M4) + трафик…';
-  const [asset, archAsset, treesAsset, propsAsset, ferrariAsset, aventadorAsset, porscheAsset, bmwm4Asset, fleetAsset, carsMeta] = await Promise.all([
+  const [asset, archAsset, urbanAsset, treesAsset, propsAsset, ferrariAsset, aventadorAsset, porscheAsset, bmwm4Asset, fleetAsset, carsMeta] = await Promise.all([
     engine.loadAsset('./assets/horizon_world.n3d'),
     engine.loadAsset('./assets/arch_buildings.n3d'),
+    engine.loadAsset('./assets/urban_props.n3d'),
     engine.loadAsset('./assets/botanical_trees.n3d'),
     engine.loadAsset('./assets/nature_props.n3d'),
     engine.loadAsset('./assets/ferrari_458.n3d'),
@@ -485,18 +484,22 @@ async function main() {
   ]);
   const M = asset.meshByName;
   const B = archAsset.meshByName;
+  const U = urbanAsset.meshByName;
   const T = treesAsset.meshByName;
   const P = propsAsset.meshByName;
-  const totalAssetsBytes = asset.byteLength + archAsset.byteLength + treesAsset.byteLength + propsAsset.byteLength
+  const totalAssetsBytes = asset.byteLength + archAsset.byteLength + urbanAsset.byteLength + treesAsset.byteLength + propsAsset.byteLength
     + ferrariAsset.byteLength + aventadorAsset.byteLength + porscheAsset.byteLength + bmwm4Asset.byteLength + fleetAsset.byteLength;
 
   // Normalize foliage palette before baking 8x8 Hemi-Octahedral GPU Impostors so 3D crowns and impostors match 1:1
   applyNaturalFoliageTint(engine.renderer);
-  impostors.bakeMesh(B.bldg_artdeco,    { switchDist: 280 });
-  impostors.bakeMesh(B.bldg_office,     { switchDist: 260 });
-  impostors.bakeMesh(B.bldg_futuristic, { switchDist: 250 });
-  impostors.bakeMesh(B.bldg_hotel,      { switchDist: 230 });
-  impostors.bakeMesh(B.bldg_resort,     { switchDist: 220 });
+  impostors.bakeMesh(B.bldg_artdeco,       { switchDist: 280 });
+  impostors.bakeMesh(B.bldg_office,        { switchDist: 260 });
+  impostors.bakeMesh(B.bldg_futuristic,    { switchDist: 250 });
+  impostors.bakeMesh(B.bldg_hotel,         { switchDist: 230 });
+  if (B.bldg_corner_retail !== undefined) {
+    impostors.bakeMesh(B.bldg_corner_retail, { switchDist: 225 });
+  }
+  impostors.bakeMesh(B.bldg_resort,        { switchDist: 220 });
   impostors.bakeMesh(T.tree_pine,       { switchDist: 43 });
   impostors.bakeMesh(T.tree_oak,        { switchDist: 43 });
   impostors.bakeMesh(P.tree_palm,       { switchDist: 50 });
@@ -505,14 +508,6 @@ async function main() {
   impostors.bakeMesh(P.prop_lamp,       { switchDist: 90 });
 
   // 3. Static World Landmarks (224x224 Splat Terrain, 1024^2 Wet-Puddle Highway & Gerstner Ocean are rendered by dedicated AAA WebGPU Plugins!)
-  for (const rp of STUNT_RAMPS) {
-    const baseY = getWorldSurface(rp.x, rp.z).road.onRoad ? getWorldSurface(rp.x, rp.z).road.roadY : getWorldSurface(rp.x, rp.z).y;
-    engine.spawn(M.stunt_ramp, {
-      position: [rp.x, baseY - 0.05, rp.z],
-      euler: [0, rp.yaw, 0],
-      scale: [rp.width, rp.height, rp.length],
-    });
-  }
 
   // Calibrate all 62 vehicle materials across the 4 garage cars + 5-car traffic fleet and day/night building windows
   const materialDirector = createMaterialDirector(engine.renderer, {
@@ -521,7 +516,7 @@ async function main() {
     porsche: porscheAsset,
     bmwm4: bmwm4Asset,
     fleet: fleetAsset,
-  });
+  }, archAsset);
 
   // Spawn 4-Car Dream Garage (instant 0.01 ms live swap via `G` key; `noMotionBlur: true` keeps player car razor-sharp!)
   const spawnGarageRig = (meshMap, prefix, wheelSpec) => ({
@@ -546,28 +541,28 @@ async function main() {
       id: 'ferrari',
       name: 'Ferrari 458 Italia',
       short: 'Ferrari 458',
-      info: `${(ferrariMeta.triangles / 1000).toFixed(0)}k полигонов · 4.5L V8 9000 RPM`,
+      info: `${(ferrariMeta.triangles / 1000).toFixed(0)}k полигонов · 4.5L Flat-Plane V8 · 9 000 об/мин`,
       rig: spawnGarageRig(ferrariAsset.meshByName, 'ferrari', ferrariMeta.wheels),
     },
     {
       id: 'aventador',
       name: 'Lamborghini Aventador',
       short: 'Aventador V12',
-      info: `${(aventadorMeta.triangles / 1000).toFixed(0)}k полигонов · 6.5L V12 358 км/ч`,
+      info: `${(aventadorMeta.triangles / 1000).toFixed(0)}k полигонов · 6.5L Атмо V12 · отстрелы ISR`,
       rig: spawnGarageRig(aventadorAsset.meshByName, 'aventador', aventadorMeta.wheels),
     },
     {
       id: 'porsche',
       name: 'Porsche 911 (930) Turbo',
       short: 'Porsche 911',
-      info: `${(porscheMeta.triangles / 1000).toFixed(0)}k полигонов · 3.0L Flat-6 Turbo`,
+      info: `${(porscheMeta.triangles / 1000).toFixed(0)}k полигонов · 3.0L Boxer-6 Air-Cooled · KKK Turbo`,
       rig: spawnGarageRig(porscheAsset.meshByName, 'porsche', porscheMeta.wheels),
     },
     {
       id: 'bmwm4',
       name: 'BMW M4 Competition',
       short: 'BMW M4',
-      info: `${(bmwm4Meta.triangles / 1000).toFixed(0)}k полигонов · 3.0L Twin-Turbo I6`,
+      info: `${(bmwm4Meta.triangles / 1000).toFixed(0)}k полигонов · 3.0L S58 Bi-Turbo I6 · M-Burble`,
       rig: spawnGarageRig(bmwm4Asset.meshByName, 'bmwm4', bmwm4Meta.wheels),
     },
   ];
@@ -626,6 +621,7 @@ async function main() {
     buildingVolumes = [];
 
     const pl = generateWorldPlacement(density);
+    awningCloth.setBuildingInstances(pl.buildings);
     for (const b of pl.buildings) {
       const mId = B[b.kind];
       dynamicPropIds.push(engine.spawn(mId, {
@@ -664,6 +660,19 @@ async function main() {
     for (const l of pl.lamps) {
       dynamicPropIds.push(engine.spawn(P.prop_lamp, { position: [l.x, l.y, l.z], euler: [0, l.yaw, 0], castShadow: false }));
     }
+    if (pl.urbanProps) {
+      for (const up of pl.urbanProps) {
+        const mId = U[up.kind];
+        if (mId !== undefined) {
+          dynamicPropIds.push(engine.spawn(mId, {
+            position: [up.x, up.y, up.z],
+            euler: [0, up.yaw, 0],
+            scale: up.sc ?? 1.0,
+            castShadow: false,
+          }));
+        }
+      }
+    }
     pl.spruces.forEach((p, idx) => {
       dynamicPropIds.push(engine.spawn(T.tree_pine, { position: [p.x, p.y, p.z], euler: [0, p.yaw, 0], scale: p.sc, castShadow: (idx % 3) === 0 }));
     });
@@ -683,14 +692,14 @@ async function main() {
     }
 
     if (neonArchLightIndices.length === 0) {
-      pl.arches.forEach((a, i) => {
-        const col = (i & 1) ? [0.16, 0.88, 1.0] : [1.0, 0.22, 0.72];
-        neonArchLightIndices.push(engine.addPointLight([a.x, a.y + 7.8, a.z], col, 26, 40));
+      pl.arches.forEach((a) => {
+        // Warm overhead highway sign-wash floodlight illumination (replaces arcade pink/cyan glow!)
+        neonArchLightIndices.push(engine.addPointLight([a.x, a.y + 7.4, a.z], [1.0, 0.88, 0.68], 20, 34));
       });
       pl.billboards.slice(0, 8).forEach((bb) => {
-        neonArchLightIndices.push(engine.addPointLight([bb.x, bb.y + 9.5, bb.z], [0.95, 0.36, 0.85], 20, 34));
+        neonArchLightIndices.push(engine.addPointLight([bb.x, bb.y + 10.5, bb.z], [1.0, 0.90, 0.74], 18, 30));
       });
-      neonArchLightIndices.push(engine.addPointLight([0, 9, 0], [0.22, 0.85, 1.0], 26, 48));
+      neonArchLightIndices.push(engine.addPointLight([0, 9, 0], [1.0, 0.84, 0.60], 22, 46));
     }
     if (streetLampLightIndices.length === 0) {
       const tp = TIME_PRESETS[timeIdx] || TIME_PRESETS[0];
@@ -724,6 +733,8 @@ async function main() {
     setRigVisible(carIds, true);
     car.syncSceneEntities(engine.scene, carIds);
     $('btnGarageLabel').textContent = entry.short;
+    const elRpmMax = $('hudRpmMax');
+    if (elRpmMax) elRpmMax.textContent = `${(car.spec.redlineRpm / 1000).toFixed(1)}k`;
     if (announce) showBanner(entry.name, entry.info, 2.1);
   }
   selectGarageCar(0, false);
@@ -921,11 +932,7 @@ async function main() {
   }
 
   car.onEvent = (type, p) => {
-    if (type === 'stuntJump') {
-      showBanner(`ПРЫЖОК ${p.distance} М`, `+${p.points} очков · ${p.airtime.toFixed(1)} с в воздухе`, 2.2);
-      racingAudio.playCheckpoint();
-      particles.burst([car.x, car.y + 0.5, car.z], 75, [0.16, 0.68, 1.15], 8.5);
-    } else if (type === 'landing') {
+    if (type === 'landing') {
       racingAudio.playLandingThump(p.impactVel);
     } else if (type === 'gearshift') {
       // Twin-pipe blue-white -> orange exhaust backfire flame + brief warm rear light flash on upshifts
@@ -1179,6 +1186,7 @@ async function main() {
     car.syncSceneEntities(engine.scene, carIds);
     roadFx.step(dt);
     grassField.setCarState(car.x, car.y, car.z, car.vx, car.vz);
+    awningCloth.setCarAndEnvironment(car.x, car.y, car.z, Math.hypot(car.vx, car.vz), 1.0 + weather.wetness * 0.45, timeIdx);
     volumetrics.setHeadlightPose(car.x, car.y, car.z, car.yaw, TIME_PRESETS[timeIdx].headScatter);
     volumetrics.fogBaseY = Math.max(1.8, car.y * 0.45);
     racingAudio.update(car, dt);
@@ -1526,7 +1534,7 @@ async function main() {
 
   // Expose public telemetry & automation handle AFTER warmup and engine.start() so E.stop() in test harnesses stays stopped
   window.__NANO_HORIZON__ = {
-    engine, car, traffic, raceState, weather, terrainRoad, grassField, skyPlugin, oceanWater, ssrPlugin, volumetrics, giPlugin, taaPlugin, postfx, qualityPlugin, impostors, particles, carOcclusion, roadFx, roadProbes, environmentPlugin, materialDirector, chaseCam, titleIntro, cineDirector, inspector, compressor, garageCars, racingAudio,
+    engine, car, traffic, raceState, weather, terrainRoad, grassField, awningCloth, skyPlugin, oceanWater, ssrPlugin, volumetrics, giPlugin, taaPlugin, postfx, qualityPlugin, impostors, particles, carOcclusion, roadFx, roadProbes, environmentPlugin, materialDirector, chaseCam, titleIntro, cineDirector, inspector, compressor, garageCars, racingAudio,
     spawnCalibrationSpheres,
     clearCalibrationSpheres,
     bakeDowntownLightGrid: (opts = {}) => environmentPlugin.bakeLightGrid({

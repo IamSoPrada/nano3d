@@ -26,16 +26,25 @@ The showcase racing demo under [`examples/open-world-racing/`](./examples/open-w
 
 | Asset / Pack | Source | License |
 |---|---|---|
-| Terrain, highway, macro-scanned asphalt (`scan_alb/nor/arm`), concrete, sand, grass, gravel, cliff, rock, and architectural facade PBR sets (`asphalt_track`, `concrete_pavement_02`, `coast_sand_03`, `aerial_grass_rock`, `cliff_side`, `rock_face`, `bark_brown_02`, `concrete_tile_facade`, `large_sandstone_blocks_01`, `brick_wall_001`, `beige_wall_001`, `metal_plate_02`, `oak_wood_planks`, etc.) | [Poly Haven](https://polyhaven.com/) / [ambientCG](https://ambientcg.com/) | [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/) |
+| Terrain, highway, macro-scanned asphalt (`scan_alb/nor/arm`), concrete, sand, grass, gravel, cliff, rock, and architectural facade PBR sets (`asphalt_track`, `concrete_pavement_02`, `coast_sand_03`, `aerial_grass_rock`, `cliff_side`, `rock_face`, `bark_brown_02`, `concrete_tile_facade`, `rectangular_facade_tiles`, `granite_tile_02`, `herringbone_pavement_02`, `large_sandstone_blocks_01`, `brick_wall_001`, `brick_wall_005`, `beige_wall_001`, `metal_plate_02`, `oak_wood_planks`, etc.) | [Poly Haven](https://polyhaven.com/) / [ambientCG](https://ambientcg.com/) | [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/) |
+| Photoscanned urban streetscape & street-furniture 3D models (`urban_props.n3d`: `street_lamp_01`, `planter_box_01`, `shrub_02`, `painted_wooden_bench`, `fire_hydrant`, `metal_trash_can`, `utility_box_01`, `exterior_aircon_unit`, `concrete_road_barrier`) | [Poly Haven](https://polyhaven.com/models) | [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/) |
 | Botanical tree geometry & bark/foliage maps (`botanical_trees.n3d`) | `@dgreenheck/ez-tree` & [ambientCG](https://ambientcg.com/) | MIT (`ez-tree`) / [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) (textures) |
 
 ---
 
 ## 3. Audio Assets (`examples/open-world-racing/assets/audio/`)
 
-| Asset | Source | License |
+| Asset | Source & Author | License |
 |---|---|---|
-| Engine / tire / drift sound loops | [pmndrs/racing-game](https://github.com/pmndrs/racing-game) | MIT |
+| `cars/ferrari_idle.ogg`, `cars/ferrari_pop.ogg` | Extracted & phase-looped from [`File:Ferrari 458 Italia with Fi Exhaust - engine and exhaust sound (YouTube bGvBhSWv1dw).opus`](https://commons.wikimedia.org/wiki/File:Ferrari_458_Italia_with_Fi_Exhaust_-_engine_and_exhaust_sound_(YouTube_bGvBhSWv1dw).opus) by **FiExhaust** | [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) |
+| `cars/ferrari_mid.ogg`, `cars/ferrari_high.ogg` | Extracted & pitch-stabilized from [`File:Ferrari 458 Speciale with Novitec exhaust - engine and exhaust sound (YouTube qlNhpCLAJR4).opus`](https://commons.wikimedia.org/wiki/File:Ferrari_458_Speciale_with_Novitec_exhaust_-_engine_and_exhaust_sound_(YouTube_qlNhpCLAJR4).opus) by **Supercars67** | [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) |
+| `cars/aventador_idle.ogg`, `cars/aventador_pop.ogg` | Extracted & phase-looped from [`File:Lamborghini Aventador SV - engine and exhaust sound (YouTube qll6WBfaXvM).opus`](https://commons.wikimedia.org/wiki/File:Lamborghini_Aventador_SV_-_engine_and_exhaust_sound_(YouTube_qll6WBfaXvM).opus) by **Erwin Lindsen** | [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) |
+| `cars/aventador_mid.ogg`, `cars/aventador_high.ogg` | Extracted & pitch-stabilized from [`File:Lamborghini Aventador - engine and exhaust sound (YouTube oMKxhIcSmZs).opus`](https://commons.wikimedia.org/wiki/File:Lamborghini_Aventador_-_engine_and_exhaust_sound_(YouTube_oMKxhIcSmZs).opus) by **Super Cars for you** | [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) |
+| `cars/porsche_idle.ogg`, `cars/porsche_pop.ogg` | Extracted & phase-looped from [`File:Porsche 911 Turbo S (991) with Armytrix exhaust - engine and exhaust sound (YouTube dSxwdW02c2M).opus`](https://commons.wikimedia.org/wiki/File:Porsche_911_Turbo_S_(991)_with_Armytrix_exhaust_-_engine_and_exhaust_sound_(YouTube_dSxwdW02c2M).opus) by **ARMYTRIX OFFICIAL SECOND CHANNEL** | [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) |
+| `cars/porsche_mid.ogg`, `cars/porsche_high.ogg` | Extracted & pitch-stabilized from [`File:Porsche 911 GT3 RS (991) - engine and exhaust sound (YouTube otznJ2rBoks).opus`](https://commons.wikimedia.org/wiki/File:Porsche_911_GT3_RS_(991)_-_engine_and_exhaust_sound_(YouTube_otznJ2rBoks).opus) by **Automotion Media** | [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) |
+| `cars/bmwm4_idle.ogg`, `cars/bmwm4_mid.ogg`, `cars/bmwm4_high.ogg` | Extracted & pitch-stabilized from [`File:BMW M4 Competition - engine and exhaust sound (YouTube cURoZmhp53c).opus`](https://commons.wikimedia.org/wiki/File:BMW_M4_Competition_-_engine_and_exhaust_sound_(YouTube_cURoZmhp53c).opus) by **LA VLOGS** | [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) |
+| `cars/bmwm4_pop.ogg` | Extracted from [`File:BMW M4 GTS with Fi Exhaust - engine and exhaust sound (YouTube bigVKnaP69Q).opus`](https://commons.wikimedia.org/wiki/File:BMW_M4_GTS_with_Fi_Exhaust_-_engine_and_exhaust_sound_(YouTube_bigVKnaP69Q).opus) by **FiExhaust** | [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) |
+| Tire / drift / nitro sound loops | [pmndrs/racing-game](https://github.com/pmndrs/racing-game) | MIT |
 | UI & impact sound effects | [Kenney](https://kenney.nl/) | [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/) |
 
 ---

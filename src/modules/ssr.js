@@ -164,15 +164,17 @@ fn evalAnalyticSky(rd: vec3f) -> vec3f {
 
 fn traceSSR(ro: vec3f, rd: vec3f, j: f32, rough: f32) -> vec4f {
   if (ssr.misc.z < 0.5) { return vec4f(0.0); }
-  let isShortRay = rough > 0.18 || rough < 0.055;
-  let maxSteps = select(i32(ssr.march.x), min(i32(ssr.march.x), 16), isShortRay);
-  let stepGrow = select(ssr.march.y, max(ssr.march.y, 1.30), isShortRay);
-  let refineSteps = select(5, 3, isShortRay);
+  let isClearcoat = rough < 0.055;
+  let isShortRay = rough > 0.18 || isClearcoat;
+  let maxSteps = select(i32(ssr.march.x), min(i32(ssr.march.x), select(16, 20, isClearcoat)), isShortRay);
+  let stepGrow = select(ssr.march.y, max(ssr.march.y, select(1.30, 1.24, isClearcoat)), isShortRay);
+  let refineSteps = select(5, select(3, 4, isClearcoat), isShortRay);
   let maxStep = ssr.march.z;
   let maxDist = ssr.march.w;
+  let thickBias = select(0.35, 2.35, isClearcoat);
 
-  var t = 0.12 + 0.20 * j;
-  var st = select(0.16, 0.22, isShortRay);
+  var t = 0.12 + 0.18 * j;
+  var st = select(0.16, 0.20, isShortRay);
   var tp = 0.04;
 
   for (var i = 0; i < 48; i++) {
@@ -186,7 +188,7 @@ fn traceSSR(ro: vec3f, rd: vec3f, j: f32, rough: f32) -> vec4f {
     let z = loadDepth(vec2i(uv * ssr.dims.xy));
     if (z > 0.0) {
       let w = viewW(uv, z);
-      if (w < q.w - 0.02 && q.w - w < st * 1.45 + 0.35) {
+      if (w < q.w - 0.02 && q.w - w < st * 1.45 + thickBias) {
         var a = tp;
         var b = t;
         for (var k = 0; k < 5; k++) {

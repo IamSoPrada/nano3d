@@ -4,6 +4,20 @@ All notable changes to **Nano3D** (`@iamsopradayou/nano3d`) are documented in th
 
 > **License:** Proprietary Commercial License (All Rights Reserved) © 2026 Tarasevich Rustem. See [LICENSE](./LICENSE).
 
+## [Unreleased]
+
+### Added
+- **Architectural Glass & Wider Reflections (`src/engine/shaders.wgsl.js`, `src/modules/ssr.js`, `+0.10 KB` gzip Core -> `30.33 KB`, `+0.19 KB` Modern Pack -> `88.90 KB`):** A material clearcoat above `1.0` now means architectural glass: reflectance at normal incidence rises from `0.045` at `1.0` to `0.28` at `2.0`. Screen-space reflections also reach coated surfaces away from the player's car. Gain: shop windows in Nano Horizon reflect the street instead of looking flat. Known limit: the player's own car is not mirrored in them.
+- **Recorded Engine Sounds for All Four Cars (`examples/open-world-racing/audio-engine.js`, `examples/open-world-racing/build-car-audio.mjs`, `examples/open-world-racing/assets/audio/cars/`):** Idle, mid and high loops plus an exhaust pop per car, cut from recordings of these makes and cross-faded by RPM. Authors and licences are listed in `THIRD_PARTY.md`.
+- **Cloth Awnings (`examples/open-world-racing/awning-cloth.js`):** Striped awnings on the hotel and the corner shops move in wind gusts and in the wake of the player's car. They do not cast shadows yet.
+- **CC0 Street Furniture, Facades & Three-Segment Grass (`examples/open-world-racing/build-urban-props.mjs`, `examples/open-world-racing/build-arch-buildings.mjs`, `examples/open-world-racing/grass-field.js`):** Street furniture and facade textures come from Poly Haven, grass blades have three segments.
+
+### Removed
+- **Ramps (`examples/open-world-racing/world-data.mjs`):** The ramps on the road are gone.
+
+### Fixed
+- **Freeze on the First Throttle Press (`examples/open-world-racing/audio-engine.js`):** Engine sounds were marked as loaded before they had been decoded. Decoding now runs once and is guarded against re-entry.
+
 ## [1.2.0] - 2026-12-31
 
 ### Added
