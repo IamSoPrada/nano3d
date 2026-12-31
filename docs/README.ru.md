@@ -17,7 +17,7 @@
 
 ```bash
 # Требуется активная коммерческая подписка (доступ к приватному релизному репозиторию):
-npm install git+https://github.com/IamSoPrada/nano3d-release.git#v1.1.4
+npm install git+https://github.com/IamSoPrada/nano3d-release.git#v1.2.0
 npx nano3d-convert ./my_model.glb -o ./public/model.n3d --audit
 ```
 
