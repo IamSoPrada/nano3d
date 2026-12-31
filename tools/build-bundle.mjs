@@ -17,7 +17,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST_DIR = path.join(ROOT, 'dist');
 
 /** KB gzip. `budget` is the approved size, raised together with the feature that needs it. `ceiling` keeps both bundles below the smallest three.js scene (133 KB). */
-export const SIZE_LIMITS = { core: { budget: 29, ceiling: 75 }, modern: { budget: 74, ceiling: 130 } };
+export const SIZE_LIMITS = { core: { budget: 31, ceiling: 75 }, modern: { budget: 89, ceiling: 130 } };
 
 /** Returns one message per bundle that is too big. */
 export function sizeErrors(sizes, limits = SIZE_LIMITS) {
@@ -195,7 +195,7 @@ export async function buildBundle() {
 
   // Measure individual standalone module sizes (pure incremental cost)
   const moduleSizes = {};
-  for (const mod of ['csm.js', 'transparent.js', 'particles.js', 'postfx.js', 'physics.js', 'audio.js', 'gpu-compress.js', 'impostor.js', 'gi.js', 'quality.js', 'taa.js', 'clustered-lights.js', 'ssr.js', 'volumetrics.js', 'inspector.js']) {
+  for (const mod of ['csm.js', 'transparent.js', 'particles.js', 'postfx.js', 'physics.js', 'audio.js', 'gpu-compress.js', 'impostor.js', 'gi.js', 'quality.js', 'taa.js', 'clustered-lights.js', 'ssr.js', 'volumetrics.js', 'environment.js', 'inspector.js']) {
     const res = await esbuild.build({
       entryPoints: [path.join(ROOT, 'src', 'modules', mod)],
       bundle: false, minify: true, mangleProps: /^_/, legalComments: 'none', write: false,

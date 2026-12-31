@@ -1,6 +1,6 @@
 # Nano3D — Документация на русском
 
-> **25.70 КБ gzip** ядро · **0 байт WASM** · **50 044 объекта на 60 FPS** · **4×–8× меньше VRAM** · **Real-Time Multi-Bounce GI** · **AOT-конвертер `glTF/GLB/OBJ → .n3d`**
+> **30.22 КБ gzip** ядро · **88.72 КБ gzip** полный AAA-пакет из 15 модулей · **0 байт WASM** · **50 044 объекта на 60 FPS** · **60 / 120 FPS TSR гонка в открытом мире** · **4×–8× меньше VRAM** · **AOT-конвертер `glTF/GLB/OBJ → .n3d`**
 
 [English README](../README.md) · [Полные замеры против Three.js](./BENCHMARKS.md) · [Справочник API](./API.md) · [Гайд по конвертации моделей](./CONVERTER.md) · [Спецификация `.n3d`](../spec/n3d-format.md)
 
@@ -57,6 +57,27 @@ engine.start();
 ```
 
 Подробный справочник всех методов и опций — в [docs/API.md](./API.md), полный разбор всех замеров против Three.js — в [docs/BENCHMARKS.md](./BENCHMARKS.md).
+
+## Флагманская демо-игра в открытом мире: Nano Horizon (`examples/open-world-racing/`)
+
+Бесшовный остров **1,36 × 1,36 км** на 100% на Nano3D (`0 Б WASM`, все 15 модулей Modern Pack одновременно): **4 студийных суперкара** (`Ferrari 458 Italia`, `Lamborghini Aventador`, `Porsche 911 (930) Turbo`, `BMW M4 Competition` с двухслойным автомобильным лаком clearcoat), **28 машин трафика** с независимо вращающимися и поворачивающими колёсами, **единая система освещения `EnvironmentPlugin`** (слой `0` неба + 40 дорожных кубокарт `64²×6` за `10,25 МБ` VRAM + 2-отскоковая 3D L1-SH сетка квартала + тени от фар игрока и кэшированных фонарей `512²×4`), **tile-culled SSR мокрого асфальта**, **объёмный туман, лучи солнца и 3D-облака**, **`200+` кластерных фонарей и фар**, **16-фазный Halton TSR (`1600×900 → 3200×1800`) + 8-сэмпловый motion blur**:
+
+- **Apple M1 Pro (`3200×1800` Retina):** **`13,01 мс`** (`city_rain`), **`12,90 мс`** (`city_night`), **`14,70 мс`** (`alpine`) в режиме **60 FPS** (`9/9` проездов с VSync на `60,0 FPS`, `0 / 361` поздних кадров, `CPU p99 1,1 мс`) и **`6,52 / 6,23 / 7,43 мс` (`135–160 FPS`)** в режиме **120 FPS**.
+
+<table>
+  <tr>
+    <td width="50%"><img src="./images/horizon-sunset-rain.jpg" alt="Nano Horizon — Закат после дождя" /></td>
+    <td width="50%"><img src="./images/horizon-neon-night.jpg" alt="Nano Horizon — Неоновая ночь" /></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="./images/horizon-spot-shadows.jpg" alt="Nano Horizon — Тени фар и фонарей" /></td>
+    <td width="50%"><img src="./images/horizon-offroad-night.jpg" alt="Nano Horizon — BMW M4 на песчаных дюнах ночью" /></td>
+  </tr>
+</table>
+
+```bash
+npm run racing   # Запуск Nano Horizon на http://127.0.0.1:4173/racing
+```
 
 ## Лицензия
 

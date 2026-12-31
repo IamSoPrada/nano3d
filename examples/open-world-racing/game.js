@@ -25,6 +25,7 @@ import {
   ClusteredLightsPlugin,
   SSRPlugin,
   VolumetricsPlugin,
+  EnvironmentPlugin,
   PostFXPlugin,
   QualityPlugin,
   Audio3D,
@@ -36,7 +37,7 @@ import {
 } from './world-data.mjs';
 import { PlayerVehicle, TrafficSystem } from './vehicle.js';
 import { RacingAudio } from './audio-engine.js';
-import { SkyAtmospherePlugin, SKY_PRESETS } from './sky-atmosphere.js';
+import { SkyAtmospherePlugin, SKY_PRESETS, getSkyShaderWGSL } from './sky-atmosphere.js';
 import { TerrainRoadPlugin } from './terrain-road.js';
 import { GrassFieldPlugin } from './grass-field.js';
 import { OceanWaterPlugin } from './ocean-water.js';
@@ -44,7 +45,6 @@ import { WeatherSystem } from './weather.js';
 import { ChaseCamera } from './chase-camera.js';
 import { applyNaturalFoliageTint, createMaterialDirector } from './materials.js';
 import { CarOcclusionPlugin } from './car-occlusion.js';
-import { RoadProbes } from './road-probes.js';
 import { RoadFxPlugin } from './road-fx.js';
 import { createTitleIntro, createCinematicDirector } from './cinematic-camera.js';
 
@@ -432,18 +432,22 @@ async function main() {
   }));
   volumetrics.setFastMode(qualityPlugin.fastMode);
   let timeIdx = 0;
+  let environmentPlugin = null;
   const syncWeatherToPlugins = () => {
     const ws = weather.getState();
     const tp = TIME_PRESETS[timeIdx] || TIME_PRESETS[0];
     const ssrOn = ssrPlugin.enabled && ws.wetness > 0.005;
+    const cloudCov = Math.min(0.74, tp.baseCloudCov + ws.cloudBoost);
     terrainRoad.setWetness(ws.filmWetness, ws.puddleWetness, ssrOn);
     ssrPlugin.wetness = ws.wetness;
+    skyPlugin.setCloudCoverage(cloudCov);
     skyPlugin.setExternalVolumetrics(volumetrics.enabled);
     volumetrics.fogDensity = tp.baseFog * ws.fogMultiplier;
     volumetrics.sunShaftStrength = tp.sunShaft;
-    volumetrics.cloudCoverage = Math.min(0.74, tp.baseCloudCov + ws.cloudBoost);
+    volumetrics.cloudCoverage = cloudCov;
     volumetrics.haloStrength = tp.haloStrength;
     volumetrics.minFogTransmittance = tp.minFogT;
+    environmentPlugin?.notifyWeather(ws.wetness * 0.7 + cloudCov * 0.3);
     return ws;
   };
   syncWeatherFn = syncWeatherToPlugins;
@@ -493,11 +497,11 @@ async function main() {
   impostors.bakeMesh(B.bldg_futuristic, { switchDist: 250 });
   impostors.bakeMesh(B.bldg_hotel,      { switchDist: 230 });
   impostors.bakeMesh(B.bldg_resort,     { switchDist: 220 });
-  impostors.bakeMesh(T.tree_pine,       { switchDist: 49 });
-  impostors.bakeMesh(T.tree_oak,        { switchDist: 49 });
-  impostors.bakeMesh(P.tree_palm,       { switchDist: 52 });
+  impostors.bakeMesh(T.tree_pine,       { switchDist: 43 });
+  impostors.bakeMesh(T.tree_oak,        { switchDist: 43 });
+  impostors.bakeMesh(P.tree_palm,       { switchDist: 50 });
   impostors.bakeMesh(P.rock_cliff,      { switchDist: 185 });
-  impostors.bakeMesh(P.rock_boulder,    { switchDist: 76 });
+  impostors.bakeMesh(P.rock_boulder,    { switchDist: 68 });
   impostors.bakeMesh(P.prop_lamp,       { switchDist: 90 });
 
   // 3. Static World Landmarks (224x224 Splat Terrain, 1024^2 Wet-Puddle Highway & Gerstner Ocean are rendered by dedicated AAA WebGPU Plugins!)
@@ -597,6 +601,7 @@ async function main() {
   // Dynamic Open-World Architecture, Highway Furniture & Organic Nature
   let dynamicPropIds = [];
   let worldColliders = [];
+  let buildingVolumes = [];
   let neonArchLightIndices = [];
   let streetLampLightIndices = [];
   let currentDensity = 'high';
@@ -618,13 +623,23 @@ async function main() {
     for (const id of dynamicPropIds) engine.scene.despawn(id);
     dynamicPropIds = [];
     worldColliders = [];
+    buildingVolumes = [];
 
     const pl = generateWorldPlacement(density);
     for (const b of pl.buildings) {
-      dynamicPropIds.push(engine.spawn(B[b.kind], {
+      const mId = B[b.kind];
+      dynamicPropIds.push(engine.spawn(mId, {
         position: [b.x, b.y, b.z], euler: [0, b.yaw, 0], scale: [b.sx, b.sy, b.sz],
       }));
       worldColliders.push({ x: b.x, z: b.z, radius: b.radius });
+      const mInfo = engine.renderer._meshInfos[mId]?._mesh;
+      if (mInfo) {
+        buildingVolumes.push({
+          x: b.x, y: b.y, z: b.z, yaw: b.yaw,
+          sx: b.sx, sy: b.sy, sz: b.sz,
+          min: mInfo.bboxMin, max: mInfo.bboxMax,
+        });
+      }
     }
     for (const a of pl.arches) {
       dynamicPropIds.push(engine.spawn(M.neon_arch, { position: [a.x, a.y, a.z], euler: [0, a.yaw, 0] }));
@@ -724,18 +739,73 @@ async function main() {
   const chaseCam = new ChaseCamera();
   const titleIntro = createTitleIntro(engine, () => car, taaPlugin);
   const cineDirector = createCinematicDirector(engine, taaPlugin);
-  const roadProbes = new RoadProbes(engine, {
-    car,
-    traffic,
-    getGarageCars: () => garageCars,
-    getActiveGarageIdx: () => garageIdx,
-    skipDuringBake: [taaPlugin, postfx, ssrPlugin, giPlugin, carOcclusion, roadFx],
+
+  const PROBE_COUNT = 40;
+  const roadHeightAt = (x, z) => {
+    const s = getWorldSurface(x, z);
+    return s.road?.onRoad ? s.road.roadY : s.y;
+  };
+  const loopProbes = Array.from({ length: PROBE_COUNT }, (_, i) => {
+    const q = MAIN_LOOP[Math.round((i * MAIN_LOOP.length) / PROBE_COUNT) % MAIN_LOOP.length];
+    return { p: [q.x, roadHeightAt(q.x, q.z) + 1.25, q.z], t: [q.tx, q.tz] };
   });
-  await roadProbes.init();
+  const allVehicleIds = [];
+  const collectVehicleIds = () => {
+    allVehicleIds.length = 0;
+    for (const tc of traffic.cars) {
+      allVehicleIds.push(tc.entityId, ...tc.wheelIds);
+    }
+    for (const g of garageCars) {
+      allVehicleIds.push(g.rig.body, ...g.rig.wheels);
+      if (g.rig.glass >= 0) allVehicleIds.push(g.rig.glass);
+    }
+    return allVehicleIds;
+  };
+  environmentPlugin = await engine.use(new EnvironmentPlugin({
+    probeSize: 64,
+    probes: loopProbes,
+    skyShaderWGSL: getSkyShaderWGSL(),
+    skySource: skyPlugin,
+    getAnchor: () => [car.x, car.y + 0.8, car.z],
+    getDynamicEntityIds: collectVehicleIds,
+    restoreAfterBake: () => {
+      for (let i = 0; i < garageCars.length; i++) setRigVisible(garageCars[i].rig, i === garageIdx);
+    },
+    skipDuringBake: [taaPlugin, postfx, ssrPlugin, giPlugin, carOcclusion, roadFx],
+    spotShadowsMode: 'ultra',
+    getHeadlightIndices: () => [LIGHT_HEAD, LIGHT_HEAD_R],
+    getStreetlampIndices: () => streetLampLightIndices,
+    getPlayerEntityIds: () => (carIds.glass >= 0 ? [carIds.body, carIds.glass, ...carIds.wheels] : [carIds.body, ...carIds.wheels]),
+    getVehicleEntityIds: collectVehicleIds,
+  }));
+  const roadProbes = environmentPlugin;
   const probeKey = () => `${timeIdx}:${Math.round(weather.wetness * 10)}`;
   window.TITLE = titleIntro;
   window.CINE = cineDirector;
-  window.bakeProbes = () => roadProbes.bakeAll(probeKey());
+  window.bakeProbes = () => environmentPlugin.bakeAll(probeKey());
+
+  const isExteriorLightGridPoint = (x, y, z) => {
+    const surf = getWorldSurface(x, z);
+    const floorY = surf.road?.onRoad ? surf.road.roadY : surf.y;
+    if (y < floorY + 0.38) return false;
+    for (let i = 0; i < buildingVolumes.length; i++) {
+      const b = buildingVolumes[i];
+      const dx = x - b.x, dy = y - b.y, dz = z - b.z;
+      if (dx * dx + dz * dz > 1600) continue;
+      const c = Math.cos(-b.yaw), s = Math.sin(-b.yaw);
+      const lx = (dx * c + dz * s) / b.sx;
+      const ly = dy / b.sy;
+      const lz = (-dx * s + dz * c) / b.sz;
+      if (
+        lx >= b.min[0] - 0.45 && lx <= b.max[0] + 0.45 &&
+        ly >= b.min[1] - 0.25 && ly <= b.max[1] + 0.45 &&
+        lz >= b.min[2] - 0.45 && lz <= b.max[2] + 0.45
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
 
   // 4. GPU Compute Particle Emitters: Crisp Twin Nitro Exhaust Jets (tyre smoke, dust & spray are lit by RoadFxPlugin)
   const emNitroL = particles.addEmitter({
@@ -771,7 +841,7 @@ async function main() {
     engine.renderer.sunIntensity = tp.sunIntensity;
     engine.renderer.ambientIntensity = tp.ambientIntensity;
     giPlugin.intensity = tp.giIntensity;
-    skyPlugin.setPreset(tp.id);
+    skyPlugin.setPreset(tp.id, tp.ambientIntensity);
     terrainRoad.setPreset(tp.id);
     oceanWater.setPreset(tp.id);
     const sp = SKY_PRESETS[tp.id] || SKY_PRESETS.sunset;
@@ -789,10 +859,12 @@ async function main() {
       }
     }
     materialDirector.applyWorld(timeIdx);
-    if (roadProbes.live) {
-      roadProbes.bakeForKey(probeKey());
-    }
     engine.renderer._lightsDirty = true;
+    if (environmentPlugin.live) {
+      environmentPlugin.rebakeTimeOfDay(probeKey());
+    } else {
+      environmentPlugin.bakeSkyLayer();
+    }
     taaPlugin.resetHistory();
     $('btnTimeLabel').textContent = tp.label;
   }
@@ -1106,7 +1178,6 @@ async function main() {
     car.step(dt, ctrl, traffic.cars);
     car.syncSceneEntities(engine.scene, carIds);
     roadFx.step(dt);
-    roadProbes.updateFrame();
     grassField.setCarState(car.x, car.y, car.z, car.vx, car.vz);
     volumetrics.setHeadlightPose(car.x, car.y, car.z, car.yaw, TIME_PRESETS[timeIdx].headScatter);
     volumetrics.fogBaseY = Math.max(1.8, car.y * 0.45);
@@ -1186,6 +1257,15 @@ async function main() {
     lTail.outerCos = -0.15;
     lTail.innerCos = 0.95;
     lTail.intensity = tp.taillightInt * (car.braking ? 2.5 : (car.drifting ? 1.6 : 1.0)) * 0.45;
+    roadFx.setCarLights(
+      lTail.position,
+      lTail.color,
+      lTail.intensity,
+      lHead.position,
+      lHead.color,
+      lHead.intensity,
+      environmentPlugin.enabled,
+    );
 
     const exMidX = (car.exhaustLeftPos[0] + car.exhaustRightPos[0]) * 0.5;
     const exMidY = car.exhaustLeftPos[1] + 0.15;
@@ -1322,9 +1402,139 @@ async function main() {
   loadingOverlay.hidden = true;
   showBanner('FERRARI 458 ITALIA · NANO HORIZON', 'WASD езда · Space дрифт · Shift нитро · G гараж (4 авто) · H сигнал · E гонка', 3.8);
 
+  let calibSphereMesh = -1;
+  let calibMatWhite = -1;
+  let calibMatChrome = -1;
+  let calibSphereIds = [];
+  const ensureCalibSphereAssets = () => {
+    if (calibSphereMesh >= 0) return;
+    const r = engine.renderer;
+    const plain = {
+      emissive: [0, 0, 0], normalScale: 1, alphaCutoff: 0.5,
+      albedoTex: -1, normalTex: -1, ormTex: -1, emissiveTex: -1,
+      alphaMode: 0, doubleSided: false, clearcoat: 0,
+    };
+    calibMatWhite = r.addMaterial({ ...plain, baseColor: [0.84, 0.84, 0.84, 1], roughness: 0.90, metallic: 0.0 }, []);
+    calibMatChrome = r.addMaterial({ ...plain, baseColor: [0.96, 0.97, 0.98, 1], roughness: 0.04, metallic: 1.0 }, []);
+
+    const rings = 28, segs = 42, rad = 0.68;
+    const vCount = (rings + 1) * (segs + 1);
+    const physPositions = new Float32Array(vCount * 4);
+    const physSkinPacked = new Uint32Array(vCount * 2);
+    const cornersU32 = new Uint32Array(vCount * 4);
+    const f32Tmp = new Float32Array(2);
+    const u32Tmp = new Uint32Array(f32Tmp.buffer);
+    const packOct = (nx, ny, nz) => {
+      const inv = 1 / (Math.abs(nx) + Math.abs(ny) + Math.abs(nz) || 1);
+      let ox = nx * inv, oy = ny * inv;
+      if (nz < 0) {
+        const tx = (1 - Math.abs(oy)) * (ox >= 0 ? 1 : -1);
+        oy = (1 - Math.abs(ox)) * (oy >= 0 ? 1 : -1);
+        ox = tx;
+      }
+      const bx = Math.round(Math.max(-1, Math.min(1, ox)) * 127) & 0xff;
+      const by = Math.round(Math.max(-1, Math.min(1, oy)) * 127) & 0xff;
+      return bx | (by << 8);
+    };
+    let vi = 0;
+    for (let iy = 0; iy <= rings; iy++) {
+      const v = iy / rings;
+      const phi = v * Math.PI;
+      const sp = Math.sin(phi), cp = Math.cos(phi);
+      for (let ix = 0; ix <= segs; ix++) {
+        const u = ix / segs;
+        const th = u * Math.PI * 2;
+        const nx = -Math.cos(th) * sp, ny = cp, nz = Math.sin(th) * sp;
+        physPositions[vi * 4] = nx * rad;
+        physPositions[vi * 4 + 1] = ny * rad;
+        physPositions[vi * 4 + 2] = nz * rad;
+        physSkinPacked[vi * 2 + 1] = 255;
+        f32Tmp[0] = u; f32Tmp[1] = v;
+        cornersU32[vi * 4] = vi;
+        cornersU32[vi * 4 + 1] = packOct(nx, ny, nz);
+        cornersU32[vi * 4 + 2] = u32Tmp[0];
+        cornersU32[vi * 4 + 3] = u32Tmp[1];
+        vi++;
+      }
+    }
+    const allTris = [];
+    for (let iy = 0; iy < rings; iy++) {
+      for (let ix = 0; ix < segs; ix++) {
+        const a = iy * (segs + 1) + ix;
+        const b = a + segs + 1;
+        allTris.push(a, b, a + 1, a + 1, b, b + 1);
+      }
+    }
+    const clusters = [];
+    for (let off = 0; off < allTris.length; off += 128 * 3) {
+      const slice = allTris.slice(off, off + 128 * 3);
+      clusters.push({
+        triCount: slice.length / 3,
+        materialIdx: 0,
+        lodLevel: 0,
+        lodErrFrac: 0,
+        aabbMin: [-rad, -rad, -rad],
+        aabbMax: [rad, rad, rad],
+        coneAxis: [0, 127, 0],
+        coneCutoff: 127,
+        activeBones: [],
+        indices: new Uint32Array(slice),
+      });
+    }
+    calibSphereMesh = r.registerMesh({
+      name: 'calib_sphere',
+      bboxMin: [-rad, -rad, -rad],
+      bboxMax: [rad, rad, rad],
+      physCount: vCount,
+      cornerCount: vCount,
+      triCount: allTris.length / 3,
+      isSkinned: false,
+      skinIdx: -1,
+      physPositions,
+      physSkinPacked,
+      cornersU32,
+      clusters,
+    }, [calibMatWhite]);
+    r.flushMegaBuffers();
+  };
+  const clearCalibrationSpheres = () => {
+    for (const id of calibSphereIds) engine.scene.despawn(id);
+    calibSphereIds = [];
+  };
+  const spawnCalibrationSpheres = () => {
+    clearCalibrationSpheres();
+    ensureCalibSphereAssets();
+    const fx = Math.sin(car.yaw), fz = Math.cos(car.yaw);
+    const rx = Math.cos(car.yaw), rz = -Math.sin(car.yaw);
+    const place = (rightOff, fwdOff, mat) => {
+      const wx = car.x + rx * rightOff + fx * fwdOff;
+      const wz = car.z + rz * rightOff + fz * fwdOff;
+      const s = getWorldSurface(wx, wz);
+      const gy = s.road?.onRoad ? s.road.roadY + 0.10 : s.y;
+      calibSphereIds.push(engine.spawn(calibSphereMesh, {
+        position: [wx, gy + 0.68, wz],
+        material: mat,
+        noMotionBlur: true,
+      }));
+    };
+    place(-2.35, 1.45, calibMatWhite);
+    place(-2.35, -0.45, calibMatChrome);
+    csmPlugin.invalidate();
+    taaPlugin.resetHistory();
+    return calibSphereIds;
+  };
+
   // Expose public telemetry & automation handle AFTER warmup and engine.start() so E.stop() in test harnesses stays stopped
   window.__NANO_HORIZON__ = {
-    engine, car, traffic, raceState, weather, terrainRoad, grassField, skyPlugin, oceanWater, ssrPlugin, volumetrics, giPlugin, taaPlugin, postfx, qualityPlugin, impostors, particles, carOcclusion, roadFx, roadProbes, materialDirector, chaseCam, titleIntro, cineDirector, inspector, compressor, garageCars, racingAudio,
+    engine, car, traffic, raceState, weather, terrainRoad, grassField, skyPlugin, oceanWater, ssrPlugin, volumetrics, giPlugin, taaPlugin, postfx, qualityPlugin, impostors, particles, carOcclusion, roadFx, roadProbes, environmentPlugin, materialDirector, chaseCam, titleIntro, cineDirector, inspector, compressor, garageCars, racingAudio,
+    spawnCalibrationSpheres,
+    clearCalibrationSpheres,
+    bakeDowntownLightGrid: (opts = {}) => environmentPlugin.bakeLightGrid({
+      minX: -48, maxX: 48, minZ: 196, maxZ: 292, stepXZ: 8, baseY: 2.2,
+      yLevels: [3.4, 8.6, 15.8], borderFade: 12.0, passes: 2,
+      isPointValid: isExteriorLightGridPoint,
+      ...opts,
+    }),
     applyTimePreset,
     setWeather,
     applyHighOptimization,

@@ -10,7 +10,7 @@
  *   and per-frame IGN roughness jitter temporally resolved by `TAAPlugin`.
  * - Hardware RGB-only color write mask (`0x7`) preserves `hdrTex.a` (diffuse albedo luminance for `GIPlugin`).
  */
-import { WGSL_OCT_NORMAL } from '../engine/shaders.wgsl.js';
+import { WGSL_OCT_NORMAL, WGSL_ENV_CUBE } from '../engine/shaders.wgsl.js';
 
 const SHADER_SSR_CULL = /* wgsl */ `
 struct SSRParams {
@@ -63,32 +63,35 @@ fn ssr_cull_cs(
 }
 `;
 
-const SHADER_SSR_DRAW = /* wgsl */ `
+const SSR_SHARED_HEAD = `
 struct FrameUniforms {
   viewProj: mat4x4f, prevViewProj: mat4x4f, invViewProj: mat4x4f,
   csmViewProj: array<mat4x4f, 3>, csmSplits: vec4f, frustumPlanes: array<vec4f, 6>,
   camPosTime: vec4f, screenParams: vec4f, sunDirInt: vec4f, sunColorAmb: vec4f, counts: vec4u, hizInfo: vec4u,
 }
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(5) var envSampler: sampler;
+@group(0) @binding(7) var envCube: texture_cube_array<f32>;
+@group(0) @binding(8) var<uniform> envP: array<vec4f, 108>;
+` + WGSL_OCT_NORMAL + WGSL_ENV_CUBE;
+
+const SHADER_SSR_DRAW = SSR_SHARED_HEAD + /* wgsl */ `
 struct SSRParams {
   unjitVP: mat4x4f,
   prevUnjitVP: mat4x4f,
   skyZenith: vec4f,
   skyHorizon: vec4f,
   skyGlow: vec4f,
-  dims: vec4f,    // x=rw, y=rh, z=histActW, w=histActH
-  march: vec4f,   // x=maxSteps, y=stepGrow, z=maxStep, w=maxDist
-  misc: vec4f,    // x=maxRadiance, y=frameIdx, z=hasValidHist, w=minReflThreshold
+  dims: vec4f,
+  march: vec4f,
+  misc: vec4f,
 }
 
-@group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> ssr: SSRParams;
 @group(0) @binding(2) var depthTex: texture_depth_2d;
 @group(0) @binding(3) var normalTex: texture_2d<f32>;
 @group(0) @binding(4) var histTex: texture_2d<f32>;
-@group(0) @binding(5) var linSamp: sampler;
 @group(0) @binding(6) var<storage, read> tileList: array<u32>;
-
-${WGSL_OCT_NORMAL}
 
 struct TileVOut {
   @builtin(position) pos: vec4f,
@@ -146,7 +149,7 @@ fn toHistVpUv(uv: vec2f) -> vec2f {
 }
 
 fn sampleHistoryClamped(uv: vec2f) -> vec3f {
-  let raw = max(textureSampleLevel(histTex, linSamp, toHistVpUv(uv), 0.0).rgb, vec3f(0.0));
+  let raw = max(textureSampleLevel(histTex, envSampler, toHistVpUv(uv), 0.0).rgb, vec3f(0.0));
   return min(raw, vec3f(ssr.misc.x));
 }
 
@@ -216,23 +219,6 @@ fn traceSSR(ro: vec3f, rd: vec3f, j: f32, rough: f32) -> vec4f {
     st = min(st * stepGrow, maxStep);
     if (t > maxDist) { break; }
   }
-
-  // On-screen distant sky / cloud reflection fallback before analytical sky miss
-  let qs = ssr.prevUnjitVP * vec4f(frame.camPosTime.xyz + rd * 900.0, 1.0);
-  if (qs.w > 0.0) {
-    let uvs = vec2f(qs.x / qs.w * 0.5 + 0.5, 0.5 - qs.y / qs.w * 0.5);
-    let qCur = frame.viewProj * vec4f(rd, 0.0);
-    if (qCur.w > 0.0) {
-      let uvCur = vec2f(qCur.x / qCur.w * 0.5 + 0.5, 0.5 - qCur.y / qCur.w * 0.5);
-      if (all(uvCur > vec2f(0.0)) && all(uvCur < vec2f(1.0)) && all(uvs > vec2f(0.0)) && all(uvs < vec2f(1.0))) {
-        if (loadDepth(vec2i(uvCur * ssr.dims.xy)) <= 0.0) {
-          let e = min(uvs, vec2f(1.0) - uvs);
-          let fade = smoothstep(0.0, 0.08, e.x) * smoothstep(0.0, 0.06, e.y);
-          return vec4f(sampleHistoryClamped(uvs), fade);
-        }
-      }
-    }
-  }
   return vec4f(0.0);
 }
 
@@ -275,10 +261,15 @@ fn ssr_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
   let R = normalize(vec3f(R0.x, select(R0.y, max(R0.y, 0.014), isRoad), R0.z));
 
   let hit = traceSSR(P + N * (0.022 + dist * 0.0012), R, j2, rough);
-  let missSky = evalAnalyticSky(R) * select(select(0.90, 1.08, isClearcoat), 0.78, isRoad);
-  let reflCol = mix(missSky, hit.rgb, hit.w);
-  let distFade = 1.0 - smoothstep(190.0, 255.0, dist);
-  return vec4f(reflCol, clamp(reflW * distFade, 0.0, 0.94));
+  var missEnv: vec3f;
+  if (envP[0].x > 0.5) {
+    missEnv = min(evalEnvSpecular(P, R, rough), vec3f(ssr.misc.x));
+  } else {
+    missEnv = evalAnalyticSky(R) * select(select(0.90, 1.08, isClearcoat), 0.78, isRoad);
+  }
+  let reflCol = mix(missEnv, hit.rgb, hit.w);
+  let wOut = clamp(reflW * select(1.0, 1.0 - smoothstep(190.0, 255.0, dist), envP[0].x < 0.5), 0.0, 0.95);
+  return vec4f(reflCol * wOut, 0.0);
 }
 `;
 
@@ -337,7 +328,10 @@ export class SSRPlugin {
       usage: U.STORAGE | U.INDIRECT | U.COPY_DST | U.COPY_SRC,
     });
     d.queue.writeBuffer(this.indirectArgsBuf, 0, this._resetIndirect);
-    this.linSamp = d.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
+    this.linSamp = d.createSampler({
+      magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear',
+      addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge', addressModeW: 'clamp-to-edge',
+    });
 
     this._blackTex = d.createTexture({ size: [1, 1], format: 'rgba16float', usage: T.TEXTURE_BINDING });
 
@@ -364,7 +358,7 @@ export class SSRPlugin {
           targets: [{
             format: 'rgba16float',
             blend: {
-              color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
               alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
             },
             writeMask: 0x7, // RED | GREEN | BLUE — preserves HDR alpha for GIPlugin
@@ -413,10 +407,14 @@ export class SSRPlugin {
     return this._cullBg;
   }
 
+  onEnvironmentRebuilt() {
+    this._drawBgCache = new WeakMap();
+  }
+
   _getDrawBg(histTex) {
     const r = this.r;
     let slot = this._drawBgCache.get(histTex);
-    if (slot && slot.depth === r.depthTex && slot.norm === r.normalTex) {
+    if (slot && slot.depth === r.depthTex && slot.norm === r.normalTex && slot.env === r.envTex && slot.envUbo === r.envUbo) {
       return slot.bg;
     }
     const bg = r._bg(this.pDraw, 0, [
@@ -427,8 +425,10 @@ export class SSRPlugin {
       [4, histTex.createView()],
       [5, this.linSamp],
       [6, this.tileListBuf],
+      [7, r.envTex.createView({ dimension: 'cube-array' })],
+      [8, r.envUbo],
     ]);
-    this._drawBgCache.set(histTex, { depth: r.depthTex, norm: r.normalTex, bg });
+    this._drawBgCache.set(histTex, { depth: r.depthTex, norm: r.normalTex, env: r.envTex, envUbo: r.envUbo, bg });
     return bg;
   }
 

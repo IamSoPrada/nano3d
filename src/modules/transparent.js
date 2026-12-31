@@ -118,7 +118,9 @@ fn oit_vs(@builtin(vertex_index) vIdx: u32, @builtin(instance_index) slot: u32) 
   let cf0 = cross(m1, m2); let sg = select(1.0, -1.0, dot(m0, cf0) < 0.0);
   let wn = normalize(mat3x3f(cf0 * sg, cross(m2, m0) * sg, cross(m0, m1) * sg) * skinVec(vec4f(decodeOct(c.y), 0.0), pv, skinOff));
   let matIdx = select(inst.info.z, bitcast<u32>(cl.aabbMaxMat.w), inst.info.z == 0xffffffffu);
-  return TransOut(frame.viewProj * vec4f(wp, 1.0), wp, wn, vec2f(bitcast<f32>(c.z), bitcast<f32>(c.w)), matIdx);
+  var clipPos = frame.viewProj * vec4f(wp, 1.0);
+  clipPos.z = min(clipPos.w, clipPos.z + 3e-5 * clipPos.w);
+  return TransOut(clipPos, wp, wn, vec2f(bitcast<f32>(c.z), bitcast<f32>(c.w)), matIdx);
 }
 
 struct OitFragOut {

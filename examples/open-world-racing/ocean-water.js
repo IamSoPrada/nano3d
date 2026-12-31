@@ -21,6 +21,7 @@
  */
 import { SKY_PRESETS } from './sky-atmosphere.js';
 import { getTerrainHeight, WORLD_HALF } from './world-data.mjs';
+import { WGSL_ENV_CUBE } from '../../src/engine/shaders.wgsl.js';
 
 export const WATER_LEVEL = 0.0;
 
@@ -65,6 +66,11 @@ struct OceanParams {
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> ocean: OceanParams;
 @group(0) @binding(2) var depthTex: texture_depth_2d;
+@group(0) @binding(3) var envCube: texture_cube_array<f32>;
+@group(0) @binding(4) var envSampler: sampler;
+@group(0) @binding(5) var<uniform> envP: array<vec4f, 108>;
+
+${WGSL_ENV_CUBE}
 
 struct OceanVOut {
   @builtin(position) pos: vec4f,
@@ -298,73 +304,21 @@ fn evalCapillarySlope(xz: vec2f, time: f32, dist: f32, fastMode: bool) -> vec2f 
 }
 
 // ============================================================================
-// Sky Reflection & Exact Horizon Aerial Perspective (Matched to SKY_PRESETS)
+// Unified Layer-0 Sky Lookup (falls back cleanly when EnvironmentPlugin is absent)
 // ============================================================================
-fn evalHorizonSky(rd: vec3f, sunDir: vec3f) -> vec3f {
-  let up = clamp(rd.y, 0.0, 1.0);
-  let omUp = clamp(1.0 - up, 0.0, 1.0);
-  let sunDot = clamp(dot(rd, sunDir), 0.0, 1.0);
-  let night = ocean.zenithCol.w;
-
-  let hPow = pow(omUp, 3.2);
-  let midPow = pow(omUp, 1.35);
-  var col = mix(ocean.zenithCol.rgb, ocean.horizonCol.rgb, midPow * 0.55 + hPow * 0.65);
-
-  let mieWide = pow(sunDot, 5.0) * (0.45 + 0.55 * hPow);
-  let mieTight = pow(sunDot, 56.0);
-  col += ocean.sunGlowCol.rgb * (mieWide * 0.68 + mieTight * 1.65);
-
-  if (rd.y < 0.0) {
-    col = mix(col, ocean.horizonCol.rgb * 0.55, clamp(-rd.y * 5.0, 0.0, 1.0));
+fn evalOceanSky(rd: vec3f) -> vec3f {
+  if (envP[0].x > 0.5) {
+    return textureSampleLevel(envCube, envSampler, rd, 0, 0.0).rgb;
   }
-
-  if (night > 0.15) {
-    let cityAz = clamp(rd.z * 0.6 + 0.4, 0.0, 1.0);
-    col += mix(vec3f(0.06, 0.18, 0.28), vec3f(0.24, 0.06, 0.22), cityAz) * hPow * night * 0.48;
-  }
-  return col;
+  return evalProceduralSkyFallback(rd);
 }
 
-fn evalSkyReflect(rd: vec3f, sunDir: vec3f, time: f32) -> vec3f {
-  let up = clamp(rd.y, 0.0, 1.0);
-  let omUp = clamp(1.0 - up, 0.0, 1.0);
-  let sunDot = clamp(dot(rd, sunDir), 0.0, 1.0);
-  let night = ocean.zenithCol.w;
-
-  let hPow = pow(omUp, 3.2);
-  let midPow = pow(omUp, 1.35);
-  var col = mix(ocean.zenithCol.rgb, ocean.horizonCol.rgb, midPow * 0.55 + hPow * 0.65);
-
-  // Directional sunset / lunar Mie reflection glow
-  let mieWide = pow(sunDot, 5.0) * (0.45 + 0.55 * hPow);
-  let mieTight = pow(sunDot, 48.0);
-  col += ocean.sunGlowCol.rgb * (mieWide * 0.68 + mieTight * 1.35);
-
-  // Reflected neon cyber-skyline glow at Neon Midnight
-  if (night > 0.15) {
-    let cityAz = clamp(rd.z * 0.6 + 0.4, 0.0, 1.0);
-    col += mix(vec3f(0.06, 0.22, 0.34), vec3f(0.28, 0.07, 0.26), cityAz) * hPow * night * 0.65;
+fn evalOceanSkyIrradiance() -> vec3f {
+  if (envP[0].x > 0.5) {
+    let irrMip = max(envP[2].x - 1.0, 0.0);
+    return textureSampleLevel(envCube, envSampler, vec3f(0.0, 1.0, 0.0), 0, irrMip).rgb;
   }
-
-  // Reflected drifting sunlit FBM clouds (adaptive in High Optimization!)
-  let fastMode = ocean.cloudCol.w < 0.0;
-  if (rd.y > 0.02 && (!fastMode || rd.y > 0.06)) {
-    let wind = vec2f(time * 0.011, time * 0.005);
-    let planeDist = 1.0 / (rd.y + 0.14);
-    let cUV = rd.xz * planeDist * 0.72 + wind;
-    let d0 = fbm3(cUV);
-    let cov = ocean.sunGlowCol.w;
-    let density = smoothstep(cov, cov + 0.34, d0) * smoothstep(0.02, 0.20, rd.y);
-    if (density > 0.005) {
-      let litRim = select(clamp((d0 - fbm3(cUV + normalize(sunDir.xz + vec2f(1e-4, 0.0)) * 0.14)) * 2.5 + 0.45, 0.0, 1.0), 0.65, fastMode);
-      let forwardScatter = pow(sunDot, 4.0) * 0.80;
-      let baseCloud = mix(ocean.zenithCol.rgb * 0.55 + vec3f(0.08), ocean.cloudCol.rgb, 0.35 + litRim * 0.65);
-      let sunlitCloud = baseCloud + ocean.sunGlowCol.rgb * (litRim * 0.52 + forwardScatter * (1.0 - density * 0.5));
-      col = mix(col, sunlitCloud, density * 0.82);
-    }
-  }
-
-  return col;
+  return mix(ocean.zenithCol.rgb, ocean.horizonCol.rgb, 0.52) * frame.sunColorAmb.w;
 }
 
 // ============================================================================
@@ -430,7 +384,7 @@ fn ocean_fs(inp: OceanVOut) -> @location(0) vec4f {
   let shallowBlend = exp(-effDepth * 0.64) * (1.0 - smoothstep(2.5, 4.1, waterDepth));
   let transmittance = exp(-effDepth * vec3f(0.86, 0.33, 0.20));
 
-  let skyIrrad = mix(ocean.zenithCol.rgb, ocean.horizonCol.rgb, 0.52) * (0.36 + 0.64 * ambInt);
+  let skyIrrad = evalOceanSkyIrradiance();
   let waterAlbedo = mix(ocean.deepCol.rgb, ocean.shallowCol.rgb, shallowBlend);
   var bodyCol = waterAlbedo * (sunCol * sunInt * (0.16 + 0.44 * wrapNdotL) + skyIrrad * 0.72);
 
@@ -497,10 +451,9 @@ fn ocean_fs(inp: OceanVOut) -> @location(0) vec4f {
 
   // Physically lit seafoam (warm sunlit apricot-cream at sunset, crisp white at noon, cool silver-cyan at night)
   let foamDirect = sunCol * sunInt * (0.14 + 0.24 * NdotL);
-  let foamAmb = mix(ocean.zenithCol.rgb, ocean.horizonCol.rgb, 0.65) * (0.28 + 0.42 * ambInt);
-  let foamCol = vec3f(0.92, 0.96, 0.99) * (foamDirect + foamAmb);
+  let foamCol = vec3f(0.92, 0.96, 0.99) * (foamDirect + skyIrrad * 0.85);
 
-  // 6. Physical Schlick Fresnel (water F0 = 0.02) + Matching Sky/Cloud Reflection
+  // 6. Physical Schlick Fresnel (water F0 = 0.02) + Unified Layer-0 Sky Reflection
   let omV = clamp(1.0 - NdotV, 0.0, 1.0);
   let fresnelRaw = clamp(0.02 + 0.98 * pow(omV, 5.0), 0.02, 0.97);
   let fresnel = fresnelRaw * (1.0 - foamAmt * 0.88);
@@ -508,7 +461,7 @@ fn ocean_fs(inp: OceanVOut) -> @location(0) vec4f {
   var R = reflect(-V, N);
   R.y = max(R.y, 0.015);
   R = normalize(R);
-  let reflCol = evalSkyReflect(R, L, time);
+  let reflCol = evalOceanSky(R);
 
   var surfaceCol = mix(bodyCol, reflCol, fresnel);
 
@@ -551,7 +504,7 @@ fn ocean_fs(inp: OceanVOut) -> @location(0) vec4f {
   let fogScatter = ocean.horizonCol.rgb * 0.85 + ocean.sunGlowCol.rgb * pow(sunDotView, 4.0) * 0.50;
   surfaceCol = mix(surfaceCol, fogScatter, atmosFog);
 
-  let horizonSky = evalHorizonSky(rd, L);
+  let horizonSky = evalOceanSky(vec3f(rd.x, max(rd.y, 0.005), rd.z));
   let distDissolve = smoothstep(400.0, 1380.0, dist);
   let rimDissolve = smoothstep(1200.0, 1525.0, inp.waveMeta.z);
   let horizonBlend = clamp(max(distDissolve * distDissolve, rimDissolve), 0.0, 1.0);
@@ -772,9 +725,20 @@ export class OceanWaterPlugin {
   onResize() {
     if (!this.pHdr || !this.r.depthTex) return;
     this.depthView = this.r.depthTex.createView();
-    const entries = [[0, this.r.frameUbo], [1, this.ubo], [2, this.depthView]];
+    const entries = [
+      [0, this.r.frameUbo],
+      [1, this.ubo],
+      [2, this.depthView],
+      [3, this.r.envTex.createView({ dimension: 'cube-array' })],
+      [4, this.r.envSampler],
+      [5, this.r.envUbo],
+    ];
     this.bgSdr = this.r._bg(this.pSdr, 0, entries);
     this.bgHdr = this.r._bg(this.pHdr, 0, entries);
+  }
+
+  onEnvironmentRebuilt() {
+    this.onResize();
   }
 
   onBeforeRender() {

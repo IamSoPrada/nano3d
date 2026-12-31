@@ -227,7 +227,7 @@ export class QualityPlugin {
       fast = true;
       scale = this._scaleForPixels(high120 ? this.fps120Pixels : this.perfPixels);
       maxPreset = Math.min(this.maxScale, scale);
-      lodPx = 3.2;
+      lodPx = 4.5;
     } else if (eff === 'ultra') {
       fast = false;
       scale = high120 ? this._scaleForPixels(this.balancedPixels) : 1.0;
@@ -238,7 +238,7 @@ export class QualityPlugin {
       fast = true;
       scale = this._scaleForPixels(high120 ? this.fps120Pixels : this.balancedPixels);
       maxPreset = Math.min(this.maxScale, Math.max(scale, this._scaleForPixels(high120 ? this.perfPixels : this.balancedMaxPixels)));
-      lodPx = high120 ? 2.6 : 2.2;
+      lodPx = high120 ? 4.8 : 4.4;
     }
 
     const clamped = +Math.max(this.minScale, Math.min(this.maxScale, scale)).toFixed(2);

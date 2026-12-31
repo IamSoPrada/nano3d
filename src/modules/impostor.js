@@ -8,6 +8,7 @@
  *   Reverse-Z depth occlusion, and seamless handoff from Cluster-LOD 2!
  */
 import { mat4LookAt, mat4OrthoWebGPU, mat4Mul } from '../engine/math.js';
+import { WGSL_LIGHTING } from '../engine/shaders.wgsl.js';
 
 const SHADER_IMP_BAKE = /* wgsl */ `
 struct BakeUniforms {
@@ -143,20 +144,36 @@ fn imp_cull_cs(@builtin(global_invocation_id) gid: vec3u) {
 }
 `;
 
-const SHADER_IMP_DRAW = /* wgsl */ `
+const IMP_SHARED_HEAD = `
 struct FrameUniforms {
   viewProj: mat4x4f, prevViewProj: mat4x4f, invViewProj: mat4x4f,
   csmViewProj: array<mat4x4f, 3>, csmSplits: vec4f, frustumPlanes: array<vec4f, 6>,
   camPosTime: vec4f, screenParams: vec4f, sunDirInt: vec4f, sunColorAmb: vec4f, counts: vec4u, hizInfo: vec4u,
 }
+struct PointLight { posRadius: vec4f, colorInt: vec4f }
+struct LightBuffer { items: array<PointLight, 64> }
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(1) @binding(3) var shadowArray: texture_depth_2d_array;
+@group(1) @binding(4) var shadowSampler: sampler_comparison;
+@group(1) @binding(5) var<storage, read> clusterData: array<vec4f>;
+@group(1) @binding(6) var<uniform> lights: LightBuffer;
+@group(1) @binding(7) var envCube: texture_cube_array<f32>;
+@group(1) @binding(8) var envSampler: sampler;
+@group(1) @binding(9) var<uniform> envP: array<vec4f, 108>;
+@group(1) @binding(10) var shTexR: texture_3d<f32>;
+@group(1) @binding(11) var shTexG: texture_3d<f32>;
+@group(1) @binding(12) var shTexB: texture_3d<f32>;
+@group(1) @binding(13) var spotShadowArray: texture_depth_2d_array;
+` + WGSL_LIGHTING;
+
+const SHADER_IMP_DRAW = IMP_SHARED_HEAD + /* wgsl */ `
 struct MeshMeta { lodStarts: vec4u, lodCounts: vec4u, lodErrRad: vec4f, centerFlags: vec4f }
 struct InstanceData { model: mat4x4f, info: vec4u }
 
-@group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<storage, read> instances: array<InstanceData>;
 @group(0) @binding(2) var<storage, read> meshes: array<MeshMeta>;
 @group(0) @binding(3) var<storage, read> impQueue: array<u32>;
-@group(0) @binding(4) var<uniform> gridParam: vec4f; // x=grid (8), y=1/grid, z=0, w=0
+@group(0) @binding(4) var<uniform> gridParam: vec4f;
 
 @group(1) @binding(0) var albedoAtlas: texture_2d_array<f32>;
 @group(1) @binding(1) var normalAtlas: texture_2d_array<f32>;
@@ -228,17 +245,6 @@ fn imp_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) slotIdx: u32)
   return ImpOut(frame.viewProj * vec4f(wp, 1.0), localUV, wp, vec4f(c0, c1), vec4f(c2, w0, w1), vec2u(instId, mm.lodStarts.w));
 }
 
-fn evalSky(dir: vec3f) -> vec3f {
-  let sunDir = normalize(frame.sunDirInt.xyz);
-  let zenith = vec3f(0.03, 0.08, 0.22);
-  let horizon = vec3f(0.24, 0.36, 0.54);
-  let ground = vec3f(0.05, 0.06, 0.08);
-  var col = select(mix(ground, horizon, clamp(dir.y * 5.0 + 1.0, 0.0, 1.0)), mix(horizon, zenith, pow(max(dir.y, 0.0), 0.55)), dir.y >= 0.0);
-  let sunDot = max(dot(dir, sunDir), 0.0);
-  col += frame.sunColorAmb.rgb * (pow(sunDot, 24.0) * 0.28 + pow(sunDot, 512.0) * 5.5);
-  return col;
-}
-
 fn acesFilm(x: vec3f) -> vec3f {
   let a = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
   return select(1.055 * pow(a, vec3f(1.0 / 2.4)) - 0.055, a * 12.92, a <= vec3f(0.0031308));
@@ -296,11 +302,19 @@ fn evalImpostorPixel(inp: ImpOut) -> vec4f {
   let dist = length(toCam);
   let V = toCam / max(dist, 1e-4);
   let L = normalize(frame.sunDirInt.xyz);
-  let ndl = max(dot(N, L), 0.0);
-  let skyDiff = mix(vec3f(0.11, 0.12, 0.14), vec3f(0.32, 0.42, 0.58), N.y * 0.5 + 0.5);
-  var col = albLin * (frame.sunColorAmb.rgb * frame.sunDirInt.w * ndl * 0.31831 + skyDiff * frame.sunColorAmb.w) + albLin * emBoost;
+  var col: vec3f;
+  if (envP[0].x > 0.5) {
+    let sh = sampleCsmShadow(inp.worldPos, N, L, dist, inp.pos.xy, 3);
+    col = evalGgxBrdf(N, V, L, albLin, 0.85, 0.0) * frame.sunColorAmb.rgb * frame.sunDirInt.w * sh;
+    col += evalDirectLocalLights(inp.worldPos, N, V, albLin, 0.85, 0.0, 1.0, inp.pos.xy, 8u);
+    col += evalUnifiedIbl(inp.worldPos, N, V, albLin, 0.85, 0.0, 1.0, 0.0, 0.0).rgb + albLin * emBoost;
+  } else {
+    let ndl = max(dot(N, L), 0.0);
+    let skyDiff = mix(vec3f(0.11, 0.12, 0.14), vec3f(0.32, 0.42, 0.58), N.y * 0.5 + 0.5);
+    col = albLin * (frame.sunColorAmb.rgb * frame.sunDirInt.w * ndl * 0.31831 + skyDiff * frame.sunColorAmb.w) + albLin * emBoost;
+  }
   let fogAmt = select(clamp((dist - 135.0) / 400.0, 0.0, 0.85), 0.0, (flags & 64u) != 0u);
-  col = mix(col, evalSky(-V), fogAmt * fogAmt);
+  if (fogAmt > 0.001) { col = mix(col, evalEnvSkyDir(-V), fogAmt * fogAmt); }
   // HDR alpha: diffuse albedo luminance after fog, read by the GI pass. The atlas holds no metallic value: impostors
   // shade metal as a diffuse surface, and their alpha matches that
   return select(vec4f(acesFilm(col), 1.0), vec4f(col, dot(albLin, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - fogAmt * fogAmt)), hdrLinear);
@@ -393,16 +407,45 @@ export class ImpostorPlugin {
       mkDraw('rgba16float', true),
     ]);
 
+    this._rebuildDrawTexBindGroups();
+    this.onTextureArrayRebuilt();
+    this.onMegaRebuilt();
+  }
+
+  _rebuildDrawTexBindGroups() {
+    const r = this.r;
+    if (!this.pDrawHdr || !r?.shadowTex) return;
     const atlasEntries = [
       [0, this.albedoAtlas.createView({ dimension: '2d-array' })],
       [1, this.normalAtlas.createView({ dimension: '2d-array' })],
       [2, this.linSamp],
+      [3, r.shadowTex.createView({ dimension: '2d-array' })],
+      [4, r.shadowSampler],
+      [5, r.clusterLightBuf],
+      [6, r.lightUbo],
+      [7, r.envTex.createView({ dimension: 'cube-array' })],
+      [8, r.envSampler],
+      [9, r.envUbo],
+      [10, r.shTexR.createView({ dimension: '3d' })],
+      [11, r.shTexG.createView({ dimension: '3d' })],
+      [12, r.shTexB.createView({ dimension: '3d' })],
+      [13, r.spotShadowTex.createView({ dimension: '2d-array' })],
     ];
-    this.bgDrawTexSdr = this.r._bg(this.pDrawSdr, 1, atlasEntries);
-    this.bgDrawTexHdr = this.r._bg(this.pDrawHdr, 1, atlasEntries);
-    this.bgDrawTexHdrNrm = this.r._bg(this.pDrawHdrNrm, 1, atlasEntries);
-    this.onTextureArrayRebuilt();
-    this.onMegaRebuilt();
+    this.bgDrawTexSdr = r._bg(this.pDrawSdr, 1, atlasEntries);
+    this.bgDrawTexHdr = r._bg(this.pDrawHdr, 1, atlasEntries);
+    this.bgDrawTexHdrNrm = r._bg(this.pDrawHdrNrm, 1, atlasEntries);
+  }
+
+  onShadowRebuilt() {
+    this._rebuildDrawTexBindGroups();
+  }
+
+  onClusterLightsRebuilt() {
+    this._rebuildDrawTexBindGroups();
+  }
+
+  onEnvironmentRebuilt() {
+    this._rebuildDrawTexBindGroups();
   }
 
   onTextureArrayRebuilt() {

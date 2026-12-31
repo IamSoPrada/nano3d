@@ -10,37 +10,12 @@
  *   directional Mie sun-scatter, eliminating harsh flat horizon cutoffs forever!
  */
 
-const SHADER_SKY_ATMOS = /* wgsl */ `
-struct FrameUniforms {
-  viewProj: mat4x4f, prevViewProj: mat4x4f, invViewProj: mat4x4f,
-  csmViewProj: array<mat4x4f, 3>, csmSplits: vec4f, frustumPlanes: array<vec4f, 6>,
-  camPosTime: vec4f, screenParams: vec4f, sunDirInt: vec4f, sunColorAmb: vec4f, counts: vec4u, hizInfo: vec4u,
-}
-
+const WGSL_SKY_EVAL = /* wgsl */ `
 struct SkyParams {
-  zenithCol: vec4f,   // rgb, w=nightFactor (0..1)
+  zenithCol: vec4f,   // rgb, w=nightFactor (0..1; +4.0 disables solar/lunar disc & stars for env baking)
   horizonCol: vec4f,  // rgb, w=fogDensity
   sunGlowCol: vec4f,  // rgb, w=cloudCoverage
   cloudCol: vec4f,    // rgb, w=fogMax
-}
-
-@group(0) @binding(0) var<uniform> frame: FrameUniforms;
-@group(0) @binding(1) var<uniform> sky: SkyParams;
-@group(0) @binding(2) var depthTex: texture_depth_2d;
-
-struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
-
-@vertex
-fn sky_vs(@builtin(vertex_index) vi: u32) -> VOut {
-  var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
-  let xy = p[vi];
-  return VOut(vec4f(xy, 0.0, 1.0), vec2f(xy.x * 0.5 + 0.5, 0.5 - xy.y * 0.5));
-}
-
-fn worldFromDepth(uv: vec2f, z: f32) -> vec3f {
-  let ndc = vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, z, 1.0);
-  let w = frame.invViewProj * ndc;
-  return w.xyz / max(abs(w.w), 1e-6);
 }
 
 fn hash21(p: vec2f) -> f32 {
@@ -73,60 +48,69 @@ fn fbmClouds(p: vec2f, octaves: i32) -> f32 {
   return v;
 }
 
-fn evalSkyColor(rd: vec3f, sunDir: vec3f, time: f32) -> vec3f {
+fn evalSkyColor(sky: SkyParams, rd: vec3f, sunDir: vec3f, sunColor: vec3f, sunInt: f32, time: f32) -> vec3f {
   let up = clamp(rd.y, 0.0, 1.0);
   let sunDot = max(dot(rd, sunDir), 0.0);
-  let night = sky.zenithCol.w;
+  let noDiscStars = sky.zenithCol.w >= 2.0;
+  let night = select(sky.zenithCol.w, sky.zenithCol.w - 4.0, noDiscStars);
 
   // 1. Physical Rayleigh-inspired horizon-to-zenith atmospheric gradient
   let hPow = pow(1.0 - up, 3.2);
   let midPow = pow(1.0 - up, 1.35);
   var col = mix(sky.zenithCol.rgb, sky.horizonCol.rgb, midPow * 0.55 + hPow * 0.65);
 
-  // Warm sunset / lunar directional Mie scattering glow around sun azimuth
+  // Warm sunset / lunar directional Mie scattering glow around sun azimuth (kept in environment!)
   let mieWide = pow(sunDot, 5.0) * (0.45 + 0.55 * hPow);
   let mieTight = pow(sunDot, 56.0);
-  col += sky.sunGlowCol.rgb * (mieWide * 0.68 + mieTight * 1.65);
+  col += sky.sunGlowCol.rgb * (mieWide * 0.68 + mieTight * select(1.65, 0.85, noDiscStars));
 
-  // Blazing HDR Solar (or Lunar) Disc feeding Dual-Kawase Bloom!
-  let discEdge = select(0.9990, 0.9994, night > 0.5);
-  let disc = smoothstep(discEdge, discEdge + 0.00055, dot(rd, sunDir));
-  col += sky.sunGlowCol.rgb * disc * select(14.0, 4.5, night > 0.5);
-
-  // Subtle lower-horizon atmospheric band below eye level
-  if (rd.y < 0.0) {
-    col = mix(col, sky.horizonCol.rgb * 0.55, clamp(-rd.y * 5.0, 0.0, 1.0));
+  // Blazing HDR Solar (or Lunar) Disc feeding Dual-Kawase Bloom — excluded from envCube so sun is never counted twice!
+  if (!noDiscStars) {
+    let discEdge = select(0.9990, 0.9994, night > 0.5);
+    let disc = smoothstep(discEdge, discEdge + 0.00055, dot(rd, sunDir));
+    col += sky.sunGlowCol.rgb * disc * select(14.0, 4.5, night > 0.5);
   }
 
-  // 2. Twinkling Night Starfield + subtle Neon City skyline skyglow at Neon Midnight
-  if (night > 0.15 && rd.y > 0.03) {
-    let starUV = rd.xz / (rd.y + 0.18) * 165.0;
-    let cell = floor(starUV);
-    let rnd = hash21(cell);
-    if (rnd > 0.986) {
-      let d = length(fract(starUV) - 0.5);
-      let twinkle = 0.65 + 0.35 * sin(time * (2.5 + rnd * 6.0) + rnd * 62.8);
-      let star = smoothstep(0.26, 0.04, d) * twinkle * smoothstep(0.03, 0.28, rd.y);
-      col += vec3f(0.85, 0.92, 1.0) * star * night * 2.2;
+  // Lower hemisphere: horizon mist band near eye level + diffuse lit ground albedo below horizon for Layer 0 envCube
+  if (rd.y < 0.0) {
+    let groundBounce = sky.horizonCol.rgb * 0.24 + sunColor * (sunInt * max(sunDir.y, 0.0) * 0.055);
+    let targetLow = select(sky.horizonCol.rgb * 0.55, groundBounce, noDiscStars);
+    col = mix(col, targetLow, clamp(-rd.y * 4.5, 0.0, 1.0));
+  }
+
+  // 2. Twinkling Night Starfield (excluded from envCube) + subtle Neon City skyline skyglow at Neon Midnight
+  if (night > 0.15) {
+    if (!noDiscStars && rd.y > 0.03) {
+      let starUV = rd.xz / (rd.y + 0.18) * 165.0;
+      let cell = floor(starUV);
+      let rnd = hash21(cell);
+      if (rnd > 0.986) {
+        let d = length(fract(starUV) - 0.5);
+        let twinkle = 0.65 + 0.35 * sin(time * (2.5 + rnd * 6.0) + rnd * 62.8);
+        let star = smoothstep(0.26, 0.04, d) * twinkle * smoothstep(0.03, 0.28, rd.y);
+        col += vec3f(0.85, 0.92, 1.0) * star * night * 2.2;
+      }
     }
-    // Distant cyber-city horizon skyglow
-    let cityAz = clamp(rd.z * 0.6 + 0.4, 0.0, 1.0);
-    col += mix(vec3f(0.06, 0.18, 0.28), vec3f(0.24, 0.06, 0.22), cityAz) * hPow * night * 0.48;
+    if (rd.y > -0.15) {
+      let cityAz = clamp(rd.z * 0.6 + 0.4, 0.0, 1.0);
+      col += mix(vec3f(0.06, 0.18, 0.28), vec3f(0.24, 0.06, 0.22), cityAz) * hPow * night * 0.48;
+    }
   }
 
   // 3. Layered Volumetric-Feel Drifting FBM Clouds with Directional Sunlit Silver Linings!
-  //    Cleanly skipped when VolumetricsPlugin renders the 420-980m 3D Worley-FBM cloud layer (sunGlowCol.w < 0)!
-  if (rd.y > 0.015 && sky.sunGlowCol.w >= 0.0) {
-    let fastMode = sky.cloudCol.w < 0.0;
+  //    In Layer 0 envCube (noDiscStars), soft clouds remain present even when VolumetricsPlugin draws 3D clouds on screen
+  let cloudsOn = sky.sunGlowCol.w >= 0.0 || noDiscStars;
+  if (rd.y > 0.015 && cloudsOn) {
+    let fastMode = sky.cloudCol.w < 0.0 || noDiscStars;
     let octs = select(5, 3, fastMode);
     let wind = vec2f(time * 0.011, time * 0.005);
     let planeDist = 1.0 / (rd.y + 0.14);
     let cUV = rd.xz * planeDist * 0.72 + wind;
     let d0 = fbmClouds(cUV, octs);
-    let cov = sky.sunGlowCol.w;
-    let density = smoothstep(cov, cov + 0.34, d0) * smoothstep(0.015, 0.20, rd.y);
+    let cov = select(sky.sunGlowCol.w, abs(sky.sunGlowCol.w), sky.sunGlowCol.w < 0.0);
+    let effCov = select(cov, 0.46, cov > 0.95);
+    let density = smoothstep(effCov, effCov + 0.34, d0) * smoothstep(0.015, 0.20, rd.y);
     if (density > 0.005) {
-      // Sample 1 step toward sun for realistic illuminated top rim vs shaded underside!
       let sunStep = normalize(sunDir.xz + vec2f(1e-4, 0.0)) * 0.14;
       let dSun = fbmClouds(cUV + sunStep, octs);
       let litRim = clamp((d0 - dSun) * 2.6 + 0.45, 0.0, 1.0);
@@ -138,6 +122,37 @@ fn evalSkyColor(rd: vec3f, sunDir: vec3f, time: f32) -> vec3f {
   }
 
   return col;
+}
+`;
+
+export function getSkyShaderWGSL() {
+  return WGSL_SKY_EVAL;
+}
+
+const SHADER_SKY_ATMOS = WGSL_SKY_EVAL + /* wgsl */ `
+struct FrameUniforms {
+  viewProj: mat4x4f, prevViewProj: mat4x4f, invViewProj: mat4x4f,
+  csmViewProj: array<mat4x4f, 3>, csmSplits: vec4f, frustumPlanes: array<vec4f, 6>,
+  camPosTime: vec4f, screenParams: vec4f, sunDirInt: vec4f, sunColorAmb: vec4f, counts: vec4u, hizInfo: vec4u,
+}
+
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<uniform> sky: SkyParams;
+@group(0) @binding(2) var depthTex: texture_depth_2d;
+
+struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
+
+@vertex
+fn sky_vs(@builtin(vertex_index) vi: u32) -> VOut {
+  var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  let xy = p[vi];
+  return VOut(vec4f(xy, 0.0, 1.0), vec2f(xy.x * 0.5 + 0.5, 0.5 - xy.y * 0.5));
+}
+
+fn worldFromDepth(uv: vec2f, z: f32) -> vec3f {
+  let ndc = vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, z, 1.0);
+  let w = frame.invViewProj * ndc;
+  return w.xyz / max(abs(w.w), 1e-6);
 }
 
 @fragment
@@ -154,7 +169,7 @@ fn sky_fs(inp: VOut) -> @location(0) vec4f {
   if (z <= 1e-5) {
     let farPos = worldFromDepth(inp.uv, 0.0001);
     let rd = normalize(farPos - camPos);
-    let skyCol = evalSkyColor(rd, sunDir, time);
+    let skyCol = evalSkyColor(sky, rd, sunDir, frame.sunColorAmb.rgb, frame.sunDirInt.w, time);
     return vec4f(skyCol, 1.0);
   }
 
@@ -206,8 +221,12 @@ export const SKY_PRESETS = {
 export class SkyAtmospherePlugin {
   constructor(preset = 'sunset') {
     this._f32 = new Float32Array(16);
+    this._bakeF32 = new Float32Array(16);
     this.fastMode = false;
     this.externalVolumetrics = false;
+    this.noDiscStars = false;
+    this.baseAmbient = 0.72;
+    this.cloudCoverageOverride = -1;
     this._preset = preset;
     this._dirty = true;
     this.setPreset(preset);
@@ -215,20 +234,48 @@ export class SkyAtmospherePlugin {
 
   _applyModeFlags() {
     const p = SKY_PRESETS[this._preset] || SKY_PRESETS.sunset;
+    const cov = this.cloudCoverageOverride >= 0 ? this.cloudCoverageOverride : p.sunGlow[3];
+    this._f32[3] = p.zenith[3] + (this.noDiscStars ? 4.0 : 0.0);
     this._f32[7] = this.externalVolumetrics ? 0.0 : p.horizon[3];
-    this._f32[11] = this.externalVolumetrics ? -1.0 : p.sunGlow[3];
+    this._f32[11] = this.externalVolumetrics ? -cov : cov;
     this._f32[15] = this.fastMode ? -Math.abs(p.cloud[3]) : Math.abs(p.cloud[3]);
     this._dirty = true;
   }
 
-  setPreset(name) {
+  setPreset(name, baseAmbient = null) {
     this._preset = name;
     const p = SKY_PRESETS[name] || SKY_PRESETS.sunset;
+    if (baseAmbient != null) this.baseAmbient = Math.max(0.01, baseAmbient);
     this._f32.set(p.zenith, 0);
     this._f32.set(p.horizon, 4);
     this._f32.set(p.sunGlow, 8);
     this._f32.set(p.cloud, 12);
     this._applyModeFlags();
+  }
+
+  setCloudCoverage(cov) {
+    this.cloudCoverageOverride = cov;
+    this._applyModeFlags();
+  }
+
+  setNoDiscStars(flag) {
+    const next = !!flag;
+    if (this.noDiscStars === next) return;
+    this.noDiscStars = next;
+    this._applyModeFlags();
+    if (this.ubo && this.r?.device) {
+      this.r.device.queue.writeBuffer(this.ubo, 0, this._f32);
+      this._dirty = false;
+    }
+  }
+
+  getBakeSkyParams() {
+    const p = SKY_PRESETS[this._preset] || SKY_PRESETS.sunset;
+    const cov = this.cloudCoverageOverride >= 0 ? this.cloudCoverageOverride : p.sunGlow[3];
+    this._bakeF32.set(this._f32);
+    this._bakeF32[3] = p.zenith[3] + 4.0; // always disable solar/lunar disc & stars in Layer 0
+    this._bakeF32[11] = cov;              // always include soft cloud bounce in Layer 0
+    return this._bakeF32;
   }
 
   setFastMode(v) {

@@ -25,7 +25,7 @@ import {
   getTerrainBiome,
   smoothstep,
 } from './world-data.mjs';
-import { WGSL_CLUSTER_LIGHTS } from '../../src/engine/shaders.wgsl.js';
+import { WGSL_LIGHTING } from '../../src/engine/shaders.wgsl.js';
 
 const MAP_RES = 512;
 const GRID_DIM = 256;
@@ -609,11 +609,19 @@ struct GrassTuft {
 @group(0) @binding(1) var<uniform> grass: GrassParams;
 @group(0) @binding(2) var<uniform> lights: LightBlock;
 @group(0) @binding(3) var<storage, read> visibleTufts: array<GrassTuft>;
-@group(0) @binding(4) var shadowTex: texture_depth_2d_array;
+@group(0) @binding(4) var shadowArray: texture_depth_2d_array;
 @group(0) @binding(5) var shadowSampler: sampler_comparison;
 @group(0) @binding(6) var<storage, read> clusterData: array<vec4f>;
 
-${WGSL_CLUSTER_LIGHTS}
+@group(1) @binding(0) var envCube: texture_cube_array<f32>;
+@group(1) @binding(1) var envSampler: sampler;
+@group(1) @binding(2) var<uniform> envP: array<vec4f, 108>;
+@group(1) @binding(3) var shTexR: texture_3d<f32>;
+@group(1) @binding(4) var shTexG: texture_3d<f32>;
+@group(1) @binding(5) var shTexB: texture_3d<f32>;
+@group(1) @binding(6) var spotShadowArray: texture_depth_2d_array;
+
+${WGSL_LIGHTING}
 
 struct VOut {
   @builtin(position) pos: vec4f,
@@ -744,18 +752,6 @@ fn grass_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) 
   );
 }
 
-fn sampleGrassShadow(worldPos: vec3f, N: vec3f, L: vec3f, layer: i32) -> f32 {
-  let slope = 1.0 - max(dot(N, L), 0.0);
-  let bias = max(0.0014, (0.0034 + f32(layer) * 0.0018) * slope);
-  let normalOff = 0.04 + f32(layer) * 0.045;
-  let lp = frame.csmViewProj[layer] * vec4f(worldPos + vec3f(0.0, 0.05, 0.0) + N * normalOff, 1.0);
-  let uv = vec2f(lp.x * 0.5 + 0.5, 0.5 - lp.y * 0.5);
-  let z = lp.z - bias;
-  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || z < 0.0 || z > 1.0) { return 1.0; }
-  // Single hardware-PCF comparison lookup (native 2x2 bilinear filter on Apple Metal = 4x faster!)
-  return textureSampleCompareLevel(shadowTex, shadowSampler, uv, layer, z);
-}
-
 fn acesFilm(x: vec3f) -> vec3f {
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
 }
@@ -826,64 +822,27 @@ fn evalGrassPixel(inp: VOut, frontFacing: bool) -> vec4f {
   // Grounded root AO anchors blades seamlessly into soil with zero floating seam
   let rootAO = mix(0.24, 1.0, pow(t, 0.68));
 
-  // 2. 3-Cascade Texel-Snapped CSM Shadows
-  var cLayer = 0;
-  if (frame.csmSplits.w > 1.5) {
-    cLayer = select(select(2, 1, viewDist < frame.csmSplits.y), 0, viewDist < frame.csmSplits.x);
-  }
-  let shadow = sampleGrassShadow(inp.worldPos, N, sunDir, cLayer);
-
-  // 3. Direct Sun Wrapped Diffuse + Backlit Golden Subsurface Translucency + Cuticle Specular
+  // 2. Shared 1-Tap Hardware PCF CSM Shadow + Shared GGX BRDF + Botanical Subsurface Translucency
+  let shadow = sampleCsmShadow(inp.worldPos + vec3f(0.0, 0.05, 0.0), N, sunDir, viewDist, inp.pos.xy, 1);
   let sunRad = frame.sunColorAmb.rgb * frame.sunDirInt.w;
-  let wrapNdotL = clamp((dot(N, sunDir) + 0.38) / 1.38, 0.0, 1.0);
-  let directDiff = albedo * (wrapNdotL * 0.31830988) * rootAO * shadow;
+  let wrapFill = albedo * (max(0.0, dot(N, sunDir) * 0.35 + 0.35) * 0.14) * rootAO * shadow;
+  let directBrdf = evalGgxBrdf(N, V, sunDir, albedo, mix(0.76, 0.56, gust * t), 0.0) * rootAO * shadow;
 
-  // Silky backlit sunset subsurface glow along thin sunlit blade tips!
+  // Silky backlit sunset subsurface glow along thin sunlit blade tips (botanical material-specific term)
   let backDot = max(dot(-V, sunDir), 0.0);
   let sssTint = mix(albedo * vec3f(1.35, 1.48, 0.62), vec3f(0.56, 0.48, 0.14), 0.32);
   let sss = sssTint * (pow(backDot, 3.0) * 1.15 + 0.14 * max(0.0, sunDir.y + 0.20)) * t * shadow;
 
-  // Waxy leaf cuticle specular highlight enhanced along rolling wind-gust crests
-  let H = normalize(V + sunDir);
-  let spec = vec3f(pow(max(dot(N, H), 0.0), 26.0) * (0.11 + 0.14 * gust) * t * shadow);
+  var color = (directBrdf + wrapFill + sss * 0.32) * sunRad;
 
-  var color = (directDiff + sss * 0.32 + spec * 0.22) * sunRad;
-
-  // 4. Clustered Streetlamps, Headlights, Taillights & Dynamic Lights (with legacy 4-light UBO fallback)
-  if (clusterData[0].w > 0.5) {
-    let span = clusterFroxelSpan(inp.pos.xy, inp.worldPos);
-    for (var s = 0u; s < span.x; s++) {
-      let ls = sampleClusterLight(clusterUnpackIndex(span.y, s), inp.worldPos);
-      if (ls.valid) {
-        let lWrap = clamp((dot(N, ls.dir) + 0.45) / 1.45, 0.0, 1.0);
-        let lTrans = pow(max(dot(-V, ls.dir), 0.0), 2.0) * 0.35 * t;
-        color += min((albedo * (lWrap * 0.31830988 + lTrans)) * ls.radiance * (0.45 + 0.55 * rootAO), vec3f(18.0));
-      }
-    }
-  } else {
-    let pCnt = min(frame.counts.y, 4u);
-    for (var li = 0u; li < pCnt; li++) {
-      let pl = lights.items[li];
-      if (pl.colorInt.w <= 0.01) { continue; }
-      let toL = pl.posRadius.xyz - inp.worldPos;
-      let d2 = dot(toL, toL);
-      let r = pl.posRadius.w;
-      if (d2 < r * r) {
-        let dist = sqrt(d2);
-        let L = toL / max(dist, 1e-4);
-        let att = pow(clamp(1.0 - dist / r, 0.0, 1.0), 2.0) / (d2 + 0.18);
-        let lWrap = clamp((dot(N, L) + 0.45) / 1.45, 0.0, 1.0);
-        let lTrans = pow(max(dot(-V, L), 0.0), 2.0) * 0.35 * t;
-        color += (albedo * (lWrap * 0.31830988 + lTrans)) * pl.colorInt.rgb * pl.colorInt.w * att * (0.45 + 0.55 * rootAO);
-      }
-    }
+  // 3. Shared Clustered / Point Lights (with Stage 4 headlight & streetlamp shadows!)
+  if (viewDist < 48.0) {
+    color += evalDirectLocalLights(inp.worldPos, N, V, albedo, 0.78, 0.0, 0.45 + 0.55 * rootAO, inp.pos.xy, 4u);
   }
 
-  // 5. Sky Hemisphere & Soil Bounce Ambient (calibrated to Nano3D resolve_fs across Sunset/Noon/Midnight!)
-  let skyTint = mix(vec3f(0.10, 0.11, 0.13), vec3f(0.30, 0.40, 0.58), N.y * 0.5 + 0.5);
-  let soilBounce = vec3f(0.055, 0.075, 0.028);
-  let amb = albedo * mix(soilBounce, skyTint, 0.32 + 0.68 * t) * rootAO * frame.sunColorAmb.w * 1.18;
-  color += amb;
+  // 4. Shared Unified Environment Diffuse Irradiance (3D SH Grid -> Road Probes -> Sky Layer 0 -> fallback)
+  let envDiff = evalEnvDiffuse(inp.worldPos, N);
+  color += albedo * envDiff * (0.46 + 0.54 * t) * rootAO;
 
   let hdrLinear = (frame.hizInfo.y & 16u) != 0u;
   // HDR alpha: diffuse albedo luminance for GIPlugin
@@ -1050,11 +1009,33 @@ export class GrassFieldPlugin {
     this.bgDrawSdr = this.r._bg(this.pSdr, 0, entries);
     this.bgDrawHdr = this.r._bg(this.pHdr, 0, entries);
     this.bgDrawHdrNrm = this.r._bg(this.pHdrNrm, 0, entries);
+
+    const envEntries = [
+      [0, this.r.envTex.createView({ dimension: 'cube-array' })],
+      [1, this.r.envSampler],
+      [2, this.r.envUbo],
+      [3, this.r.shTexR.createView({ dimension: '3d' })],
+      [4, this.r.shTexG.createView({ dimension: '3d' })],
+      [5, this.r.shTexB.createView({ dimension: '3d' })],
+      [6, this.r.spotShadowTex.createView({ dimension: '2d-array' })],
+    ];
+    this.bgEnvSdr = this.r._bg(this.pSdr, 1, envEntries);
+    this.bgEnvHdr = this.r._bg(this.pHdr, 1, envEntries);
+    this.bgEnvHdrNrm = this.r._bg(this.pHdrNrm, 1, envEntries);
     this._boundShadow = this.r.shadowTex;
     this._boundCluster = this.r.clusterLightBuf;
+    this._boundEnv = this.r.envTex;
+  }
+
+  onShadowRebuilt() {
+    this._rebuildDrawBindGroups();
   }
 
   onClusterLightsRebuilt() {
+    this._rebuildDrawBindGroups();
+  }
+
+  onEnvironmentRebuilt() {
     this._rebuildDrawBindGroups();
   }
 
@@ -1090,8 +1071,8 @@ export class GrassFieldPlugin {
       centerZ = camera.position[2] + fz * 32.0;
     }
 
-    const cell = this.fastMode ? 0.48 : CELL_SIZE;
-    const gDim = this.fastMode ? 208 : GRID_DIM;
+    const cell = this.fastMode ? 0.50 : CELL_SIZE;
+    const gDim = this.fastMode ? 196 : GRID_DIM;
     const originIx = Math.floor(centerX / cell);
     const originIz = Math.floor(centerZ / cell);
 
@@ -1127,7 +1108,7 @@ export class GrassFieldPlugin {
     if (this.r.debugMode !== 0 && this.r.debugMode !== 5) return;
 
     // Lazily refresh draw bind groups if CSMPlugin swapped this.r.shadowTex
-    if (!this.bgDrawHdr || this._boundShadow !== this.r.shadowTex || this._boundCluster !== this.r.clusterLightBuf) {
+    if (!this.bgDrawHdr || this._boundShadow !== this.r.shadowTex || this._boundCluster !== this.r.clusterLightBuf || this._boundEnv !== this.r.envTex) {
       this._rebuildDrawBindGroups();
     }
     if (!this.bgDrawHdr) return;
@@ -1154,6 +1135,7 @@ export class GrassFieldPlugin {
     }
     const pipe = useNrm ? this.pHdrNrm : (this.r.hdrMode ? this.pHdr : this.pSdr);
     const bg = useNrm ? this.bgDrawHdrNrm : (this.r.hdrMode ? this.bgDrawHdr : this.bgDrawSdr);
+    const bgEnv = useNrm ? this.bgEnvHdrNrm : (this.r.hdrMode ? this.bgEnvHdr : this.bgEnvSdr);
     const rp = enc.beginRenderPass({
       colorAttachments: useNrm
         ? [{ view: targetView, loadOp: 'load', storeOp: 'store' }, { view: this._normalView, loadOp: 'load', storeOp: 'store' }]
@@ -1166,6 +1148,7 @@ export class GrassFieldPlugin {
     });
     rp.setPipeline(pipe);
     rp.setBindGroup(0, bg);
+    rp.setBindGroup(1, bgEnv);
     rp.drawIndirect(this.drawArgsBuf, 0);
     rp.end();
   }

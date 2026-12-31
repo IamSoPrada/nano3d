@@ -22,7 +22,7 @@ import {
   WORLD_HALF, ROAD_SEGMENTS, queryRoad, getTerrainHeight, smoothstep,
 } from './world-data.mjs';
 import { SKY_PRESETS } from './sky-atmosphere.js';
-import { WGSL_CLUSTER_LIGHTS, WGSL_OCT_NORMAL } from '../../src/engine/shaders.wgsl.js';
+import { WGSL_LIGHTING, WGSL_OCT_NORMAL } from '../../src/engine/shaders.wgsl.js';
 
 // ============================================================================
 // WGSL GPU Mipmap Generator (for 512^2 terrain array & 1024^2 asphalt array)
@@ -91,136 +91,43 @@ fn fbm3(p: vec2f) -> f32 {
   return v;
 }
 
-// Physical Sky/Cloud Environment Reflection matching SkyAtmospherePlugin!
-fn evalEnvSky(rd: vec3f, sunDir: vec3f, time: f32) -> vec3f {
-  let up = clamp(rd.y, 0.0, 1.0);
-  let sunDot = max(dot(rd, sunDir), 0.0);
-  let hPow = pow(1.0 - up, 3.0);
-  var col = mix(surfSky.zenithCol.rgb, surfSky.horizonCol.rgb, pow(1.0 - up, 1.35) * 0.55 + hPow * 0.60);
-  col += surfSky.sunGlowCol.rgb * (pow(sunDot, 6.0) * 0.65 + pow(sunDot, 64.0) * 2.4);
-  if (rd.y > 0.02) {
-    let cUV = rd.xz / (rd.y + 0.16) * 0.65 + vec2f(time * 0.011, time * 0.005);
-    let cl = smoothstep(0.46, 0.78, fbm3(cUV)) * smoothstep(0.02, 0.22, rd.y);
-    col = mix(col, surfSky.cloudCol.rgb + surfSky.sunGlowCol.rgb * 0.35, cl * 0.62);
-  }
-  if (rd.y < 0.0) {
-    col = mix(col, surfSky.horizonCol.rgb * 0.35, clamp(-rd.y * 5.0, 0.0, 1.0));
-  }
-  return col;
-}
-
-fn ggxBRDF(N: vec3f, V: vec3f, L: vec3f, albedo: vec3f, rough: f32, metal: f32) -> vec3f {
-  let NdotL = max(dot(N, L), 0.0);
-  if (NdotL <= 0.0) { return vec3f(0.0); }
-  let H = normalize(V + L);
-  let NdotV = max(dot(N, V), 0.001);
-  let NdotH = max(dot(N, H), 0.0);
-  let HdotV = max(dot(H, V), 0.0);
-  let F0 = mix(vec3f(0.04), albedo, metal);
-  let F = F0 + (1.0 - F0) * pow(1.0 - HdotV, 5.0);
-  let a = max(0.032, rough * rough);
-  let a2 = a * a;
-  let denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
-  let D = a2 / (3.14159265 * denom * denom + 1e-6);
-  let k = (rough + 1.0) * (rough + 1.0) * 0.125;
-  let G = (NdotV / (NdotV * (1.0 - k) + k)) * (NdotL / (NdotL * (1.0 - k) + k));
-  return ((vec3f(1.0) - F) * (1.0 - metal) * albedo * 0.31830988 + (D * G * F) / max(4.0 * NdotV * NdotL, 0.001)) * NdotL;
-}
+@group(1) @binding(0) var envCube: texture_cube_array<f32>;
+@group(1) @binding(1) var envSampler: sampler;
+@group(1) @binding(2) var<uniform> envP: array<vec4f, 108>;
+@group(1) @binding(3) var shTexR: texture_3d<f32>;
+@group(1) @binding(4) var shTexG: texture_3d<f32>;
+@group(1) @binding(5) var shTexB: texture_3d<f32>;
+@group(1) @binding(6) var spotShadowArray: texture_depth_2d_array;
 
 ${WGSL_OCT_NORMAL}
-${WGSL_CLUSTER_LIGHTS}
+${WGSL_LIGHTING}
 
 struct SurfMRT {
   @location(0) color: vec4f,
   @location(1) normal: vec4f,
 }
 
-fn sampleShadowCSM(worldPos: vec3f, N: vec3f, L: vec3f, viewDist: f32, pix: vec2f) -> f32 {
-  var layer = 0;
-  if (frame.csmSplits.w > 1.5) {
-    layer = select(select(2, 1, viewDist < frame.csmSplits.y), 0, viewDist < frame.csmSplits.x);
-  }
-  let slope = 1.0 - max(dot(N, L), 0.0);
-  let bias = max(0.0012, (0.0030 + f32(layer) * 0.0018) * slope);
-  let normalOff = 0.035 + f32(layer) * 0.045;
-  let lp = frame.csmViewProj[layer] * vec4f(worldPos + N * normalOff, 1.0);
-  let uv = vec2f(lp.x * 0.5 + 0.5, 0.5 - lp.y * 0.5);
-  let z = lp.z - bias;
-  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || z < 0.0 || z > 1.0) { return 1.0; }
-  let dim = vec2f(textureDimensions(shadowTex));
-  let radius = (1.55 + f32(layer) * 0.45) / dim.x;
-  let rot = fract(sin(dot(pix, vec2f(12.9898, 78.233))) * 43758.5453) * 6.2831853;
-  let fastFlags = i32(round(surfSky.cloudCol.w));
-  let taps = select(8, 3, (fastFlags & 1) != 0);
-  let invTaps = 1.0 / f32(taps);
-  var s = 0.0;
-  for (var i = 0; i < taps; i++) {
-    let r = sqrt((f32(i) + 0.5) * invTaps) * radius;
-    let th = f32(i) * 2.3999632 + rot;
-    s += textureSampleCompareLevel(shadowTex, shadowSampler, uv + vec2f(cos(th), sin(th)) * r, layer, z);
-  }
-  return s * invTaps;
-}
-
-fn shadeSurface(worldPos: vec3f, N: vec3f, albedo: vec3f, rough: f32, metal: f32, ao: f32, emissive: vec3f, pix: vec2f, reflWeight: f32) -> SurfMRT {
+fn shadeSurface(worldPos: vec3f, N: vec3f, albedo: vec3f, rough: f32, metal: f32, ao: f32, emissive: vec3f, pix: vec2f, wetSsrCover: f32) -> SurfMRT {
   let toCam = frame.camPosTime.xyz - worldPos;
   let viewDist = length(toCam);
   let V = toCam / max(viewDist, 1e-4);
   let sunDir = normalize(frame.sunDirInt.xyz);
-  let time = frame.camPosTime.w;
-  let shadow = sampleShadowCSM(worldPos, N, sunDir, viewDist, pix);
-
-  var color = ggxBRDF(N, V, sunDir, albedo, rough, metal) * frame.sunColorAmb.rgb * frame.sunDirInt.w * shadow;
-
   let fastFlags = i32(round(surfSky.cloudCol.w));
   let fastMode = (fastFlags & 1) != 0;
-  let ssrActive = select(0.0, 1.0, (fastFlags & 2) != 0);
-  if (clusterData[0].w > 0.5) {
-    let span = clusterFroxelSpan(pix, worldPos);
-    for (var s = 0u; s < span.x; s++) {
-      let ls = sampleClusterLight(clusterUnpackIndex(span.y, s), worldPos);
-      if (ls.valid) {
-        color += min(ggxBRDF(N, V, ls.dir, albedo, rough, metal) * ls.radiance, vec3f(24.0));
-      }
-    }
-  } else {
-    var maxLights = 64u;
-    if (fastMode) {
-      maxLights = select(4u, 16u, surfSky.zenithCol.w > 0.35 && viewDist < 110.0);
-    }
-    let pCnt = min(frame.counts.y, maxLights);
-    for (var li = 0u; li < pCnt; li++) {
-      let pl = lights.items[li];
-      if (pl.colorInt.w <= 0.01) { continue; }
-      let toL = pl.posRadius.xyz - worldPos;
-      let d2 = dot(toL, toL);
-      let r = pl.posRadius.w;
-      if (d2 < r * r) {
-        let dist = sqrt(d2);
-        let att = pow(clamp(1.0 - dist / r, 0.0, 1.0), 2.0) / (d2 + 0.15);
-        color += ggxBRDF(N, V, toL / max(dist, 1e-4), albedo, rough, metal) * pl.colorInt.rgb * pl.colorInt.w * att;
-      }
-    }
-  }
+  let shadow = sampleCsmShadow(worldPos, N, sunDir, viewDist, pix, select(8, 3, fastMode));
 
-  let R = reflect(-V, N);
-  let skyDiff = mix(surfSky.horizonCol.rgb * 0.18 + vec3f(0.05), surfSky.zenithCol.rgb * 0.45 + surfSky.horizonCol.rgb * 0.38, N.y * 0.5 + 0.5);
-  // Suppress analytical sky reflection where SSRPlugin composites screen-space + sky reflections so sky never adds twice
-  let ssrSuppress = 1.0 - clamp(reflWeight * 1.35, 0.0, 1.0) * ssrActive;
-  var skySpec = skyDiff;
-  if (ssrSuppress > 0.08 && (!fastMode || rough < 0.56)) {
-    skySpec = mix(evalEnvSky(R, sunDir, time), skyDiff, rough * rough);
-  }
-  let F0 = mix(vec3f(0.04), albedo, metal);
-  let Famb = F0 + (max(vec3f(1.0 - rough), F0) - F0) * pow(1.0 - max(dot(N, V), 0.0), 5.0);
-  let amb = ((vec3f(1.0) - Famb) * (1.0 - metal) * albedo * skyDiff + Famb * skySpec * (1.0 - rough * 0.52) * ssrSuppress) * ao * frame.sunColorAmb.w;
-  color += amb + emissive;
+  var color = evalGgxBrdf(N, V, sunDir, albedo, rough, metal) * frame.sunColorAmb.rgb * frame.sunDirInt.w * shadow;
+  let maxLights = select(64u, select(4u, 16u, surfSky.zenithCol.w > 0.35 && viewDist < 110.0), fastMode);
+  color += evalDirectLocalLights(worldPos, N, V, albedo, rough, metal, 1.0, pix, maxLights);
+
+  let iblOut = evalUnifiedIbl(worldPos, N, V, albedo, rough, metal, ao, 0.0, wetSsrCover);
+  color += iblOut.rgb + emissive;
 
   let hdrLinear = (frame.hizInfo.y & 16u) != 0u;
   let ldr = clamp((color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
   let diffuse = dot(albedo, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - metal);
   let colOut = vec4f(select(ldr, color, hdrLinear), select(1.0, diffuse, hdrLinear));
-  return SurfMRT(colOut, vec4f(encodeNormalOctY(N), rough, reflWeight));
+  return SurfMRT(colOut, vec4f(encodeNormalOctY(N), rough, iblOut.a));
 }
 `;
 
@@ -238,7 +145,7 @@ const SHADER_TERRAIN = /* wgsl */ `
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> lights: LightBlock;
 @group(0) @binding(2) var<uniform> surfSky: SurfSkyParams;
-@group(0) @binding(3) var shadowTex: texture_depth_2d_array;
+@group(0) @binding(3) var shadowArray: texture_depth_2d_array;
 @group(0) @binding(4) var shadowSampler: sampler_comparison;
 @group(0) @binding(5) var terrainArr: texture_2d_array<f32>;
 @group(0) @binding(6) var anisoSamp: sampler;
@@ -423,19 +330,17 @@ fn evalTerrainPixel(inp: TVOut) -> SurfMRT {
   }
 
   // Subtle damp rain sheen on downtown concrete pavers driven by weather puddleWetness
-  var reflWeight = 0.0;
+  var wetCover = 0.0;
   if (wUrban > 0.5) {
     let urbPuddle = smoothstep(0.60, 0.77, fbm3(wp.xz * 0.095)) * surfSky.sunGlowCol.w * 0.72;
     alb *= mix(1.0, 0.60, urbPuddle);
     rough = mix(rough, 0.09, urbPuddle);
     N = normalize(mix(N, vec3f(0.0, 1.0, 0.0), urbPuddle * 0.85));
-    let V = normalize(frame.camPosTime.xyz - wp);
-    let fr = 0.025 + 0.975 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
-    reflWeight = clamp(urbPuddle * fr * 0.75, 0.0, 0.78);
+    wetCover = urbPuddle;
   }
 
-  if (dbg == 2u) { return SurfMRT(vec4f(N * 0.5 + 0.5, 1.0), vec4f(encodeNormalOctY(N), rough, reflWeight)); }
-  return shadeSurface(wp, N, alb, rough, metal, ao, vec3f(0.0), inp.clipPos.xy, reflWeight);
+  if (dbg == 2u) { return SurfMRT(vec4f(N * 0.5 + 0.5, 1.0), vec4f(encodeNormalOctY(N), rough, 0.0)); }
+  return shadeSurface(wp, N, alb, rough, metal, ao, vec3f(0.0), inp.clipPos.xy, wetCover);
 }
 
 @fragment
@@ -460,7 +365,7 @@ const SHADER_ROAD = /* wgsl */ `
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> lights: LightBlock;
 @group(0) @binding(2) var<uniform> surfSky: SurfSkyParams;
-@group(0) @binding(3) var shadowTex: texture_depth_2d_array;
+@group(0) @binding(3) var shadowArray: texture_depth_2d_array;
 @group(0) @binding(4) var shadowSampler: sampler_comparison;
 @group(0) @binding(5) var asphaltArr: texture_2d_array<f32>; // 0=alb, 1=nor, 2=arm (1024x1024!)
 @group(0) @binding(6) var terrainArr: texture_2d_array<f32>; // 0..2 concrete, 15..17 gravel
@@ -491,6 +396,9 @@ fn road_vs(inp: RVIn) -> RVOut {
 
 fn evalRoadPixel(inp: RVOut) -> SurfMRT {
   let wp = inp.worldPos;
+  if ((i32(round(surfSky.cloudCol.w)) & 4) != 0) {
+    return shadeSurface(wp, vec3f(0.0, 1.0, 0.0), vec3f(0.5), 0.85, 0.0, 1.0, vec3f(0.0), inp.clipPos.xy, 0.0);
+  }
   let geoN = normalize(inp.normal);
   let T = normalize(inp.tangent - geoN * dot(geoN, inp.tangent));
   let B = normalize(cross(geoN, T));
@@ -518,18 +426,16 @@ fn evalRoadPixel(inp: RVOut) -> SurfMRT {
     let arm = textureSampleGrad(terrainArr, anisoSamp, sUV, baseIdx + 2, sDx, sDy).rgb;
     var N = normalize(T * nRaw.x * 1.1 + B * nRaw.y * 1.1 + geoN * max(0.3, nRaw.z));
     var rough = clamp(arm.g, 0.25, 0.96);
-    var reflW = 0.0;
+    var wetCover = 0.0;
     if (kind == 1 && surfSky.horizonCol.w > 0.01) {
       let sideWet = surfSky.horizonCol.w * (0.45 + 0.55 * smoothstep(0.35, 0.72, fbm3(wp.xz * 0.11)));
       alb *= mix(1.0, 0.65, sideWet);
       rough = mix(rough, 0.24, sideWet);
       N = normalize(mix(N, geoN, sideWet * 0.55));
-      let V = normalize(frame.camPosTime.xyz - wp);
-      let fr = 0.025 + 0.975 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
-      reflW = clamp(sideWet * fr * 0.45, 0.0, 0.55);
+      wetCover = sideWet * 0.70;
     }
-    if (dbg == 2u) { return SurfMRT(vec4f(N * 0.5 + 0.5, 1.0), vec4f(encodeNormalOctY(N), rough, reflW)); }
-    return shadeSurface(wp, N, alb, rough, 0.04, clamp(arm.r, 0.3, 1.0), vec3f(0.0), inp.clipPos.xy, reflW);
+    if (dbg == 2u) { return SurfMRT(vec4f(N * 0.5 + 0.5, 1.0), vec4f(encodeNormalOctY(N), rough, 0.0)); }
+    return shadeSurface(wp, N, alb, rough, 0.04, clamp(arm.r, 0.3, 1.0), vec3f(0.0), inp.clipPos.xy, wetCover);
   }
 
   // KIND 0: AAA 1024x1024 Photographed Highway Asphalt + Shared Weather Wetness (Film ~0.26 / Puddle ~0.07)
@@ -625,12 +531,10 @@ fn evalRoadPixel(inp: RVOut) -> SurfMRT {
     rough = clamp(rough + fineVar * 0.08, 0.28, 0.92);
   }
 
-  let nv = max(dot(N, V), 0.0);
-  let fresnel = 0.025 + 0.975 * pow(1.0 - nv, 5.0);
-  let reflWeight = clamp(puddle * min(fresnel * 1.26, 0.92) + film * fresnel * 0.60, 0.0, 0.92);
+  let wetCover = clamp(puddle + film * 0.72, 0.0, 1.0);
 
-  if (dbg == 2u) { return SurfMRT(vec4f(N * 0.5 + 0.5, 1.0), vec4f(encodeNormalOctY(N), rough, reflWeight)); }
-  return shadeSurface(wp, N, alb, rough, metal, ao, vec3f(0.0), inp.clipPos.xy, reflWeight);
+  if (dbg == 2u) { return SurfMRT(vec4f(N * 0.5 + 0.5, 1.0), vec4f(encodeNormalOctY(N), rough, 0.0)); }
+  return shadeSurface(wp, N, alb, rough, metal, ao, vec3f(0.0), inp.clipPos.xy, wetCover);
 }
 
 @fragment
@@ -896,13 +800,15 @@ function buildAAARoadNetworkGeo() {
 // Plugin Class (`TerrainRoadPlugin`)
 // ============================================================================
 export class TerrainRoadPlugin {
-  constructor(preset = 'sunset') {
+  constructor(preset = 'sunset', opts = {}) {
     this.enabled = true;
     this.puddlesEnabled = true;
     this.filmWetness = 0.90;
     this.puddleWetness = 1.0;
     this.ssrActive = false;
     this.fastMode = false;
+    this.greyCalibration = false;
+    this.assetsBase = opts.assetsBase || './assets/surfaces';
     this._preset = preset;
     this._skyF32 = new Float32Array(16);
     this._dirty = true;
@@ -913,8 +819,13 @@ export class TerrainRoadPlugin {
   _syncSkyFlags() {
     this._skyF32[7] = this.puddlesEnabled ? this.filmWetness : 0.0;
     this._skyF32[11] = this.puddlesEnabled ? this.puddleWetness : 0.0;
-    this._skyF32[15] = (this.fastMode ? 1 : 0) | (this.ssrActive ? 2 : 0);
+    this._skyF32[15] = (this.fastMode ? 1 : 0) | (this.ssrActive ? 2 : 0) | (this.greyCalibration ? 4 : 0);
     this._dirty = true;
+  }
+
+  setGreyCalibrationMode(on) {
+    this.greyCalibration = !!on;
+    this._syncSkyFlags();
   }
 
   setPreset(name) {
@@ -1017,7 +928,7 @@ export class TerrainRoadPlugin {
     this.skyUbo = d.createBuffer({ size: 64, usage: U.UNIFORM | U.COPY_DST });
 
     // Load all 24 real photographed Poly Haven AVIF PBR maps in parallel!
-    const base = './assets/surfaces';
+    const base = this.assetsBase;
     const [asphaltTex, detailTex, terrainTex] = await Promise.all([
       this._loadTextureArray([`${base}/asphalt_alb.avif`, `${base}/asphalt_nor.avif`, `${base}/asphalt_arm.avif`], 1024),
       this._loadTextureArray([`${base}/scan_alb.avif`, `${base}/scan_nor.avif`, `${base}/scan_arm.avif`], 1024),
@@ -1106,6 +1017,7 @@ export class TerrainRoadPlugin {
     if (!this.pTerrHdr || !this.r.shadowTex || !this.r.clusterLightBuf) return;
     this._boundShadow = this.r.shadowTex;
     this._boundCluster = this.r.clusterLightBuf;
+    this._boundEnv = this.r.envTex;
     const shView = this.r.shadowTex.createView({ dimension: '2d-array' });
     const tView = this.terrainTex.createView({ dimension: '2d-array' });
     const aView = this.asphaltTex.createView({ dimension: '2d-array' });
@@ -1128,9 +1040,33 @@ export class TerrainRoadPlugin {
     this.bgRoadSdr = this.r._bg(this.pRoadSdr, 0, rEntries);
     this.bgRoadHdr = this.r._bg(this.pRoadHdr, 0, rEntries);
     this.bgRoadHdrNrm = this.r._bg(this.pRoadHdrNrm, 0, rEntries);
+
+    const envEntries = [
+      [0, this.r.envTex.createView({ dimension: 'cube-array' })],
+      [1, this.r.envSampler],
+      [2, this.r.envUbo],
+      [3, this.r.shTexR.createView({ dimension: '3d' })],
+      [4, this.r.shTexG.createView({ dimension: '3d' })],
+      [5, this.r.shTexB.createView({ dimension: '3d' })],
+      [6, this.r.spotShadowTex.createView({ dimension: '2d-array' })],
+    ];
+    this.bgTerrEnvSdr = this.r._bg(this.pTerrSdr, 1, envEntries);
+    this.bgTerrEnvHdr = this.r._bg(this.pTerrHdr, 1, envEntries);
+    this.bgTerrEnvHdrNrm = this.r._bg(this.pTerrHdrNrm, 1, envEntries);
+    this.bgRoadEnvSdr = this.r._bg(this.pRoadSdr, 1, envEntries);
+    this.bgRoadEnvHdr = this.r._bg(this.pRoadHdr, 1, envEntries);
+    this.bgRoadEnvHdrNrm = this.r._bg(this.pRoadHdrNrm, 1, envEntries);
+  }
+
+  onShadowRebuilt() {
+    this._rebuildBindGroups();
   }
 
   onClusterLightsRebuilt() {
+    this._rebuildBindGroups();
+  }
+
+  onEnvironmentRebuilt() {
     this._rebuildBindGroups();
   }
 
@@ -1145,7 +1081,7 @@ export class TerrainRoadPlugin {
       this.r.device.queue.writeBuffer(this.skyUbo, 0, this._skyF32);
       this._dirty = false;
     }
-    if (this._boundShadow !== this.r.shadowTex || this._boundCluster !== this.r.clusterLightBuf) {
+    if (this._boundShadow !== this.r.shadowTex || this._boundCluster !== this.r.clusterLightBuf || this._boundEnv !== this.r.envTex) {
       this._rebuildBindGroups();
     }
   }
@@ -1176,6 +1112,7 @@ export class TerrainRoadPlugin {
     // 1. Seamless 6-Layer Multi-Biome Splat Terrain
     rp.setPipeline(useNrm ? this.pTerrHdrNrm : (hdr ? this.pTerrHdr : this.pTerrSdr));
     rp.setBindGroup(0, useNrm ? this.bgTerrHdrNrm : (hdr ? this.bgTerrHdr : this.bgTerrSdr));
+    rp.setBindGroup(1, useNrm ? this.bgTerrEnvHdrNrm : (hdr ? this.bgTerrEnvHdr : this.bgTerrEnvSdr));
     rp.setVertexBuffer(0, this.tVBuf);
     rp.setIndexBuffer(this.tIBuf, 'uint32');
     rp.drawIndexed(this.tIdxCount);
@@ -1183,6 +1120,7 @@ export class TerrainRoadPlugin {
     // 2. Crowned 1024^2 Weather-Wet Highway Asphalt, Sidewalks, Sloped Gravel Shoulders & Studs
     rp.setPipeline(useNrm ? this.pRoadHdrNrm : (hdr ? this.pRoadHdr : this.pRoadSdr));
     rp.setBindGroup(0, useNrm ? this.bgRoadHdrNrm : (hdr ? this.bgRoadHdr : this.bgRoadSdr));
+    rp.setBindGroup(1, useNrm ? this.bgRoadEnvHdrNrm : (hdr ? this.bgRoadEnvHdr : this.bgRoadEnvSdr));
     rp.setVertexBuffer(0, this.rVBuf);
     rp.setIndexBuffer(this.rIBuf, 'uint32');
     rp.drawIndexed(this.rIdxCount);

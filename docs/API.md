@@ -144,6 +144,18 @@ const volumetrics = await engine.use(new VolumetricsPlugin({
 }));
 ```
 
+### `EnvironmentPlugin` (`@iamsopradayou/nano3d/environment`)
+Unified world sky & local reflection/irradiance cubemap array (`Layer 0` = pure sky + ground bounce without solar/lunar disc or stars, `ambientIntensity` baked once; `Layers 1..N` = box-projected local probes; mips `0..M-2` = GGX specular by roughness, mip `M-1` = cosine-weighted diffuse irradiance `E(N) / π`), with optional 2-bounce 3D L1-SH light grid (`bakeLightGrid`) and `512×512×4` shadowed spotlights (`spotShadowsMode: 'ultra'`):
+```js
+import { EnvironmentPlugin } from '@iamsopradayou/nano3d/environment';
+const env = await engine.use(new EnvironmentPlugin({
+  probeSize: 64, // 64^2 x 6 mips (~10.25 MB for 1+40 cubemaps) or 128^2 x 7 mips
+  probes: [{ p: [0, 3.5, 276], t: [1, 0] }],
+  getAnchor: () => [player.x, player.y + 0.8, player.z],
+}));
+await env.bakeAll(); // startup bake; env.rebakeTimeOfDay() updates Layer 0 + nearest probes immediately
+```
+
 ### `PostFXPlugin` (`@iamsopradayou/nano3d/postfx`)
 Half-res Reverse-Z GTAO + 5-step Screen-Space Contact Shadows + 4-level Dual-Kawase HDR Bloom + AgX Punchy / ACES + FXAA (`postfx.setFastMode(true)` switches GTAO & contact shadows to fast HiDPI mode):
 ```js

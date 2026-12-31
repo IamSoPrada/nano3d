@@ -291,6 +291,8 @@ export interface Nano3DPlugin {
   onResize?(renderW: number, renderH: number, width: number, height: number): void;
   onMegaRebuilt?(): void;
   onTextureArrayRebuilt?(): void;
+  onShadowRebuilt?(): void;
+  onClusterLightsRebuilt?(): void;
   onEnvironmentRebuilt?(): void;
   onMeshUnloaded?(meshId: number): void;
   onBeforeRender?(scene: SceneSoA, camera: Camera, elapsedSec: number, dt: number): void;
@@ -387,6 +389,15 @@ export declare class SceneSoA {
   flushTransforms(): { minIdx: number; count: number };
 }
 
+export interface RendererEnvironmentState {
+  envTex?: GPUTexture | null;
+  envUbo?: GPUBuffer | null;
+  shTexR?: GPUTexture | null;
+  shTexG?: GPUTexture | null;
+  shTexB?: GPUTexture | null;
+  spotShadowTex?: GPUTexture | null;
+}
+
 export declare class WebGPURenderer {
   canvas: HTMLCanvasElement;
   device: GPUDevice;
@@ -424,6 +435,7 @@ export declare class WebGPURenderer {
   attachPlugin(plugin: Nano3DPlugin): void;
   setShadowTextureArray(tex: GPUTexture, cascadeCount: number): void;
   setClusterLightBuffer(buf: GPUBuffer | null): void;
+  setEnvironment(state?: RendererEnvironmentState | null): void;
   setEnvironmentProbes(cubeArrayTex: GPUTexture | null, envUbo: GPUBuffer | null): void;
   setTextureArray(tex: GPUTexture, format: string, dxt5nm?: boolean): void;
   setRenderScale(scale: number): void;

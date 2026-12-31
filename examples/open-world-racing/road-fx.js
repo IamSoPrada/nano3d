@@ -16,8 +16,18 @@ struct FrameUniforms {
   csmViewProj: array<mat4x4f, 3>, csmSplits: vec4f, frustumPlanes: array<vec4f, 6>,
   camPosTime: vec4f, screenParams: vec4f, sunDirInt: vec4f, sunColorAmb: vec4f, counts: vec4u, hizInfo: vec4u,
 }
+struct PuffLightParams {
+  tailPosRad: vec4f,
+  tailColor: vec4f,
+  headPosRad: vec4f,
+  headColor: vec4f,
+  carPosCamFade: vec4f,
+}
 @group(0) @binding(0) var<uniform> F: FrameUniforms;
 @group(0) @binding(1) var dep: texture_depth_2d;
+@group(0) @binding(3) var<uniform> LFX: PuffLightParams;
+@group(0) @binding(4) var envCube: texture_cube_array<f32>;
+@group(0) @binding(5) var envSamp: sampler;
 
 fn h2(p: vec2f) -> f32 {
   let c = vec2i(p);
@@ -76,6 +86,7 @@ struct VO {
   @location(1) c: vec4f,
   @location(2) s: vec3f,
   @location(3) amb: vec3f,
+  @location(4) corridor: f32,
 }
 
 @vertex
@@ -111,13 +122,44 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
   let mp2 = mp * mp;
   let hg = 0.55 + 1.5 * (mp2 * mp2 * mp2);
   let sun = F.sunColorAmb.rgb * F.sunDirInt.w * 0.30 * hg;
-  let amb = vec3f(0.284, 0.336, 0.426) * F.sunColorAmb.w;
+  var skyIrr = vec3f(0.284, 0.336, 0.426) * F.sunColorAmb.w;
+  if (LFX.carPosCamFade.w > 0.5) {
+    let maxMip = f32(textureNumLevels(envCube) - 1u);
+    skyIrr = textureSampleLevel(envCube, envSamp, vec3f(0.0, 1.0, 0.0), 0, maxMip).rgb;
+  }
+  var localLit = vec3f(0.0);
+  if (LFX.tailPosRad.w > 0.1) {
+    let dT = distance(q.p.xyz, LFX.tailPosRad.xyz);
+    let wT = clamp(1.0 - dT / LFX.tailPosRad.w, 0.0, 1.0);
+    localLit += LFX.tailColor.rgb * (wT * wT / (dT * dT + 0.65));
+  }
+  if (LFX.headPosRad.w > 0.1) {
+    let dH = distance(q.p.xyz, LFX.headPosRad.xyz);
+    let wH = clamp(1.0 - dH / LFX.headPosRad.w, 0.0, 1.0);
+    localLit += LFX.headColor.rgb * (wH * wH / (dH * dH + 1.2));
+  }
+  var corridor = 1.0;
+  if (q.s.y <= 0.5) {
+    let camToCar = LFX.carPosCamFade.xyz - F.camPosTime.xyz;
+    let carDist = length(camToCar);
+    if (carDist > 0.5) {
+      let sightDir = camToCar / carDist;
+      let rel = w - F.camPosTime.xyz;
+      let along = dot(rel, sightDir);
+      if (along > 0.0 && along < carDist + 0.55) {
+        let perp = length(rel - sightDir * along);
+        corridor = smoothstep(0.62, 1.55, perp);
+      }
+    }
+  }
+  let amb = skyIrr + localLit;
   return VO(
     F.viewProj * vec4f(w, 1.0),
     c,
     vec4f(select(q.c.rgb * sun, q.c.rgb, q.s.y > 1.5), q.c.a),
     vec3f(q.s.x, q.s.y, q.v.w),
     q.c.rgb * amb,
+    corridor,
   );
 }
 
@@ -133,7 +175,10 @@ fn fs(i: VO) -> @location(0) vec4f {
     let core = (1.0 - r2) * (1.0 - r2);
     return vec4f(mix(i.c.rgb, vec3f(dot(i.c.rgb, vec3f(0.5))), core * 0.45) * core * i.c.a, 0.0);
   }
-  let soft = clamp((sw - pw) / select(0.55, 0.22, i.s.y > 0.5), 0.0, 1.0) * smoothstep(0.35, 1.4, pw);
+  // Keep camera-to-car sightline clean: large smoke/dust plumes (s.y <= 0.5) fade out near lens & along sight corridor
+  let camNear = select(2.3, 0.45, i.s.y > 0.5);
+  let camFar = select(5.0, 1.5, i.s.y > 0.5);
+  let soft = clamp((sw - pw) / select(0.50, 0.22, i.s.y > 0.5), 0.0, 1.0) * smoothstep(camNear, camFar, pw) * i.corridor;
   if (soft <= 0.0) { discard; }
   let q = i.uv * select(1.7, 3.2, i.s.y > 0.5) + vec2f(i.s.x * 37.0, i.s.x * 91.0);
   let n = select(vn(q) * 0.55 + vn(q * 2.3 + 5.0) * 0.30 + vn(q * 5.1) * 0.15, vn(q) * 0.65 + vn(q * 2.3 + 5.0) * 0.35, i.s.y > 0.5);
@@ -200,6 +245,8 @@ export class RoadFxPlugin {
     this._markDirty = false;
     this._seed = 1;
     this._boundDepth = null;
+    this._boundEnv = null;
+    this._lightF32 = new Float32Array(20);
   }
 
   _rnd() {
@@ -264,10 +311,30 @@ export class RoadFxPlugin {
       size: this._gpuPuffs.byteLength,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
+    this._lbuf = d.createBuffer({
+      size: 80,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
   }
 
   onResize() {
     this._boundDepth = null;
+  }
+
+  onEnvironmentRebuilt() {
+    this._boundEnv = null;
+  }
+
+  setCarLights(tailPos, tailCol, tailInt, headPos, headCol, headInt, envReady = false) {
+    const f = this._lightF32;
+    f[0] = tailPos[0]; f[1] = tailPos[1]; f[2] = tailPos[2]; f[3] = tailInt > 0.05 ? 7.5 : 0.0;
+    f[4] = tailCol[0] * tailInt * 0.16; f[5] = tailCol[1] * tailInt * 0.16; f[6] = tailCol[2] * tailInt * 0.16; f[7] = 0;
+    f[8] = headPos[0]; f[9] = headPos[1]; f[10] = headPos[2]; f[11] = headInt > 0.05 ? 14.0 : 0.0;
+    f[12] = headCol[0] * headInt * 0.06; f[13] = headCol[1] * headInt * 0.06; f[14] = headCol[2] * headInt * 0.06; f[15] = 0;
+    if (this.car) {
+      f[16] = this.car.x; f[17] = this.car.y + 0.72; f[18] = this.car.z;
+    }
+    f[19] = envReady ? 1.0 : 0.0;
   }
 
   _spawn(kind, px, py, pz, vx, vy, vz, life, s0, s1, alpha, cr, cg, cb, dx = 0, dy = 0, dz = 0, hasDir = 0) {
@@ -424,25 +491,33 @@ export class RoadFxPlugin {
       }
     }
 
-    // 2. Off-road / beach dust plumes
+    // 2. Off-road / beach dust plumes (low ground-hugging wake pushed laterally so car silhouette stays crisp!)
     if (c.grounded && soil && sp > 6) {
-      this._emAcc[1] += Math.min(150, sp * 5) * dt;
+      const dustRate = this.fastMode ? Math.min(30, sp * 1.35) : Math.min(44, sp * 1.85);
+      const speedK = Math.min(1.0, (sp - 6) / 28);
+      this._emAcc[1] += dustRate * dt;
       while (this._emAcc[1] >= 1) {
         this._emAcc[1] -= 1;
-        const wi = 2 + (this._rnd() > 0.5 ? 1 : 0);
-        const iv = 0.45 + this._rnd() * 0.25;
+        const isRight = this._rnd() > 0.5;
+        const sideSign = isRight ? -1 : 1; // local +X is left (WHEEL_LOCAL_X[2]=+0.8, [3]=-0.8)
+        const wi = isRight ? 3 : 2;
+        const iv = 0.28 + this._rnd() * 0.22;
+        const latOut = (0.45 + this._rnd() * 0.85) * sideSign;
+        const backPush = -(0.6 + this._rnd() * 1.2);
+        const spawnX = this._wx[wi] - fx * 0.28 + rx * sideSign * 0.10 + (this._rnd() * 2 - 1) * 0.12;
+        const spawnZ = this._wz[wi] - fz * 0.28 + rz * sideSign * 0.10 + (this._rnd() * 2 - 1) * 0.12;
         this._spawn(
           0,
-          this._wx[wi] + (this._rnd() * 2 - 1) * 0.2,
-          this._wy[wi] + 0.12,
-          this._wz[wi] + (this._rnd() * 2 - 1) * 0.2,
-          c.vx * iv + (this._rnd() * 2 - 1) * 1.3,
-          0.7 + this._rnd() * 1.6,
-          c.vz * iv + (this._rnd() * 2 - 1) * 1.3,
-          0.9 + this._rnd() * 1.5,
-          0.30, 1.6 + this._rnd() * 1.6,
-          0.36,
-          0.60, 0.45, 0.30,
+          spawnX,
+          this._wy[wi] + 0.03,
+          spawnZ,
+          c.vx * iv + rx * latOut + fx * backPush + (this._rnd() * 2 - 1) * 0.35,
+          0.08 + this._rnd() * 0.26,
+          c.vz * iv + rz * latOut + fz * backPush + (this._rnd() * 2 - 1) * 0.35,
+          0.55 + this._rnd() * 0.75,
+          0.14, 0.46 + this._rnd() * 0.38,
+          (0.09 + 0.045 * speedK),
+          0.62, 0.48, 0.34,
         );
       }
     }
@@ -681,12 +756,16 @@ export class RoadFxPlugin {
     const nPuff = this.enabled ? this._packSortedPuffs() : 0;
     if (nPuff > 0) {
       d.queue.writeBuffer(this._pbuf, 0, this._gpuPuffs, 0, nPuff * 16);
+      d.queue.writeBuffer(this._lbuf, 0, this._lightF32);
     }
     if (occCount === 0 && nMark === 0 && nPuff === 0) return;
 
-    if ((nMark > 0 || nPuff > 0) && this._boundDepth !== this.r.depthTex) {
+    const curEnv = this.r.envTex;
+    if ((nMark > 0 || nPuff > 0) && (this._boundDepth !== this.r.depthTex || this._boundEnv !== curEnv)) {
       this._boundDepth = this.r.depthTex;
+      this._boundEnv = curEnv;
       const dv = this.r._dv || this.r.depthTex.createView();
+      const ev = curEnv.createView({ dimension: 'cube-array' });
       this._bgMark = d.createBindGroup({
         layout: this._pipeMark.getBindGroupLayout(0),
         entries: [
@@ -700,6 +779,9 @@ export class RoadFxPlugin {
           { binding: 0, resource: { buffer: this.r.frameUbo } },
           { binding: 1, resource: dv },
           { binding: 2, resource: { buffer: this._pbuf } },
+          { binding: 3, resource: { buffer: this._lbuf } },
+          { binding: 4, resource: ev },
+          { binding: 5, resource: this.r.envSampler || this.r.texSampler },
         ],
       });
     }
@@ -729,5 +811,6 @@ export class RoadFxPlugin {
   dispose() {
     this._vbuf?.destroy();
     this._pbuf?.destroy();
+    this._lbuf?.destroy();
   }
 }

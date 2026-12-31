@@ -16,3 +16,4 @@ export { TAAPlugin } from './taa.js';
 export { ClusteredLightsPlugin } from './clustered-lights.js';
 export { SSRPlugin } from './ssr.js';
 export { VolumetricsPlugin } from './volumetrics.js';
+export { EnvironmentPlugin } from './environment.js';

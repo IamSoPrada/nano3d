@@ -18,11 +18,11 @@ Every number in this report is measured directly by automated test scripts in th
 
 | Target | Minified | Gzip | Brotli | WASM | Ratio vs Three.js WebGPU+GLTF (gz) |
 |---|---:|---:|---:|---:|---:|
-| **Nano3D Core (`dist/nano3d.min.js`)** | 65.22 KB | **25.70 KB** | **22.72 KB** | **0 B** | **12.56× smaller** |
-| **Nano3D Full Modern Pack (`dist/nano3d-modern.min.js`, 10 modules)** | 143.90 KB | **51.12 KB** | **42.60 KB** | **0 B** | **6.31× smaller** |
+| **Nano3D Core (`dist/nano3d.min.js`)** | 78.40 KB | **30.22 KB** | **26.72 KB** | **0 B** | **10.68× smaller** |
+| **Nano3D Full Modern Pack (`dist/nano3d-modern.min.js`, all 15 modules)** | 265.17 KB | **88.72 KB** | **72.83 KB** | **0 B** | **3.64× smaller** |
 | **Nano3D DevTools Inspector (`dist/nano3d-inspector.min.js`, dev-only)** | 18.31 KB | **6.49 KB** | **5.70 KB** | **0 B** | *(not shipped in prod)* |
 | Three.js WebGL (`three.module.js`) | 742.74 KB | 189.56 KB | — | 0 B | — |
-| Three.js WebGL + `GLTFLoader` | ~790 KB | **203.06 KB** | — | 0 B | *(7.90× larger than Nano3D Core)* |
+| Three.js WebGL + `GLTFLoader` | ~790 KB | **203.06 KB** | — | 0 B | *(6.72× larger than Nano3D Core)* |
 | Three.js WebGPU (`three.webgpu.js`) | 1,120.42 KB | 309.20 KB | — | 0 B | — |
 | Three.js WebGPU + `GLTFLoader` | ~1,170 KB | **322.69 KB** | — | 0 B | 1.00× |
 
@@ -30,16 +30,21 @@ Every number in this report is measured directly by automated test scripts in th
 
 | Module | Subpath | Gzip | Brotli |
 |---|---|---:|---:|
-| 3-Cascade CSM Shadows | `nano3d/csm` | 0.75 KB | 0.66 KB |
-| Retina Presets + Adaptive DRS | `nano3d/quality` | 1.27 KB | 1.19 KB |
 | 3D HRTF Spatial Audio | `nano3d/audio` | 1.04 KB | 0.92 KB |
 | SpatialHash + CapsuleController + Rapier Bridge | `nano3d/physics` | 1.08 KB | 1.01 KB |
+| 3-Cascade CSM Shadows (interleaved caching + alpha-mask) | `nano3d/csm` | 1.41 KB | 1.27 KB |
+| Retina Presets + Hitch-Free Viewport DRS + 120 FPS Ladder | `nano3d/quality` | 2.44 KB | 2.27 KB |
+| 16×9×24 Froxel Clustered Point & Spot Lights (`1,000+`) | `nano3d/clustered-lights` | 3.33 KB | 3.04 KB |
+| Weighted Blended OIT Transparency | `nano3d/transparent` | 3.50 KB | 3.20 KB |
 | 100k GPU Compute Particles | `nano3d/particles` | 3.67 KB | 3.36 KB |
-| Weighted Blended OIT Transparency | `nano3d/transparent` | 3.45 KB | 3.15 KB |
-| Real-Time Multi-Bounce Visibility-Bitmask GI | `nano3d/gi` | 4.04 KB | 3.71 KB |
-| PostFX (GTAO + Contact + Dual-Kawase Bloom + AgX + FXAA) | `nano3d/postfx` | 4.60 KB | 4.22 KB |
+| 8×8 Tile-Culled Screen-Space Reflections | `nano3d/ssr` | 4.45 KB | 4.08 KB |
+| Real-Time Multi-Bounce Visibility-Bitmask GI | `nano3d/gi` | 4.60 KB | 4.24 KB |
 | GPU Compute BC3/BC1/ETC2 Block-Compressor | `nano3d/compress` | 5.15 KB | 4.66 KB |
-| GPU-Baked 8×8 Octahedral 3D Impostors | `nano3d/impostor` | 5.12 KB | 4.70 KB |
+| PostFX (GTAO + Contact + Dual-Kawase Bloom + AgX + Split FXAA) | `nano3d/postfx` | 5.47 KB | 4.92 KB |
+| Quarter-Res Volumetric Fog, CSM Sun Shafts, Halos & 3D Clouds | `nano3d/volumetrics` | 5.78 KB | 5.25 KB |
+| GPU-Baked 8×8 Octahedral 3D Impostors (shared `WGSL_LIGHTING`) | `nano3d/impostor` | 5.85 KB | 5.36 KB |
+| 16-Phase Halton TAA / TSR Upscaler + 8-Tap Velocity Motion Blur | `nano3d/taa` | 6.38 KB | 5.79 KB |
+| Unified World Sky, Box-Projected Probes, 3D L1-SH Grid & Spot Shadows | `nano3d/environment` | 11.56 KB | 10.32 KB |
 | Live GPU Profiler & Scene Inspector (dev-only) | `nano3d/inspector` | 6.50 KB | 5.72 KB |
 
 ---

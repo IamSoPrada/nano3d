@@ -1,6 +1,6 @@
 # Nano3D — Zero-WASM WebGPU 3D Game Engine
 
-> **25.70 KB gzip** micro-kernel · **0 bytes WASM** · **50,000+ objects at 60 FPS** · **4×–8× less VRAM** · **100% GPU-driven Visibility Buffer** · **AOT `glTF/GLB/OBJ → .n3d` compiler**
+> **30.22 KB gzip** micro-kernel · **88.72 KB gzip** full 15-module AAA pack · **0 bytes WASM** · **50,000+ objects at 60 FPS** · **60 / 120 FPS TSR Open-World Racing Showcase** · **4×–8× less VRAM** · **AOT `glTF/GLB/OBJ → .n3d` compiler**
 
 [Русская версия документации (Russian Docs)](./docs/README.ru.md) · [Full Benchmarks vs Three.js](./docs/BENCHMARKS.md) · [API Reference](./docs/API.md) · [Model Converter Guide](./docs/CONVERTER.md) · [`.n3d` Binary Spec](./spec/n3d-format.md)
 
@@ -18,13 +18,13 @@ All numbers below were measured on real **Google Chrome (Apple Silicon Metal Web
 
 ### 1. Bundle & Game Download Size (Zero WASM!)
 
-| Package / Payload | **Nano3D Core** | **Nano3D Full Modern Pack** *(all 10 runtime modules)* | **Three.js WebGL + GLTF** (`r188`) | **Three.js WebGPU + GLTF** (`r188`) |
+| Package / Payload | **Nano3D Core** | **Nano3D Full Modern Pack** *(all 15 runtime modules)* | **Three.js WebGL + GLTF** (`r188`) | **Three.js WebGPU + GLTF** (`r188`) |
 |---|---:|---:|---:|---:|
-| **Engine JS (gzip)** | **25.70 KB** | **51.12 KB** | 203.06 KB *(7.9× larger)* | 322.69 KB *(**12.6× / 6.3× larger**)* |
-| **Engine JS (brotli)** | **22.72 KB** | **42.60 KB** | — | — |
+| **Engine JS (gzip)** | **30.22 KB** | **88.72 KB** | 203.06 KB *(6.7× / 2.3× larger)* | 322.69 KB *(**10.7× / 3.6× larger**)* |
+| **Engine JS (brotli)** | **26.72 KB** | **72.83 KB** | — | — |
 | **WASM Decoders (Draco/Basis)** | **0 B** | **0 B** | +150–450 KB *(when using Draco/KTX2)* | +150–450 KB *(when using Draco/KTX2)* |
 | **Scene Assets** *(6 meshes × 3 LODs + 14 × 512² PBR + 2 anims)* | **118.48 KB** (`.n3d`) | **118.48 KB** (`.n3d`) | 1,021.5 KB raw / 808.0 KB gz (uncompressed `.glb`) | 1,021.5 KB raw / 808.0 KB gz (uncompressed `.glb`) |
-| **Total Game Download (gzip)** | **144.2 KB** | **169.6 KB** | **1,011.1 KB** *(6.0×–7.0× larger)* | **1,130.7 KB** *(**6.7×–7.8× larger**)* |
+| **Total Game Download (gzip)** | **148.7 KB** | **207.2 KB** | **1,011.1 KB** *(4.9×–6.8× larger)* | **1,130.7 KB** *(**5.5×–7.6× larger**)* |
 
 ### 2. Live Chrome Scaling: 2,000 → 50,044 Objects at 60 FPS
 
@@ -77,23 +77,28 @@ Measured on Apple Metal WebGPU across all 14 × `512²` full mip-chain textures 
 
 ## Tree-Shakeable Modular Architecture
 
-Import only the core micro-kernel (`25.70 KB gz`) or compose any combination of modules:
+Import only the core micro-kernel (`30.22 KB gz`) or compose any combination of 15 runtime modules (`88.72 KB gz` combined — still smaller than a bare tree-shaken Three.js WebGL scene at `133 KB gz`):
 
 | Subpath Import | Export | Standalone Size (gzip / br) | What It Provides |
 |---|---|---:|---|
-| `@iamsopradayou/nano3d` | `createEngine`, `Nano3D`, `SceneSoA`, `Camera`, `Input` | **25.70 / 22.72 KB** | WebGPU Mega-Buffer, Two-Phase Reverse-Z Hi-Z VisBuffer, Analytic GGX PBR, Alpha-Mask, QEM LOD GPU selection, Animation Blending + Upper/Lower Body Masks + Events + Bone Recycling |
-| `@iamsopradayou/nano3d/csm` | `CSMPlugin` | **0.75 / 0.66 KB** | 3-Cascade texel-snapped Directional Shadow Array (`1536² × 3`) + 8-tap rotated Vogel-disk PCF |
-| `@iamsopradayou/nano3d/quality` | `QualityPlugin` | **1.27 / 1.19 KB** | Retina/HiDPI smart presets (`auto`/`performance`/`balanced`/`ultra`) + Adaptive 60 FPS DRS + plugin `fastMode` broadcast |
+| `@iamsopradayou/nano3d` | `createEngine`, `Nano3D`, `SceneSoA`, `Camera`, `Input` | **30.22 / 26.72 KB** | WebGPU Mega-Buffer, Two-Phase Reverse-Z Hi-Z VisBuffer, Shared `WGSL_LIGHTING` (GGX PBR + Clearcoat + CSM + Clustered/Spot-Shadowed Lights + Unified Cubemap/3D-SH IBL), Alpha-Mask, FOV-aware QEM LOD, Skeletal & Rigid-Node Animation + Blending/Overlays |
 | `@iamsopradayou/nano3d/audio` | `Audio3D` | **1.04 / 0.92 KB** | WebAudio 3D HRTF spatial sound + camera listener sync + procedural synth SFX |
-| `@iamsopradayou/nano3d/physics` | `SpatialWorld`, `CapsuleController`, `syncRigidBodiesToSoA` | **1.08 / 1.01 KB** | Zero-WASM 3D character controller (gravity, jump, coyote time, wall slide, auto stair step-up) + Rapier/Jolt bridge |
+| `@iamsopradayou/nano3d/physics` | `SpatialWorld`, `CapsuleController`, `syncRigidBodiesToSoA` | **1.08 / 1.01 KB** | Zero-WASM 3D character controller (adaptive CCD, gravity, jump, coyote time, wall slide, auto stair step-up) + Rapier/Jolt bridge |
+| `@iamsopradayou/nano3d/csm` | `CSMPlugin` | **1.41 / 1.27 KB** | 3-Cascade texel-snapped Directional Shadow Array (`1536² × 3`), interleaved far-cascade caching (`1–2` cascades/frame), alpha-masked foliage shadows + 8-tap rotated Vogel-disk PCF |
+| `@iamsopradayou/nano3d/quality` | `QualityPlugin` | **2.44 / 2.27 KB** | Retina/HiDPI pixel-target presets (`auto`/`performance`/`balanced`/`ultra`), hitch-free viewport DRS, 5-rung proactive 60 FPS ladder & opt-in 120 FPS mode |
+| `@iamsopradayou/nano3d/clustered-lights` | `ClusteredLightsPlugin` | **3.33 / 3.04 KB** | `16×9×24` logarithmic 3D froxel compute culling for `1,000+` dynamic point & cone spotlights in 1 WebGPU 1.0 storage buffer |
+| `@iamsopradayou/nano3d/transparent` | `TransparentPlugin` | **3.50 / 3.20 KB** | Weighted Blended OIT (McGuire & Bavoil) for glass, water, energy shields & skinned holograms — zero CPU sorting |
 | `@iamsopradayou/nano3d/particles` | `ParticlePlugin` | **3.67 / 3.36 KB** | 100% GPU Compute particle system up to 100k live particles (`burst()`, curl swirl, bounce, soft Reverse-Z depth fade, HDR glow) |
-| `@iamsopradayou/nano3d/transparent` | `TransparentPlugin` | **3.45 / 3.15 KB** | Weighted Blended OIT (McGuire & Bavoil) for glass, water, energy shields & skinned holograms — zero CPU sorting |
-| `@iamsopradayou/nano3d/gi` | `GIPlugin` | **4.04 / 3.71 KB** | Real-Time 32-bit Visibility-Bitmask SSGI + Temporal Multi-Bounce + 2-pass À-Trous Denoiser + `GI Only` debug view |
-| `@iamsopradayou/nano3d/postfx` | `PostFXPlugin` | **4.60 / 4.22 KB** | Half-res Reverse-Z GTAO + 5-step Screen-Space Contact Shadows + 4-level Dual-Kawase HDR Bloom + AgX Punchy / ACES + FXAA |
+| `@iamsopradayou/nano3d/ssr` | `SSRPlugin` | **4.45 / 4.08 KB** | `8×8` compute tile-culled + `drawIndirect` screen-space reflections with 5-step binary refinement and unified cubemap/sky fallback |
+| `@iamsopradayou/nano3d/gi` | `GIPlugin` | **4.60 / 4.24 KB** | Real-Time 32-bit Visibility-Bitmask SSGI + physical HDR-alpha albedo bounce + Temporal Multi-Bounce + 2-pass À-Trous Denoiser |
 | `@iamsopradayou/nano3d/compress` | `GPUBlockCompressor` | **5.15 / 4.66 KB** | Zero-WASM GPU Compute AVIF → `bc3-rgba-unorm` (with DXT5nm) / `etc2-rgba8unorm` / `bc1-rgba-unorm` (4×–8× less VRAM) |
-| `@iamsopradayou/nano3d/impostor` | `ImpostorPlugin` | **5.12 / 4.70 KB** | Automatic GPU-baked 8×8 Hemi-Octahedral 3D Impostors (~2 ms bake, 0 KB in `.n3d`) + 1-draw 3-angle blended rendering |
+| `@iamsopradayou/nano3d/postfx` | `PostFXPlugin` | **5.47 / 4.92 KB** | Half-res Reverse-Z GTAO + 5-step Screen-Space Contact Shadows + 4-level Dual-Kawase HDR Bloom + AgX Punchy / ACES + split swapchain FXAA |
+| `@iamsopradayou/nano3d/volumetrics` | `VolumetricsPlugin` | **5.78 / 5.25 KB** | GPU-baked `96³` Worley-FBM 3D noise, quarter-res ray-marched height fog, 3-cascade CSM sun shafts, closed-form lamp halos & 3D cloud deck |
+| `@iamsopradayou/nano3d/impostor` | `ImpostorPlugin` | **5.85 / 5.36 KB** | Automatic GPU-baked 8×8 Hemi-Octahedral 3D Impostors (~2 ms bake, 0 KB in `.n3d`) sharing unified `WGSL_LIGHTING` + telephoto lens scaling |
+| `@iamsopradayou/nano3d/taa` | `TAAPlugin` | **6.38 / 5.79 KB** | 16-phase Halton TAA & TSR upscaler (`1600×900 → 3200×1800`), 5-tap closest-depth velocity dilation, Karis YCoCg clamping & fused 8-tap per-object velocity motion blur |
+| `@iamsopradayou/nano3d/environment` | `EnvironmentPlugin` | **11.56 / 10.32 KB** | Unified `1 + N` `rgba16float` world sky & box-projected cubemap array (`64²×6` = `10.25 MB` VRAM for 41 cubes), 2-bounce 3D L1-SH Light Grid baker & `512²×4` shadowed headlights / LRU-cached streetlamps |
 | `@iamsopradayou/nano3d/inspector` | `InspectorPlugin` | **6.50 / 5.72 KB** | Dev-only `F1` Live GPU Profiler (`timestamp-query` per-pass breakdown), VRAM breakdown, Live FX/Lighting sliders & `Alt+Click` picker |
-| `@iamsopradayou/nano3d/modern` | *(all runtime modules)* | **51.12 / 42.60 KB** | Barrel export of Core + all 10 runtime modules (excludes dev-only `InspectorPlugin`) |
+| `@iamsopradayou/nano3d/modern` | *(all 15 runtime modules)* | **88.72 / 72.83 KB** | Barrel export of Core + all 15 runtime modules (excludes dev-only `InspectorPlugin`) |
 
 ---
 
@@ -171,15 +176,54 @@ engine.start();
 
 ## Flagship Open-World Showcase Game: Nano Horizon (`examples/open-world-racing/`)
 
-A playable **1.36 km × 1.36 km seamless open-world 3D racing game** built 100% on Nano3D (`329.5 KB` total `.n3d` asset pack — 19 meshes, 28 AVIF PBR maps, 3-level QEM Cluster-LODs, 6 GPU-baked 8×8 Octahedral Impostor atlases, up to `9,678` live world objects at **60 FPS / 0.49 ms CPU / 2+3sh draw calls**):
+A playable **1.36 km × 1.36 km seamless open-world 3D racing game** built 100% on Nano3D (`0 B WASM`, all 15 Modern Pack modules active simultaneously) featuring a **4-car studio garage** (`Ferrari 458 Italia`, `Lamborghini Aventador`, `Porsche 911 (930) Turbo`, `BMW M4 Competition` — up to `151k` triangles/car with polyurethane clearcoat), a **28-car spinning-wheel AI traffic fleet**, **4 distinct biomes** (Downtown skyscrapers, Golden Beach & Gerstner Ocean, Red Canyon, Alpine Pine/Oak Forest), **dynamic rain & two-stage road drying weather**, **2.5 cm scanned asphalt**, **unified `EnvironmentPlugin` world sky + 40 box-projected road cubemaps (`10.25 MB` VRAM) + 2-bounce 3D L1-SH Light Grid + shadowed headlights/streetlamps**, **tile-culled SSR**, **volumetric fog/sun-shafts/3D clouds**, **`200+` froxel-clustered streetlamps & vehicle lights**, **16-phase Halton TSR (`1600×900 → 3200×1800`) with per-object velocity motion blur**, and **3D HRTF WebAudio V8/V10/V12 engine synthesis**:
 
-![Nano Horizon Open-World Racing running on Nano3D WebGPU with 9,678 objects at 60 FPS and Live F1 GPU Profiler](./docs/images/racing-profiler.png)
+<table>
+  <tr>
+    <td width="50%">
+      <img src="./docs/images/horizon-sunset-rain.jpg" alt="Nano Horizon — Sunset Rain SSR, Volumetric Sun Shafts & Clearcoat" />
+      <br /><sub><b>Sunset Rain Downtown:</b> Unified Layer-0 sky & 40 box-projected road cubemaps, tile-culled wet-asphalt SSR, quarter-res volumetric sun shafts & 3D clouds, and 16-phase Halton TSR + 8-tap motion blur.</sub>
+    </td>
+    <td width="50%">
+      <img src="./docs/images/horizon-neon-night.jpg" alt="Nano Horizon — Neon Night Froxel Clustered Lights & Wet Puddles" />
+      <br /><sub><b>Neon Night Boulevard:</b> 200+ froxel-clustered streetlamps, neon gantry arches, and dynamic traffic headlights/taillights reflected in wet puddles at <b>12.90 ms GPU (60 FPS)</b> / <b>6.23 ms (160 FPS in 120 Hz mode)</b>.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="./docs/images/horizon-spot-shadows.jpg" alt="Nano Horizon — Shadowed Player Headlights & Cached Streetlamps" />
+      <br /><sub><b>Shadowed Headlights & LRU-Cached Streetlamps (<code>EnvironmentPlugin</code>):</b> <code>512²×4</code> spotlight shadow array casting live traffic vehicle & pole shadows with smooth <code>0.35 s</code> transitions.</sub>
+    </td>
+    <td width="50%">
+      <img src="./docs/images/horizon-offroad-night.jpg" alt="Nano Horizon — BMW M4 Off-Road Sand Wake & Taillight Scattering" />
+      <br /><sub><b>4-Car Garage & Biome Physics (BMW M4 Competition):</b> Camera-corridor off-road sand wakes illuminated by Layer-0 sky irradiance and red taillight scattering across coastal dunes & 43k GPU grass tufts.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="./docs/images/horizon-coast.jpg" alt="Nano Horizon — Coastal Highway, Gerstner Ocean & Telephoto Chase Rig" />
+      <br /><sub><b>Golden Coast & Gerstner Ocean:</b> 39°–51° telephoto chase camera, early-Z depth-refracted ocean reading unified Layer-0 sky, and seamless 8×8 Hemi-Octahedral palm/cliff impostors.</sub>
+    </td>
+    <td width="50%">
+      <img src="./docs/images/horizon-clearcoat-rear.jpg" alt="Nano Horizon — Studio Clearcoat Studio Calibration & Scanned Asphalt" />
+      <br /><sub><b>62-Material Automotive Calibration:</b> Box-projected cubemap reflections on dual-lobe clearcoat paint, chrome rims, <code>0.0 cm</code> 4-wheel road grounding, and 2.5 cm stochastic scanned asphalt.</sub>
+    </td>
+  </tr>
+</table>
+
+### Verified Nano Horizon Performance on Apple M1 Pro (`3200×1800` Retina Canvas, Chrome WebGPU)
+
+| Heavy Biome / Weather Gate | **60 FPS Mode** *(1600×900 → 3200×1800 TSR, gate ≤ 15.0 ms)* | **120 FPS Mode** *(963×542 → 2240×1260 TSR, 1 CSM/frame, gate ≤ 7.5 ms)* | **6 s VSync Drive** *(p99 ≤ 17.5 ms, late ≤ 0.5%)* | **Main-Thread CPU p99** |
+|---|---:|---:|---:|---:|
+| **Downtown Sunset Rain (`city_rain`)** | **13.01 ms** *(77 FPS headroom)* | **6.52 ms** *(153 FPS)* | **60.0 FPS · 0 / 361 late** *(3/3 PASS)* | **1.1 ms** |
+| **Downtown Neon Night Rain (`city_night`)** | **12.90 ms** *(78 FPS headroom)* | **6.23 ms** *(160 FPS)* | **60.0 FPS · 0 / 361 late** *(3/3 PASS)* | **1.1 ms** |
+| **Alpine Forest Dynamic Weather (`alpine`)** | **14.70 ms** *(68 FPS headroom)* | **7.43 ms** *(135 FPS)* | **60.0 FPS · 0 / 361 late** *(3/3 PASS)* | **1.1 ms** |
 
 ```bash
 npm run racing   # Launches Nano Horizon at http://127.0.0.1:4173/racing
 ```
 
-- **Drive:** `W A S D` / Arrows · **Drift:** `Space` · **Nitro N2O:** `Shift` · **14-Checkpoint Grand Tour Race:** `E` · **Time of Day (Sunset / Neon Night / Noon):** `T` · **Camera (Chase / Hood / Orbit):** `C` · **Audio:** `M` · **Live GPU Profiler:** `F1`
+- **Drive:** `W A S D` / Arrows · **Drift:** `Space` · **Nitro N2O:** `Shift` · **Swap Supercar (`4` cars):** `G` · **14-Checkpoint Grand Tour:** `E` · **Time of Day (Sunset / Neon Night / Noon):** `T` · **Camera (Chase / Hood / Orbit / Cinema):** `C` · **Horn:** `H` · **Audio:** `M` · **Live GPU Profiler:** `F1`
 
 ---
 

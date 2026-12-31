@@ -940,6 +940,258 @@ const IN_PAGE_AUDIT = `(async () => {
 
   eng3.dispose();
 
+  // Stage 9: Unified EnvironmentPlugin + Shared WGSL_LIGHTING Parity (Core Mesh vs Road vs Impostor),
+  // Ready Brightness (ambientIntensity enters once at bake time), 2-Bounce 3D SH Grid & Shadowed Spotlights
+  {
+    const c9 = document.createElement('canvas'); c9.width = 128; c9.height = 96;
+    document.body.appendChild(c9);
+    const eng9 = await mod.createEngine(c9, {
+      maxEntities: 64, maxBones: 8, maxClustersPerFrame: 2048, texSize: 64, maxTexLayers: 32, enableInput: false,
+      camera: { fov: 45, near: 0.2, far: 600, mode: 'fps' },
+    });
+    const r9 = eng9.renderer, dev9 = r9.device;
+    dev9.addEventListener('uncapturederror', (e) => errors.push('eng9: ' + (e.error?.message || String(e.error))));
+    const origCT9 = dev9.createTexture.bind(dev9);
+    dev9.createTexture = (d) => origCT9({ ...d, usage: d.usage | GPUTextureUsage.COPY_SRC });
+    const origCB9 = dev9.createBuffer.bind(dev9);
+    dev9.createBuffer = (d) => origCB9(d.usage & GPUBufferUsage.MAP_READ ? d : { ...d, usage: d.usage | GPUBufferUsage.COPY_SRC });
+
+    const { SkyAtmospherePlugin, getSkyShaderWGSL } = await import('/examples/open-world-racing/sky-atmosphere.js');
+    const { TerrainRoadPlugin } = await import('/examples/open-world-racing/terrain-road.js');
+
+    // Attach ImpostorPlugin, SSRPlugin, GIPlugin, TerrainRoadPlugin BEFORE EnvironmentPlugin to prove registration-order invariance!
+    await eng9.use(new mod.CSMPlugin({ mapSize: 512, splits: [22, 76, 210] }));
+    const cl9 = await eng9.use(new mod.ClusteredLightsPlugin({ maxLights: 128 }));
+    const imp9 = await eng9.use(new mod.ImpostorPlugin({ grid: 8, atlasSize: 256, maxSlots: 2, maxInstances: 16 }));
+    const tr9 = await eng9.use(new TerrainRoadPlugin('sunset', { assetsBase: '/examples/open-world-racing/assets/surfaces' }));
+    const sky9 = await eng9.use(new SkyAtmospherePlugin('sunset'));
+    sky9.setPreset('sunset', 0.72);
+    await eng9.use(new mod.SSRPlugin({ wetness: 0, allowDryClearcoat: false }));
+    const gi9 = await eng9.use(new mod.GIPlugin({ enabled: false, fastMode: true }));
+    await eng9.use(new mod.PostFXPlugin({ gtao: false, contactShadows: false, bloom: false, fxaa: false, fastMode: true }));
+    r9.width = 0;
+    eng9.resize(); // recreate hdrTex with COPY_SRC
+
+    const readHdrCenter9 = async (frames = 2) => {
+      for (let i = 0; i < frames; i++) eng9.step(0.016);
+      const cx = r9.renderW >> 1, cy = r9.renderH >> 1;
+      const buf = dev9.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const enc = dev9.createCommandEncoder();
+      enc.copyTextureToBuffer({ texture: r9.hdrTex, origin: [cx, cy] }, { buffer: buf, bytesPerRow: 256 }, [1, 1]);
+      dev9.queue.submit([enc.finish()]);
+      await buf.mapAsync(GPUMapMode.READ);
+      const px = [...new Uint16Array(buf.getMappedRange()).slice(0, 4)].map(half);
+      buf.unmap(); buf.destroy();
+      return px;
+    };
+
+    // Identical grey dielectric material: albedo = [0.5, 0.5, 0.5], roughness = 0.85, metallic = 0.0
+    const greyMat9 = r9.addMaterial({
+      baseColor: [0.5, 0.5, 0.5, 1.0], emissive: [0, 0, 0], roughness: 0.85, metallic: 0.0,
+      normalScale: 1.0, alphaCutoff: 0.5, albedoTex: -1, normalTex: -1, ormTex: -1, emissiveTex: -1,
+      alphaMode: 0, doubleSided: true, clearcoat: 0.0,
+    }, []);
+    const greyQuad9 = r9.registerMesh({
+      name: 'grey_parity', bboxMin: [-4, -0.01, -4], bboxMax: [4, 0.01, 4], physCount: 4, cornerCount: 4, triCount: 2,
+      isSkinned: false, skinIdx: -1,
+      physPositions: new Float32Array([-4,0,-4,0, -4,0,4,0, 4,0,4,0, 4,0,-4,0]),
+      physSkinPacked: new Uint32Array([0,255, 0,255, 0,255, 0,255]),
+      cornersU32: new Uint32Array([0,127<<8,0,0, 1,127<<8,0,0, 2,127<<8,0,0, 3,127<<8,0,0]),
+      clusters: [{
+        triCount: 2, materialIdx: 0, lodLevel: 0, lodErrFrac: 0,
+        aabbMin: [-4, -0.01, -4], aabbMax: [4, 0.01, 4], coneAxis: [0, 127, 0], coneCutoff: 127,
+        activeBones: [], indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+      }],
+    }, [greyMat9]);
+
+    // Sunset setup right over the Downtown road lane (x=3.2, z=278, roadY ~ 2.30)
+    r9.sunDir.set([-0.84, 0.24, -0.48]);
+    r9.sunColor.set([1.0, 0.72, 0.42]);
+    r9.sunIntensity = 4.2;
+    r9.ambientIntensity = 0.72;
+    tr9.enabled = false;
+    eng9.camera.position.set([3.2, 11.0, 283.0]);
+    eng9.camera.target.set([3.2, 2.30, 278.0]);
+
+    // 9a: Record legacy fallback HDR radiance BEFORE EnvironmentPlugin is attached
+    const coreEnt9 = eng9.spawn(greyQuad9, { position: [3.2, 2.30, 278.0], castShadow: false });
+    const legacyFallbackPx = await readHdrCenter9(2);
+
+    // Attach EnvironmentPlugin AFTER Impostor/TerrainRoad/SSR/GI!
+    if (!mod.EnvironmentPlugin) {
+      errors.push('EnvironmentPlugin not exported from Modern Pack');
+    } else {
+      const env9 = await eng9.use(new mod.EnvironmentPlugin({
+        probeSize: 64,
+        probes: [],
+        skyShaderWGSL: getSkyShaderWGSL(),
+        skySource: sky9,
+        skipDuringBake: [gi9],
+      }));
+      env9.bakeSkyLayer();
+      const sunsetCorePx = await readHdrCenter9(2);
+
+      // At warm sunset (horizon=[1.05, 0.56, 0.30]), unified Layer 0 makes shadows/grey warmer (R > B), unlike legacy cold blue!
+      if (!(sunsetCorePx[0] > sunsetCorePx[2] * 1.15)) {
+        errors.push('Stage 1 sunset Layer 0 grey quad must be warm (R > 1.15*B), got rgb=' + sunsetCorePx.slice(0, 3).map((v) => v.toFixed(4)));
+      }
+
+      // 9b: Stage 2 Grey Material Parity — Core Mesh vs Road Shader vs 8x8 Octahedral Impostor!
+      // 1) Measure Road Shader (TerrainRoadPlugin with uniform grey [0.5, rough=0.85, metal=0.0, N=+Y])
+      eng9.scene.setVisible(coreEnt9, false);
+      tr9.enabled = true;
+      tr9.setWetness(0, 0, false);
+      tr9.setGreyCalibrationMode(true);
+      const sunsetRoadPx = await readHdrCenter9(2);
+      tr9.setGreyCalibrationMode(false);
+      tr9.enabled = false;
+
+      // 2) Measure Impostor (ImpostorPlugin baked from the exact same greyQuad9 mesh, switchDist=2 m so it renders as impostor!)
+      imp9.bakeMesh(greyQuad9, { switchDist: 2.0 });
+      eng9.scene.setVisible(coreEnt9, true);
+      const sunsetImpPx = await readHdrCenter9(2);
+      if ((await impostorCount(imp9, dev9)) !== 1) {
+        errors.push('Stage 2 parity test expected greyQuad9 to render via ImpostorPlugin');
+      }
+      imp9.freeMesh(greyQuad9);
+
+      const lum = (p) => p[0] * 0.2126 + p[1] * 0.7152 + p[2] * 0.0722;
+      const coreL = lum(sunsetCorePx), roadL = lum(sunsetRoadPx), impL = lum(sunsetImpPx);
+      const diffCoreRoad = Math.abs(roadL - coreL) / Math.max(coreL, 1e-4);
+      const diffCoreImp = Math.abs(impL - coreL) / Math.max(coreL, 1e-4);
+      // Thresholds: Core <-> Road <= 1.5% (same f32 WGSL_LIGHTING, only fp16 + sub-pixel worldPos);
+      // Core <-> Impostor <= 5.0% (8-bit sRGB albedo +-0.4% + 8-bit 128/255 normal 0.22 deg grazing sunset tilt ~1.6%)
+      if (!(diffCoreRoad <= 0.015)) {
+        errors.push('Stage 2 Core vs Road grey brightness parity exceeded 1.5%: core=' + sunsetCorePx.slice(0, 3).map((v) => v.toFixed(4)) +
+          ', road=' + sunsetRoadPx.slice(0, 3).map((v) => v.toFixed(4)) + ' (diff=' + (diffCoreRoad * 100).toFixed(2) + '%)');
+      }
+      if (!(diffCoreImp <= 0.05)) {
+        errors.push('Stage 2 Core vs Impostor grey brightness parity exceeded 5.0%: core=' + sunsetCorePx.slice(0, 3).map((v) => v.toFixed(4)) +
+          ', imp=' + sunsetImpPx.slice(0, 3).map((v) => v.toFixed(4)) + ' (diff=' + (diffCoreImp * 100).toFixed(2) + '%)');
+      }
+
+      // 9c: Rule 1 — Surface shaders never multiply/divide envCube by frame.sunColorAmb.w directly
+      r9.sunIntensity = 0;
+      env9.bakeSkyLayer();
+      const pureEnvPx1 = await readHdrCenter9(2);
+      // Intercept frameUbo write to double sunColorAmb.w (index 139) WITHOUT rebaking env9: surface output must stay identical!
+      const origWB9 = dev9.queue.writeBuffer.bind(dev9.queue);
+      dev9.queue.writeBuffer = (buf, off, data, ...rest) => {
+        if (buf === r9.frameUbo && off === 0) {
+          const copy = new Float32Array(ArrayBuffer.isView(data) ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) : data.slice(0));
+          copy[139] *= 2.5;
+          return origWB9(buf, off, copy);
+        }
+        return origWB9(buf, off, data, ...rest);
+      };
+      const pureEnvPx2 = await readHdrCenter9(1);
+      dev9.queue.writeBuffer = origWB9;
+      if (Math.abs(lum(pureEnvPx2) - lum(pureEnvPx1)) > 0.002) {
+        errors.push('Rule 1 violated: surface shader scaled environment radiance by frame.sunColorAmb.w (' + lum(pureEnvPx1).toFixed(4) + ' vs ' + lum(pureEnvPx2).toFixed(4) + ')');
+      }
+
+      // 9d: Stage 4 — Shadowed Spotlight casts real depth shadow behind occluder
+      env9.enabled = false;
+      r9.ambientIntensity = 0;
+      const spotId = eng9.addPointLight([3.2, 7.5, 278.0], [1.0, 0.85, 0.6], 180, 30, { dir: [0, -1, 0], innerCos: 0.88, outerCos: 0.30, softBias: 0.5 });
+      env9.enabled = true;
+      r9.ambientIntensity = 0.001;
+      env9.bakeSkyLayer();
+      env9.setSpotShadowsMode('on');
+      env9.getStreetlampIndices = () => [spotId];
+      env9.getAnchor = () => [3.2, 2.5, 278.0];
+      for (let i = 0; i < 15; i++) eng9.step(0.05); // ramp smooth lamp fade weight to 1.0
+      const unblockedSpotPx = await readHdrCenter9(2);
+      const blocker9 = eng9.spawn(greyQuad9, { position: [3.2, 4.8, 278.0], scale: 0.35 });
+      env9.invalidateStaticLampCache();
+      const shadowedSpotPx = await readHdrCenter9(3);
+      if (!(lum(unblockedSpotPx) > 0.25 && lum(shadowedSpotPx) < lum(unblockedSpotPx) * 0.15)) {
+        errors.push('Stage 4 spotlight shadow failed to occlude floor: unblocked=' + lum(unblockedSpotPx).toFixed(4) + ', shadowed=' + lum(shadowedSpotPx).toFixed(4));
+      }
+      eng9.scene.despawn(blocker9);
+      eng9.removePointLight(spotId);
+      env9.setSpotShadowsMode('off');
+
+      // 9e: Stage 3 — 2-Bounce 3D L1-SH Light Grid + Interior Point Dilation
+      r9.sunIntensity = 4.2;
+      r9.ambientIntensity = 0.72;
+      env9.bakeSkyLayer();
+      const bounceWall9 = eng9.spawn(greyQuad9, {
+        position: [3.2, 4.0, 275.4],
+        euler: [Math.PI * 0.5, 0, 0],
+        scale: 0.6,
+        material: r9.addMaterial({ ...plain, baseColor: [0.95, 0.25, 0.10, 1], emissive: [3.5, 0.8, 0.2] }, []),
+        castShadow: false,
+      });
+      const beforeGridPx = await readHdrCenter9(2);
+      const gridStats9 = await env9.bakeLightGrid({
+        minX: 1.2, maxX: 5.2, minZ: 276.0, maxZ: 280.0, stepXZ: 2.0,
+        yLevels: [2.9, 5.2], borderFade: 0.8, passes: 2,
+        isPointValid: (x) => x > 1.5, // marks x=1.2 slice as interior building -> filled by 3D dilation!
+      });
+      const afterGridPx = await readHdrCenter9(2);
+      if (!(gridStats9.totalPoints === 18 && gridStats9.invalidPoints === 6 && afterGridPx[0] > beforeGridPx[0] + 0.04)) {
+        errors.push('Stage 3 2-bounce SH grid failed to add warm wall bounce or dilate interior cells: beforeR=' +
+          beforeGridPx[0].toFixed(4) + ', afterR=' + afterGridPx[0].toFixed(4));
+      }
+      env9.setLightGridEnabled(false);
+      eng9.scene.despawn(bounceWall9);
+
+      // 9e2: Continuous weather drift + rebakeTimeOfDay must NEVER leave dynamic entities invisible in GPU instanceBuf or corrupt unjitViewProj
+      {
+        const dynCar9 = eng9.spawn(greyQuad9, { position: [3.2, 2.33, 278.0] });
+        const slot9 = dynCar9 & 0xfffff;
+        const gpuU32 = new Uint32Array(eng9.scene.gpuInstanceBuf);
+        env9.probes = [{ p: [3.2, 3.2, 278.0], t: [0, 1], hw: 18, hl: 32, h: 24 }];
+        env9.probeCount = 1;
+        await env9.setProbeSize(16);
+        await env9.setProbeSize(32);
+        env9.getDynamicEntityIds = () => [dynCar9];
+        eng9.camera.position.set([3.2, 3.2, 281.5]);
+        eng9.camera.target.set([3.2, 2.33, 278.0]);
+        eng9.step(0.016);
+        env9.rebakeTimeOfDay('tod_test');
+        if ((gpuU32[slot9 * 20 + 19] & 1) !== 1) {
+          errors.push('EnvironmentPlugin rebakeTimeOfDay left dynamic entity invisible in GPU instanceBuf');
+        }
+        for (let step = 0; step < 20; step++) {
+          env9.notifyWeather(1.0 - step * 0.05);
+          eng9.step(0.016);
+          if ((gpuU32[slot9 * 20 + 19] & 1) !== 1) {
+            errors.push('EnvironmentPlugin notifyWeather hid dynamic entity during frame ' + step);
+            break;
+          }
+          for (let k = 0; k < 16; k++) {
+            if (Math.abs(r9.unjitViewProj[k] - eng9.camera.viewProj[k]) > 1e-4) {
+              errors.push('EnvironmentPlugin corrupted renderer.unjitViewProj during weather step ' + step);
+              break;
+            }
+          }
+        }
+        const litCarPx = await readHdrCenter9(1);
+        if (!(lum(litCarPx) > 0.1)) {
+          errors.push('Dynamic entity disappeared after weather/time-of-day rebake: lum=' + lum(litCarPx));
+        }
+        env9.getDynamicEntityIds = null;
+        env9.probes = [];
+        env9.probeCount = 0;
+        await env9.setProbeSize(16);
+        eng9.scene.despawn(dynCar9);
+      }
+
+      // 9f: Rule 5 — Disposing EnvironmentPlugin restores exact legacy Core fallback picture
+      r9.sunIntensity = 4.2;
+      r9.ambientIntensity = 0.72;
+      env9.dispose();
+      r9.plugins.splice(r9.plugins.indexOf(env9), 1);
+      const restoredFallbackPx = await readHdrCenter9(2);
+      if (Math.abs(lum(restoredFallbackPx) - lum(legacyFallbackPx)) > 0.005) {
+        errors.push('Rule 5 fallback mismatch after EnvironmentPlugin.dispose(): before=' + lum(legacyFallbackPx).toFixed(4) + ', after=' + lum(restoredFallbackPx).toFixed(4));
+      }
+    }
+    eng9.dispose();
+  }
+
   // Also instantiate unminified /src/ modules so WGSL reserved-keyword errors hidden by bundle minification are caught
   {
     const rawMod = await import('/src/modules/index.js');
@@ -953,6 +1205,7 @@ const IN_PAGE_AUDIT = `(async () => {
     await eRaw.use(new rawMod.ImpostorPlugin({ grid: 4, atlasSize: 128, maxSlots: 1, maxInstances: 8 }));
     await eRaw.use(new rawMod.SSRPlugin());
     await eRaw.use(new rawMod.VolumetricsPlugin({ maxHaloLights: 8 }));
+    await eRaw.use(new rawMod.EnvironmentPlugin({ probeSize: 32, probes: [] }));
     await eRaw.use(new rawMod.GIPlugin({ fastMode: true }));
     await eRaw.use(new rawMod.TAAPlugin());
     await eRaw.use(new rawMod.PostFXPlugin({ fastMode: true }));

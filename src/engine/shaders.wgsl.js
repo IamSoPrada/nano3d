@@ -34,6 +34,7 @@ export const WGSL_CLUSTER_LIGHTS = /* wgsl */ `
 struct ClusterLightSample {
   dir: vec3f,
   radiance: vec3f,
+  pos: vec3f,
   valid: bool,
 }
 
@@ -68,17 +69,319 @@ fn sampleClusterLight(li: u32, worldPos: vec3f) -> ClusterLightSample {
   let toL = pRad.xyz - worldPos;
   let d2 = dot(toL, toL);
   let r = pRad.w;
-  if (d2 >= r * r) { return ClusterLightSample(vec3f(0.0), vec3f(0.0), false); }
+  if (d2 >= r * r) { return ClusterLightSample(vec3f(0.0), vec3f(0.0), vec3f(0.0), false); }
   let cOff = clusterData[base + 1u];
   let sDir = clusterData[base + 2u];
   let dist = sqrt(d2);
   let Ldir = toL / max(dist, 1e-4);
   let ct = clamp(-dot(Ldir, sDir.xyz) + cOff.w, 0.0, 1.0);
-  if (ct <= 0.0) { return ClusterLightSample(vec3f(0.0), vec3f(0.0), false); }
+  if (ct <= 0.0) { return ClusterLightSample(vec3f(0.0), vec3f(0.0), vec3f(0.0), false); }
   let cone = ct * ct * (3.0 - 2.0 * ct);
   let w = 1.0 - dist / r;
   let atten = (w * w) * cone / (d2 + sDir.w);
-  return ClusterLightSample(Ldir, cOff.xyz * atten, true);
+  return ClusterLightSample(Ldir, cOff.xyz * atten, pRad.xyz, true);
+}
+`;
+
+export const WGSL_ENV_CUBE = /* wgsl */ `
+fn evalProceduralSkyFallback(rayDir: vec3f) -> vec3f {
+  let sunDir = normalize(frame.sunDirInt.xyz);
+  let sunKey = clamp(frame.sunDirInt.w * 0.28, 0.08, 1.0);
+  let horizon = mix(vec3f(0.06, 0.1, 0.2), mix(vec3f(0.36, 0.52, 0.72), frame.sunColorAmb.rgb * 0.85, clamp((1.0 - sunDir.y * 2.1) * sunKey, 0.0, 1.0)), sunKey);
+  let baseSky = select(mix(vec3f(0.05), horizon, clamp(rayDir.y * 5.0 + 1.0, 0.0, 1.0)), mix(horizon, vec3f(0.08, 0.2, 0.46) * sunKey, pow(max(rayDir.y, 0.0), 0.55)), rayDir.y >= 0.0);
+  let sunCos = max(dot(rayDir, sunDir), 0.0);
+  return baseSky + frame.sunColorAmb.rgb * (pow(sunCos, 18.0) * 0.42 + pow(sunCos, 384.0) * 5.5) * sunKey;
+}
+
+fn envBoxDir(layerIdx: i32, P: vec3f, R: vec3f) -> vec3f {
+  let pIdx = max(layerIdx - 1, 0);
+  let A = envP[28 + 2 * pIdx];
+  let B = envP[29 + 2 * pIdx];
+  let ax = vec3f(B.x, 0.0, B.y);
+  let sd = vec3f(B.y, 0.0, -B.x);
+  let p = P - A.xyz;
+  let l = vec3f(dot(p, sd), p.y, dot(p, ax));
+  var r = vec3f(dot(R, sd), R.y, dot(R, ax));
+  r = select(r, vec3f(1e-4), abs(r) < vec3f(1e-4));
+  let t = max((vec3f(A.w, B.w, B.z) - l) / r, (vec3f(-A.w, -1.25, -B.z) - l) / r);
+  let k = min(t.x, min(t.y, t.z));
+  if (k <= 0.0) { return R; }
+  let h = l + r * k;
+  return sd * h.x + vec3f(0.0, h.y, 0.0) + ax * h.z;
+}
+
+fn envProbeWeight(worldPos: vec3f) -> f32 {
+  if (envP[0].y < 0.5) { return 0.0; }
+  return 1.0 - smoothstep(14.0, 60.0, distance(worldPos, envP[1].xyz));
+}
+
+fn evalEnvSkyDir(rayDir: vec3f) -> vec3f {
+  if (envP[0].x < 0.5) { return evalProceduralSkyFallback(rayDir); }
+  return textureSampleLevel(envCube, envSampler, rayDir, 0, 0.0).rgb;
+}
+
+fn evalEnvSpecular(worldPos: vec3f, R: vec3f, roughness: f32) -> vec3f {
+  if (envP[0].x < 0.5) {
+    let skyHemi = mix(vec3f(0.11, 0.12, 0.14), vec3f(0.32, 0.42, 0.58), R.y * 0.5 + 0.5);
+    return mix(evalProceduralSkyFallback(R), skyHemi, roughness * roughness) * frame.sunColorAmb.w;
+  }
+  let maxSpecMip = max(envP[2].x - 2.0, 0.0);
+  let lod = clamp(sqrt(clamp(roughness, 0.0, 1.0)) * maxSpecMip, 0.0, maxSpecMip);
+  var spec = textureSampleLevel(envCube, envSampler, R, 0, lod).rgb;
+  let pw = envProbeWeight(worldPos);
+  if (pw > 0.001) {
+    let la = i32(envP[0].z);
+    let lb = i32(envP[0].w);
+    let pSpec = mix(
+      textureSampleLevel(envCube, envSampler, envBoxDir(la, worldPos, R), la, lod).rgb,
+      textureSampleLevel(envCube, envSampler, envBoxDir(lb, worldPos, R), lb, lod).rgb,
+      envP[1].w,
+    );
+    spec = mix(spec, pSpec, pw);
+  }
+  return spec;
+}
+
+fn evalEnvSkyIrradiance(N: vec3f) -> vec3f {
+  if (envP[0].x < 0.5) {
+    return mix(vec3f(0.11, 0.12, 0.14), vec3f(0.32, 0.42, 0.58), N.y * 0.5 + 0.5) * frame.sunColorAmb.w;
+  }
+  let irrMip = max(envP[2].x - 1.0, 0.0);
+  return textureSampleLevel(envCube, envSampler, N, 0, irrMip).rgb;
+}
+`;
+
+export const WGSL_LIGHTING = WGSL_CLUSTER_LIGHTS + WGSL_ENV_CUBE + /* wgsl */ `
+fn evalGgxBrdf(N: vec3f, V: vec3f, L: vec3f, albedo: vec3f, roughness: f32, metallic: f32) -> vec3f {
+  let nDotL = max(dot(N, L), 0.0);
+  if (nDotL <= 0.0) { return vec3f(0.0); }
+  let H = normalize(V + L);
+  let nDotV = max(dot(N, V), 0.001);
+  let nDotH = max(dot(N, H), 0.0);
+  let F0 = mix(vec3f(0.04), albedo, metallic);
+  let F = F0 + (1.0 - F0) * pow(1.0 - max(dot(H, V), 0.0), 5.0);
+  let alpha = max(0.04, roughness * roughness);
+  let alpha2 = alpha * alpha;
+  let denom = nDotH * nDotH * (alpha2 - 1.0) + 1.0;
+  let D = alpha2 / (3.14159265 * denom * denom + 1e-6);
+  let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+  let G = (nDotV / (nDotV * (1.0 - k) + k)) * (nDotL / (nDotL * (1.0 - k) + k));
+  return ((vec3f(1.0) - F) * (1.0 - metallic) * albedo * 0.31830988 + (D * G * F) / max(4.0 * nDotV * nDotL, 0.001)) * nDotL;
+}
+
+fn evalClearcoatSpec(N: vec3f, V: vec3f, L: vec3f) -> f32 {
+  let nl = max(dot(N, L), 0.0);
+  if (nl <= 0.0) { return 0.0; }
+  let vl = V + L;
+  let vl2 = dot(vl, vl);
+  if (vl2 < 1e-6) { return 0.0; }
+  let H = vl * inverseSqrt(vl2);
+  let nh = clamp(dot(N, H), 0.0, 1.0);
+  let nv = max(dot(N, V), 0.05);
+  let a2 = 0.00022;
+  let d = nh * nh * (a2 - 1.0) + 1.0;
+  let vh1 = clamp(1.0 - clamp(dot(V, H), 0.0, 1.0), 0.0, 1.0);
+  let vh2 = vh1 * vh1;
+  let fc = 0.04 + 0.96 * vh2 * vh2 * vh1;
+  return min((a2 / (3.14159265 * d * d + 1e-7)) * (0.25 / max(nl * nv, 0.025)) * fc * nl, 14.0);
+}
+
+fn selectCsmCascade(viewDist: f32) -> i32 {
+  if (frame.csmSplits.w > 1.5) {
+    return select(select(2, 1, viewDist < frame.csmSplits.y), 0, viewDist < frame.csmSplits.x);
+  }
+  return 0;
+}
+
+fn sampleCsmShadow(worldPos: vec3f, N: vec3f, L: vec3f, viewDist: f32, fragPx: vec2f, taps: i32) -> f32 {
+  let layer = selectCsmCascade(viewDist);
+  let slope = 1.0 - max(dot(N, L), 0.0);
+  let bias = max(0.0012, (0.0031 + f32(layer) * 0.0018) * slope);
+  let lightClip = frame.csmViewProj[layer] * vec4f(worldPos + N * (0.035 + f32(layer) * 0.045), 1.0);
+  let shadowUv = vec2f(lightClip.x * 0.5 + 0.5, 0.5 - lightClip.y * 0.5);
+  let depthRef = lightClip.z - bias;
+  if (shadowUv.x < 0.0 || shadowUv.x > 1.0 || shadowUv.y < 0.0 || shadowUv.y > 1.0 || depthRef < 0.0 || depthRef > 1.0) {
+    return 1.0;
+  }
+  if (taps <= 1) {
+    return textureSampleCompareLevel(shadowArray, shadowSampler, shadowUv, layer, depthRef);
+  }
+  let diskRadius = (1.60 + f32(layer) * 0.45) / f32(textureDimensions(shadowArray).x);
+  let rotAngle = fract(sin(dot(fragPx, vec2f(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+  let invTaps = 1.0 / f32(taps);
+  var litSum = 0.0;
+  for (var i = 0; i < taps; i++) {
+    let rad = sqrt((f32(i) + 0.5) * invTaps) * diskRadius;
+    let theta = f32(i) * 2.3999632 + rotAngle;
+    litSum += textureSampleCompareLevel(shadowArray, shadowSampler, shadowUv + vec2f(cos(theta), sin(theta)) * rad, layer, depthRef);
+  }
+  return litSum * invTaps;
+}
+
+fn sampleSpotShadow(lightPos: vec3f, worldPos: vec3f, N: vec3f, lDir: vec3f, fragPx: vec2f) -> f32 {
+  let slotCnt = i32(envP[2].z);
+  if (slotCnt <= 0) { return 1.0; }
+  for (var s = 0; s < 4; s++) {
+    if (s >= slotCnt) { break; }
+    let slotMeta = envP[23 + s];
+    if (slotMeta.w <= 0.002) { continue; }
+    let dp = lightPos - slotMeta.xyz;
+    if (dot(dp, dp) > 0.04) { continue; }
+    let base = 7 + s * 4;
+    let vp = mat4x4f(envP[base], envP[base + 1], envP[base + 2], envP[base + 3]);
+    let lc = vp * vec4f(worldPos + N * 0.035 + lDir * 0.045, 1.0);
+    if (lc.w <= 0.1) { return 1.0; }
+    let ndc = lc.xyz / lc.w;
+    let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let zRef = ndc.z - 0.00012;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || zRef < 0.0 || zRef > 1.0) {
+      return 1.0;
+    }
+    let rad = 1.35 / f32(textureDimensions(spotShadowArray).x);
+    let rot = fract(sin(dot(fragPx, vec2f(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+    var vis = 0.0;
+    for (var k = 0; k < 4; k++) {
+      let th = f32(k) * 1.5707963 + rot;
+      vis += textureSampleCompareLevel(spotShadowArray, shadowSampler, uv + vec2f(cos(th), sin(th)) * rad, s, zRef);
+    }
+    return mix(1.0, vis * 0.25, clamp(slotMeta.w, 0.0, 1.0));
+  }
+  return 1.0;
+}
+
+fn evalDirectLocalLights(
+  worldPos: vec3f,
+  N: vec3f,
+  V: vec3f,
+  albedo: vec3f,
+  roughness: f32,
+  metallic: f32,
+  scale: f32,
+  fragPx: vec2f,
+  maxFallbackLights: u32,
+) -> vec3f {
+  var sum = vec3f(0.0);
+  if (clusterData[0].w > 0.5) {
+    let span = clusterFroxelSpan(fragPx, worldPos);
+    for (var s = 0u; s < span.x; s++) {
+      let ls = sampleClusterLight(clusterUnpackIndex(span.y, s), worldPos);
+      if (ls.valid) {
+        let sh = sampleSpotShadow(ls.pos, worldPos, N, ls.dir, fragPx);
+        if (sh > 0.002) {
+          sum += min(evalGgxBrdf(N, V, ls.dir, albedo, roughness, metallic) * scale * ls.radiance * sh, vec3f(24.0));
+        }
+      }
+    }
+  } else {
+    let pCnt = min(frame.counts.y, maxFallbackLights);
+    for (var li = 0u; li < pCnt; li++) {
+      let pl = lights.items[li];
+      if (pl.colorInt.w <= 0.01) { continue; }
+      let toLight = pl.posRadius.xyz - worldPos;
+      let dist2 = dot(toLight, toLight);
+      let rad = pl.posRadius.w;
+      if (dist2 < rad * rad) {
+        let dist = sqrt(dist2);
+        let lDir = toLight / max(dist, 1e-4);
+        let att = pow(clamp(1.0 - dist / rad, 0.0, 1.0), 2.0) / (dist2 + 0.15);
+        let sh = sampleSpotShadow(pl.posRadius.xyz, worldPos, N, lDir, fragPx);
+        sum += evalGgxBrdf(N, V, lDir, albedo, roughness, metallic) * scale * pl.colorInt.rgb * (pl.colorInt.w * att * sh);
+      }
+    }
+  }
+  return sum;
+}
+
+fn evalEnvDiffuse(worldPos: vec3f, N: vec3f) -> vec3f {
+  if (envP[0].x < 0.5) {
+    return mix(vec3f(0.11, 0.12, 0.14), vec3f(0.32, 0.42, 0.58), N.y * 0.5 + 0.5) * frame.sunColorAmb.w;
+  }
+  let irrMip = max(envP[2].x - 1.0, 0.0);
+  var diff = textureSampleLevel(envCube, envSampler, N, 0, irrMip).rgb;
+  let pw = envProbeWeight(worldPos);
+  if (pw > 0.001) {
+    let la = i32(envP[0].z);
+    let lb = i32(envP[0].w);
+    let pDiff = mix(
+      textureSampleLevel(envCube, envSampler, N, la, irrMip).rgb,
+      textureSampleLevel(envCube, envSampler, N, lb, irrMip).rgb,
+      envP[1].w,
+    );
+    diff = mix(diff, pDiff, pw);
+  }
+  if (envP[2].y > 0.5) {
+    let remXZ = envP[6].xz - abs(worldPos.xz - envP[5].xz);
+    let remY = envP[6].y - abs(worldPos.y - envP[5].y);
+    let gw = smoothstep(0.0, max(envP[5].w, 0.5), min(remXZ.x, remXZ.y)) * smoothstep(0.0, 4.0, remY) * envP[6].w;
+    if (gw > 0.001) {
+      let uvw = clamp(worldPos * envP[3].xyz + envP[4].xyz, vec3f(0.0), vec3f(1.0));
+      let shR = textureSampleLevel(shTexR, envSampler, uvw, 0.0);
+      let shG = textureSampleLevel(shTexG, envSampler, uvw, 0.0);
+      let shB = textureSampleLevel(shTexB, envSampler, uvw, 0.0);
+      let basis = vec4f(1.0, N.y, N.z, N.x);
+      let shDiff = max(vec3f(dot(shR, basis), dot(shG, basis), dot(shB, basis)), vec3f(0.0));
+      diff = mix(diff, shDiff, gw);
+    }
+  }
+  return diff;
+}
+
+// Unified single-source-of-truth IBL (returns rgb = ambient radiance, a = exact SSR specular handoff weight).
+fn evalUnifiedIbl(
+  worldPos: vec3f,
+  N: vec3f,
+  V: vec3f,
+  albedo: vec3f,
+  roughness: f32,
+  metallic: f32,
+  ao: f32,
+  clearcoat: f32,
+  wetSsrCover: f32,
+) -> vec4f {
+  let nv = clamp(dot(N, V), 0.0, 1.0);
+  let omNv = 1.0 - nv;
+  let omNv2 = omNv * omNv;
+  let omNv5 = omNv2 * omNv2 * omNv;
+  let ccFresnel = clearcoat * (0.08 + 0.92 * omNv2 * omNv2);
+  let baseCoatScale = 1.0 - ccFresnel * 0.50;
+  let R = reflect(-V, N);
+  let F0 = mix(vec3f(0.04), albedo, metallic);
+
+  // Rule 5: Exact legacy fallback when EnvironmentPlugin is not attached
+  if (envP[0].x < 0.5) {
+    let skyHemi = mix(vec3f(0.11, 0.12, 0.14), vec3f(0.32, 0.42, 0.58), N.y * 0.5 + 0.5);
+    let fresnelAmb = F0 + (max(vec3f(1.0 - roughness), F0) - F0) * omNv5;
+    let reflSky = evalProceduralSkyFallback(R);
+    let iblSpec = fresnelAmb * mix(reflSky, skyHemi, roughness * roughness) * (1.0 - roughness * 0.52) * baseCoatScale + reflSky * (ccFresnel * 0.55);
+    let ibl = ((vec3f(1.0) - fresnelAmb) * (1.0 - metallic) * albedo * skyHemi * baseCoatScale + iblSpec) * ao * frame.sunColorAmb.w;
+    return vec4f(ibl, max(wetSsrCover, ccFresnel));
+  }
+
+  // Rules 1, 3, 4: Ready brightness (no * or / sunColorAmb.w), zero double-counting across SSR / probe / Layer 0!
+  let pw = envProbeWeight(worldPos);
+  let fresnelAmb = F0 + (max(vec3f(1.0 - roughness), F0) - F0) * omNv5 * (1.0 - clearcoat * pw);
+  let envDiff = evalEnvDiffuse(worldPos, N);
+  let envSpec = evalEnvSpecular(worldPos, R, roughness);
+  let specAtten = (1.0 - roughness * 0.52) * baseCoatScale;
+
+  let ssrMode = envP[2].w;
+  let viewDist = length(frame.camPosTime.xyz - worldPos);
+  let ssrDistW = 1.0 - smoothstep(190.0, 255.0, viewDist);
+  let hBase = select(0.0, clamp(wetSsrCover, 0.0, 1.0) * ssrDistW, ssrMode >= 0.5);
+  let hCC = select(0.0, (1.0 - pw) * ssrDistW, ssrMode > 1.5 && clearcoat > 0.01);
+
+  let diffTerm = (vec3f(1.0) - fresnelAmb) * (1.0 - metallic) * albedo * envDiff * baseCoatScale * ao;
+  let baseSpecVec = fresnelAmb * specAtten * ao;
+  var specTerm = baseSpecVec * envSpec * (1.0 - hBase);
+  var ssrWeight = hBase * dot(baseSpecVec, vec3f(0.33333334));
+
+  if (clearcoat > 0.01) {
+    let wCC = clearcoat * (0.045 + 0.955 * omNv5) * ao;
+    let ccSpec = evalEnvSpecular(worldPos, R, 0.04);
+    specTerm += ccSpec * (wCC * (1.0 - hCC));
+    ssrWeight = max(ssrWeight, hCC * wCC);
+  }
+  return vec4f(diffTerm + specTerm, clamp(ssrWeight, 0.0, 0.95));
 }
 `;
 
@@ -149,42 +452,15 @@ struct PulledCorner { worldPos: vec4f, uv: vec2f, matId: u32, triLocal: u32, val
 @group(1) @binding(4) var shadowSampler: sampler_comparison;
 @group(1) @binding(5) var<storage, read> clusterData: array<vec4f>;
 @group(1) @binding(6) var envCube: texture_cube_array<f32>;
-@group(1) @binding(7) var<uniform> envP: array<vec4f, 82>;
-
-fn envBox(i: i32, P: vec3f, R: vec3f) -> vec3f {
-  let A = envP[2 + 2 * i];
-  let B = envP[3 + 2 * i];
-  let ax = vec3f(B.x, 0.0, B.y);
-  let sd = vec3f(B.y, 0.0, -B.x);
-  let p = P - A.xyz;
-  let l = vec3f(dot(p, sd), p.y, dot(p, ax));
-  var r = vec3f(dot(R, sd), R.y, dot(R, ax));
-  r = select(r, vec3f(1e-4), abs(r) < vec3f(1e-4));
-  let t = max((vec3f(A.w, B.w, B.z) - l) / r, (vec3f(-A.w, -1.25, -B.z) - l) / r);
-  let k = min(t.x, min(t.y, t.z));
-  if (k <= 0.0) { return R; }
-  let h = l + r * k;
-  return sd * h.x + vec3f(0.0, h.y, 0.0) + ax * h.z;
-}
-
-fn envSpec(k: vec3f, P: vec3f, R: vec3f, lod: f32) -> vec3f {
-  return mix(
-    textureSampleLevel(envCube, texSampler, envBox(i32(k.x), P, R), i32(k.x), lod).rgb,
-    textureSampleLevel(envCube, texSampler, envBox(i32(k.y), P, R), i32(k.y), lod).rgb,
-    k.z,
-  );
-}
-
-fn envAmb(k: vec3f, N: vec3f) -> vec3f {
-  return mix(
-    textureSampleLevel(envCube, texSampler, N, i32(k.x), 7.0).rgb,
-    textureSampleLevel(envCube, texSampler, N, i32(k.y), 7.0).rgb,
-    k.z,
-  );
-}
+@group(1) @binding(7) var envSampler: sampler;
+@group(1) @binding(8) var<uniform> envP: array<vec4f, 108>;
+@group(1) @binding(9) var shTexR: texture_3d<f32>;
+@group(1) @binding(10) var shTexG: texture_3d<f32>;
+@group(1) @binding(11) var shTexB: texture_3d<f32>;
+@group(1) @binding(12) var spotShadowArray: texture_depth_2d_array;
 
 ${WGSL_OCT_NORMAL}
-${WGSL_CLUSTER_LIGHTS}
+${WGSL_LIGHTING}
 
 fn unpackSnorm8(val: u32) -> f32 {
   let byteVal = i32(val & 255u);
@@ -230,7 +506,7 @@ fn instance_cull_cs(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
   let errThresholdPx = max(0.5, f32((frame.hizInfo.y >> 8u) & 255u) * 0.1);
-  let pxPerMeter = (frame.screenParams.y * min(projFocalY, 1.75) * 0.5) / max(dist - mesh.lodRadii.w * maxScale, 0.25);
+  let pxPerMeter = (frame.screenParams.y * projFocalY * 0.5) / max(dist - mesh.lodRadii.w * maxScale, 0.25);
   var lod = 0u;
   if (mesh.lodCounts.w > 1u && mesh.lodRadii.x * maxScale * pxPerMeter < errThresholdPx) { lod = 1u; }
   if (mesh.lodCounts.w > 2u && mesh.lodRadii.y * maxScale * pxPerMeter < errThresholdPx) { lod = 2u; }
@@ -586,52 +862,6 @@ fn decodeTangent(normal: vec3f, packedVal: u32) -> vec4f {
   return vec4f(tDir, handedness);
 }
 
-fn evalProceduralSky(rayDir: vec3f) -> vec3f {
-  let sunDir = normalize(frame.sunDirInt.xyz);
-  let sunKey = clamp(frame.sunDirInt.w * 0.28, 0.08, 1.0);
-  let horizon = mix(vec3f(0.06, 0.1, 0.2), mix(vec3f(0.36, 0.52, 0.72), frame.sunColorAmb.rgb * 0.85, clamp((1.0 - sunDir.y * 2.1) * sunKey, 0.0, 1.0)), sunKey);
-  let baseSky = select(mix(vec3f(0.05), horizon, clamp(rayDir.y * 5.0 + 1.0, 0.0, 1.0)), mix(horizon, vec3f(0.08, 0.2, 0.46) * sunKey, pow(max(rayDir.y, 0.0), 0.55)), rayDir.y >= 0.0);
-  let sunCos = max(dot(rayDir, sunDir), 0.0);
-  return baseSky + frame.sunColorAmb.rgb * (pow(sunCos, 18.0) * 0.42 + pow(sunCos, 384.0) * 5.5) * sunKey;
-}
-
-fn evalGgxBrdf(N: vec3f, V: vec3f, L: vec3f, albedo: vec3f, roughness: f32, metallic: f32) -> vec3f {
-  let nDotL = max(dot(N, L), 0.0);
-  if (nDotL <= 0.0) { return vec3f(0.0); }
-  let H = normalize(V + L);
-  let nDotV = max(dot(N, V), 0.001);
-  let nDotH = max(dot(N, H), 0.0);
-  let F0 = mix(vec3f(0.04), albedo, metallic);
-  let F = F0 + (1.0 - F0) * pow(1.0 - max(dot(H, V), 0.0), 5.0);
-  let alpha = max(0.045, roughness * roughness);
-  let alpha2 = alpha * alpha;
-  let denom = nDotH * nDotH * (alpha2 - 1.0) + 1.0;
-  let D = alpha2 / (3.141593 * denom * denom + 1e-6);
-  let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
-  let G = (nDotV / (nDotV * (1.0 - k) + k)) * (nDotL / (nDotL * (1.0 - k) + k));
-  return ((vec3f(1.0) - F) * (1.0 - metallic) * albedo * 0.31831 + (D * G * F) / max(4.0 * nDotV * nDotL, 0.001)) * nDotL;
-}
-
-fn sampleShadowPcf(worldPos: vec3f, N: vec3f, L: vec3f, cascadeLayer: i32, fragPx: vec2f) -> f32 {
-  let slope = 1.0 - max(dot(N, L), 0.0);
-  let bias = max(0.0012, (0.0032 + f32(cascadeLayer) * 0.0018) * slope);
-  let lightClip = frame.csmViewProj[cascadeLayer] * vec4f(worldPos + N * (0.035 + f32(cascadeLayer) * 0.045), 1.0);
-  let shadowUv = vec2f(lightClip.x * 0.5 + 0.5, 0.5 - lightClip.y * 0.5);
-  let depthRef = lightClip.z - bias;
-  if (shadowUv.x < 0.0 || shadowUv.x > 1.0 || shadowUv.y < 0.0 || shadowUv.y > 1.0 || depthRef < 0.0 || depthRef > 1.0) {
-    return 1.0;
-  }
-  let diskRadius = (1.65 + f32(cascadeLayer) * 0.45) / f32(textureDimensions(shadowArray).x);
-  let rotAngle = fract(sin(dot(fragPx, vec2f(12.9898, 78.233))) * 43758.5) * 6.283185;
-  var litSum = 0.0;
-  for (var i = 0; i < 8; i++) {
-    let rad = sqrt((f32(i) + 0.5) / 8.0) * diskRadius;
-    let theta = f32(i) * 2.399963 + rotAngle;
-    litSum += textureSampleCompareLevel(shadowArray, shadowSampler, shadowUv + vec2f(cos(theta), sin(theta)) * rad, cascadeLayer, depthRef);
-  }
-  return litSum * 0.125;
-}
-
 fn acesToSrgb(hdr: vec3f) -> vec3f {
   let mapped = clamp((hdr * (2.51 * hdr + 0.03)) / (hdr * (2.43 * hdr + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
   return select(1.055 * pow(mapped, vec3f(1.0 / 2.4)) - 0.055, mapped * 12.92, mapped <= vec3f(0.0031308));
@@ -649,23 +879,6 @@ fn perspInterpUv(lam1: f32, lam2: f32, invW0: f32, invW1: f32, invW2: f32, uv0: 
   return (uv0 * lam0 * invW0 + uv1 * lam1 * invW1 + uv2 * lam2 * invW2) / max(1e-8, lam0 * invW0 + lam1 * invW1 + lam2 * invW2);
 }
 
-fn evalClearcoatSpec(N: vec3f, V: vec3f, L: vec3f) -> f32 {
-  let nl = max(dot(N, L), 0.0);
-  if (nl <= 0.0) { return 0.0; }
-  let vl = V + L;
-  let vl2 = dot(vl, vl);
-  if (vl2 < 1e-6) { return 0.0; }
-  let H = vl * inverseSqrt(vl2);
-  let nh = clamp(dot(N, H), 0.0, 1.0);
-  let nv = max(dot(N, V), 0.05);
-  let a2 = 0.00022;
-  let d = nh * nh * (a2 - 1.0) + 1.0;
-  let vh1 = clamp(1.0 - clamp(dot(V, H), 0.0, 1.0), 0.0, 1.0);
-  let vh2 = vh1 * vh1;
-  let fc = 0.04 + 0.96 * vh2 * vh2 * vh1;
-  return min((a2 / (3.14159265 * d * d + 1e-7)) * (0.25 / max(nl * nv, 0.025)) * fc * nl, 14.0);
-}
-
 struct ResolveMRT {
   @location(0) color: vec4f,
   @location(1) normal: vec4f,
@@ -681,7 +894,7 @@ fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
   if (visId == ~0u) {
     let wNear = frame.invViewProj * vec4f(ndcPos, 1.0, 1.0);
     let wFar = frame.invViewProj * vec4f(ndcPos, 0.001, 1.0);
-    let skyCol = evalProceduralSky(normalize(wFar.xyz / wFar.w - wNear.xyz / wNear.w));
+    let skyCol = evalEnvSkyDir(normalize(wFar.xyz / wFar.w - wNear.xyz / wNear.w));
     return ResolveMRT(vec4f(select(acesToSrgb(skyCol), skyCol, hdrOut), 1.0), nrmDefault);
   }
   let pair = drawQueue[visId >> 7u];
@@ -768,20 +981,15 @@ fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
   let emissiveLayer = (mat.texLayers.w >> 3) - 1;
   if (emissiveLayer >= 0) { emissive *= srgbToLinear(sampleTexGrad(uv, emissiveLayer, ddxUv, ddyUv).rgb); }
   let viewDist = length(frame.camPosTime.xyz - worldPos);
-  var cascadeLayer = 0;
-  if (frame.csmSplits.w > 1.5) {
-    cascadeLayer = select(select(2, 1, viewDist < frame.csmSplits.y), 0, viewDist < frame.csmSplits.x);
-  }
+  let cascadeLayer = selectCsmCascade(viewDist);
   let V = (frame.camPosTime.xyz - worldPos) / max(viewDist, 1e-4);
   let clearcoat = clamp(mat.pbrParams.w, 0.0, 1.0);
   let nv = clamp(dot(N, V), 0.0, 1.0);
   let omNv = 1.0 - nv;
-  let omNv2 = omNv * omNv;
-  let ccFresnel = clearcoat * (0.08 + 0.92 * omNv2 * omNv2);
+  let ccFresnel = clearcoat * (0.08 + 0.92 * omNv * omNv * omNv * omNv);
   let baseCoatScale = 1.0 - ccFresnel * 0.50;
-  let envW = envP[0].y * (1.0 - smoothstep(14.0, 60.0, distance(worldPos, envP[1].xyz)));
-  let envK = vec3f(envP[0].zw, envP[1].w);
-  let nrmPacked = vec4f(encodeNormalOctY(N), select(roughness, 0.045, clearcoat > 0.05), ccFresnel * (1.0 - envW));
+  let iblOut = evalUnifiedIbl(worldPos, N, V, albedo, roughness, metallic, ao, clearcoat, 0.0);
+  let nrmPacked = vec4f(encodeNormalOctY(N), select(roughness, 0.045, clearcoat > 0.05), iblOut.a);
   if (debugMode == 1u) { return ResolveMRT(vec4f(debugHashColor(pair.y * 19u + pair.x * 7u), 1.0), nrmPacked); }
   if (debugMode == 2u) { return ResolveMRT(vec4f(N * 0.5 + 0.5, 1.0), nrmPacked); }
   if (debugMode == 3u) { return ResolveMRT(vec4f(mix(albedo, array<vec3f, 3>(vec3f(1, 0.35, 0.2), vec3f(0.2, 0.9, 0.3), vec3f(0.2, 0.5, 1))[cascadeLayer], 0.45), 1.0), nrmPacked); }
@@ -789,54 +997,11 @@ fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
   let L = normalize(frame.sunDirInt.xyz);
   var sunBrdf = evalGgxBrdf(N, V, L, albedo, roughness, metallic) * baseCoatScale;
   if (clearcoat > 0.01) { sunBrdf += vec3f(clearcoat * evalClearcoatSpec(N, V, L)); }
-  var radiance = sunBrdf * frame.sunColorAmb.rgb * frame.sunDirInt.w * sampleShadowPcf(worldPos, N, L, cascadeLayer, fragCoord.xy);
-  if (clusterData[0].w > 0.5) {
-    let span = clusterFroxelSpan(fragCoord.xy, worldPos);
-    for (var s = 0u; s < span.x; s++) {
-      let ls = sampleClusterLight(clusterUnpackIndex(span.y, s), worldPos);
-      if (ls.valid) {
-        radiance += min(evalGgxBrdf(N, V, ls.dir, albedo, roughness, metallic) * baseCoatScale * ls.radiance, vec3f(24.0));
-      }
-    }
-  } else {
-    let pointLightCount = min(frame.counts.y, 64u);
-    for (var li = 0u; li < pointLightCount; li++) {
-      let pl = lights.items[li];
-      let toLight = pl.posRadius.xyz - worldPos;
-      let dist2 = dot(toLight, toLight);
-      let rad = pl.posRadius.w;
-      if (dist2 < rad * rad) {
-        let dist = sqrt(dist2);
-        let lDir = toLight / max(dist, 1e-4);
-        let atten = pow(clamp(1.0 - dist / rad, 0.0, 1.0), 2.0) / (dist2 + 0.15);
-        radiance += evalGgxBrdf(N, V, lDir, albedo, roughness, metallic) * baseCoatScale * pl.colorInt.rgb * pl.colorInt.w * atten;
-      }
-    }
-  }
-  var skyHemisphere = mix(vec3f(0.11, 0.12, 0.14), vec3f(0.32, 0.42, 0.58), N.y * 0.5 + 0.5);
-  if (envW > 0.0) {
-    skyHemisphere = mix(skyHemisphere, envAmb(envK, N) / max(frame.sunColorAmb.w, 0.05), envW);
-  }
-  let F0 = mix(vec3f(0.04), albedo, metallic);
-  let fresnelAmb = F0 + (max(vec3f(1.0 - roughness), F0) - F0) * (omNv2 * omNv2 * omNv) * (1.0 - clearcoat * envW);
-  let envR = reflect(-V, N);
-  var reflSky = evalProceduralSky(envR);
-  let envA = 1.0 / max(frame.sunColorAmb.w, 0.05);
-  var ccEnv = vec3f(0.0);
-  if (envW > 0.0) {
-    if (roughness < 0.68 || clearcoat > 0.01) {
-      reflSky = mix(reflSky, envSpec(envK, worldPos, envR, sqrt(roughness) * 6.0) * envA, envW);
-    } else {
-      reflSky = mix(reflSky, skyHemisphere, envW);
-    }
-    if (clearcoat > 0.0) {
-      ccEnv = envSpec(envK, worldPos, envR, 0.0) * envA * clearcoat * envW * (0.045 + 0.955 * omNv2 * omNv2 * omNv);
-    }
-  }
-  let iblSpec = fresnelAmb * mix(reflSky, skyHemisphere, roughness * roughness) * (1.0 - roughness * 0.55) * baseCoatScale + mix(reflSky * (ccFresnel * 0.55), ccEnv, envW);
-  radiance += ((vec3f(1.0) - fresnelAmb) * (1.0 - metallic) * albedo * skyHemisphere * baseCoatScale + iblSpec) * ao * frame.sunColorAmb.w + emissive;
+  var radiance = sunBrdf * frame.sunColorAmb.rgb * frame.sunDirInt.w * sampleCsmShadow(worldPos, N, L, viewDist, fragCoord.xy, 8);
+  radiance += evalDirectLocalLights(worldPos, N, V, albedo, roughness, metallic, baseCoatScale, fragCoord.xy, 64u);
+  radiance += iblOut.rgb + emissive;
   let fogT = select(clamp((viewDist - 135.0) / 400.0, 0.0, 0.85), 0.0, (modeFlags & 64u) != 0u);
-  radiance = mix(radiance, evalProceduralSky(-V), fogT * fogT);
+  if (fogT > 0.001) { radiance = mix(radiance, evalEnvSkyDir(-V), fogT * fogT); }
   // HDR alpha: diffuse albedo luminance after fog, read by the GI pass
   let colOut = select(vec4f(acesToSrgb(radiance), 1.0), vec4f(radiance, dot(albedo, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - metallic) * (1.0 - fogT * fogT)), hdrOut);
   return ResolveMRT(colOut, nrmPacked);

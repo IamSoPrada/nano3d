@@ -103,6 +103,10 @@
       "types": "./types/modules.d.ts",
       "import": "./src/modules/volumetrics.js"
     },
+    "./environment": {
+      "types": "./types/modules.d.ts",
+      "import": "./src/modules/environment.js"
+    },
     "./inspector": {
       "types": "./types/modules.d.ts",
       "import": "./src/modules/inspector.js"

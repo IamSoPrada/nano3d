@@ -28,6 +28,9 @@ struct GIParams {
 @group(0) @binding(4) var prevGiTex: texture_2d<f32>;
 @group(0) @binding(5) var linSamp: sampler;
 @group(0) @binding(6) var outGi: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(7) var envCube: texture_cube_array<f32>;
+@group(0) @binding(8) var envSampler: sampler;
+@group(0) @binding(9) var<uniform> envP: array<vec4f, 108>;
 
 fn worldFromDepth(uv: vec2f, z: f32) -> vec3f {
   let ndc = vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, z, 1.0);
@@ -184,7 +187,11 @@ fn gi_trace_cs(@builtin(global_invocation_id) gid: vec3u) {
     // the bounce. The hue is the lit color divided by the light color: sky plus as much sun as the brightness implies.
     let lumW = vec3f(0.2126, 0.7152, 0.0722);
     let direct = textureLoad(hdrTex, vec2u(fullP), 0);
-    let sky = mix(vec3f(0.11, 0.12, 0.14), vec3f(0.32, 0.42, 0.58), N.y * 0.5 + 0.5) * max(frame.sunColorAmb.w, 0.01);
+    var sky = mix(vec3f(0.11, 0.12, 0.14), vec3f(0.32, 0.42, 0.58), N.y * 0.5 + 0.5) * max(frame.sunColorAmb.w, 0.01);
+    if (envP[0].x > 0.5) {
+      let irrMip = max(envP[2].x - 1.0, 0.0);
+      sky = max(textureSampleLevel(envCube, envSampler, N, 0, irrMip).rgb, vec3f(0.005));
+    }
     let sun = frame.sunColorAmb.rgb * (frame.sunDirInt.w * 0.31831 * max(dot(N, normalize(frame.sunDirInt.xyz)), 0.0));
     let received = dot(direct.rgb, lumW) / max(direct.a, 0.001);
     let light = sky + sun * clamp((received - dot(sky, lumW)) / max(dot(sun, lumW), 0.0001), 0.0, 1.0);
@@ -269,6 +276,7 @@ struct GIParams { cfg: vec4f, extra: vec4f, dims: vec4f, prevVP: mat4x4f }
 @group(0) @binding(2) var giTex: texture_2d<f32>;
 @group(0) @binding(3) var depthTex: texture_depth_2d;
 @group(0) @binding(4) var linSamp: sampler;
+@group(0) @binding(5) var<uniform> envP: array<vec4f, 108>;
 
 @vertex
 fn gi_vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
@@ -291,7 +299,16 @@ fn gi_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
   let uv = fragCoord.xy * frame.screenParams.zw;
   let giAlloc = vec2f(textureDimensions(giTex));
   let giUv = clamp(uv * (gi.dims.xy / giAlloc), vec2f(0.5) / giAlloc, (gi.dims.xy - 0.5) / giAlloc);
-  let bounce = textureSampleLevel(giTex, linSamp, giUv, 0.0).rgb * gi.cfg.y;
+  var bounce = textureSampleLevel(giTex, linSamp, giUv, 0.0).rgb * gi.cfg.y;
+  // Stage 3: attenuate screen-space GI inside baked 3D SH light-grid blocks so far bounce is not double-counted
+  if (envP[2].y > 0.5) {
+    let wClip = frame.invViewProj * vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, z, 1.0);
+    let worldPos = wClip.xyz / max(abs(wClip.w), 1e-6);
+    let remXZ = envP[6].xz - abs(worldPos.xz - envP[5].xz);
+    let remY = envP[6].y - abs(worldPos.y - envP[5].y);
+    let gw = smoothstep(0.0, max(envP[5].w, 0.5), min(remXZ.x, remXZ.y)) * smoothstep(0.0, 4.0, remY) * envP[6].w;
+    bounce *= mix(1.0, envP[4].w, gw);
+  }
   if (dbg == 5u) {
     // Pure GI Indirect Radiance Visualizer (replaces HDR buffer via dstFactor = src-alpha = 0!)
     return vec4f(bounce * 1.85, 0.0);
@@ -387,19 +404,29 @@ export class GIPlugin {
     this._prevGiH = 0;
     this._lastStepKey = '';
 
+    this._rebuildBindGroups();
+  }
+
+  _rebuildBindGroups() {
+    if (!this.pTrace || !this.giRaw || !this.r?.hdrTex || !this.r?.depthTex) return;
     this.bgTrace = this.r._bg(this.pTrace, 0, [
       [0, this.r.frameUbo], [1, this.giUbo], [2, this.r.hdrTex.createView()],
       [3, this.r.depthTex.createView()], [4, this.giPrev.createView()], [5, this.linSamp], [6, this.giRaw.createView()],
+      [7, this.r.envTex.createView({ dimension: 'cube-array' })], [8, this.r.envSampler], [9, this.r.envUbo],
     ]);
     this.bgDen1 = this.r._bg(this.pDenoise, 0, [[0, this._step1Ubo], [1, this.giRaw.createView()], [2, this.giPing.createView()]]);
     this.bgDen2 = this.r._bg(this.pDenoise, 0, [[0, this._step2Ubo], [1, this.giPing.createView()], [2, this.giFinal.createView()]]);
 
     const appEntries = [
       [0, this.r.frameUbo], [1, this.giUbo], [2, this.giFinal.createView()],
-      [3, this.r.depthTex.createView()], [4, this.linSamp],
+      [3, this.r.depthTex.createView()], [4, this.linSamp], [5, this.r.envUbo],
     ];
     this.bgAppSdr = this.r._bg(this.pApplySdr, 0, appEntries);
     this.bgAppHdr = this.r._bg(this.pApplyHdr, 0, appEntries);
+  }
+
+  onEnvironmentRebuilt() {
+    this._rebuildBindGroups();
   }
 
   _syncDims() {

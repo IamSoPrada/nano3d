@@ -442,6 +442,106 @@ export declare class VolumetricsPlugin implements Nano3DPlugin {
   dispose(): void;
 }
 
+export interface EnvironmentProbeDef {
+  p: Vec3;
+  t?: [number, number];
+  corridorHalfWidth?: number;
+  corridorHalfLength?: number;
+  corridorHeight?: number;
+}
+export interface LightGridOptions {
+  minX?: number;
+  maxX?: number;
+  minZ?: number;
+  maxZ?: number;
+  stepXZ?: number;
+  baseY?: number;
+  yLevels?: number[];
+  borderFade?: number;
+  passes?: number;
+  isPointValid?: (x: number, y: number, z: number) => boolean;
+}
+export interface LightGridStats {
+  dims: [number, number, number];
+  totalPoints: number;
+  validPoints: number;
+  invalidPoints: number;
+  passes: number;
+  pass1Ms: number;
+  pass2Ms: number;
+  totalMs: number;
+  vramBytes: number;
+  fullWorldDims: [number, number, number];
+  fullWorldPoints: number;
+  fullWorldVramMB: number;
+  estimatedFullWorldBakeSec: number;
+}
+export interface EnvironmentOptions {
+  enabled?: boolean;
+  probeSize?: number;
+  probeMips?: number;
+  probes?: EnvironmentProbeDef[];
+  corridorHalfWidth?: number;
+  corridorHalfLength?: number;
+  corridorHeight?: number;
+  skyShaderWGSL?: string | null;
+  skySource?: {
+    baseAmbient?: number;
+    noDiscStars?: boolean;
+    setNoDiscStars?: (flag: boolean) => void;
+    getBakeSkyParams?: () => Float32Array;
+  } | null;
+  getAnchor?: (() => Vec3) | null;
+  getDynamicEntityIds?: (() => number[]) | null;
+  restoreAfterBake?: (() => void) | null;
+  skipDuringBake?: Array<Nano3DPlugin | null | undefined>;
+  maxRadiance?: number;
+  nearestImmediate?: number;
+  giBlockScale?: number;
+  spotShadowsMode?: 'ultra' | 'on' | 'off';
+  getHeadlightIndices?: (() => number[]) | null;
+  getStreetlampIndices?: (() => number[]) | null;
+  getVehicleEntityIds?: (() => number[]) | null;
+  getPlayerEntityIds?: (() => number[]) | null;
+}
+export declare class EnvironmentPlugin implements Nano3DPlugin {
+  enabled: boolean;
+  probeSize: number;
+  probeMips: number;
+  probeCount: number;
+  live: boolean;
+  probing: boolean;
+  shGridEnabled: boolean;
+  shGridStrength: number;
+  giBlockScale: number;
+  shGridStats: LightGridStats | null;
+  spotShadowsMode: 'ultra' | 'on' | 'off';
+  spotShadowsActive: boolean;
+  lastBakeMs?: number;
+  envTex: GPUTexture | null;
+  envUbo: GPUBuffer | null;
+  shTexR: GPUTexture | null;
+  shTexG: GPUTexture | null;
+  shTexB: GPUTexture | null;
+  spotShadowTex: GPUTexture | null;
+  constructor(opts?: EnvironmentOptions);
+  init(engine: Nano3D): Promise<void>;
+  getVramBytes(): number;
+  setProbeSize(size: number): Promise<void>;
+  bakeSkyLayer(): void;
+  rebakeTimeOfDay(key?: string): void;
+  bakeForKey(key: string): void;
+  bakeAll(key?: string): Promise<number>;
+  notifyWeather(weatherSig: number): void;
+  bakeLightGrid(opts?: LightGridOptions): Promise<LightGridStats>;
+  setLightGridEnabled(enabled: boolean): void;
+  setGiBlockScale(scale: number): void;
+  setSpotShadowsMode(mode: 'ultra' | 'on' | 'off'): void;
+  invalidateStaticLampCache(): void;
+  updateFrame(dt?: number): void;
+  dispose(): void;
+}
+
 export interface InspectorOptions {
   open?: boolean;
   hotkey?: string;
