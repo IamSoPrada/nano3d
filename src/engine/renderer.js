@@ -124,6 +124,10 @@ export class WebGPURenderer {
     this.lightUbo = mkB(MAX_LIGHTS * 32, UU);
     this._dummyClusterBuf = mkB(64, US);
     this.clusterLightBuf = this._dummyClusterBuf;
+    this._dummyEnvTex = d.createTexture({ size: [1, 1, 6], format: FMT_HDR, usage: T.TEXTURE_BINDING });
+    this._dummyEnvUbo = mkB(16 * 82, UU);
+    this.envTex = this._dummyEnvTex;
+    this.envUbo = this._dummyEnvUbo;
     this.ctrlArgs = mkB(208, US | U.INDIRECT | U.COPY_SRC);
     this.dispArgs = mkB(48, US | U.INDIRECT);
     this._ctrlReadback = mkB(208, U.MAP_READ | U.COPY_DST);
@@ -294,6 +298,13 @@ export class WebGPURenderer {
     for (const p of this.plugins) p.onClusterLightsRebuilt?.();
   }
 
+  setEnvironmentProbes(cubeArrayTex, envUbo) {
+    this.envTex = cubeArrayTex || this._dummyEnvTex;
+    this.envUbo = envUbo || this._dummyEnvUbo;
+    if (this.depthTex) this._rebuildScreenBindGroups();
+    for (const p of this.plugins) p.onEnvironmentRebuilt?.();
+  }
+
   setTextureArray(tex, format, dxt5nm = false) {
     this.texArray?.destroy();
     this.texArray = tex;
@@ -397,6 +408,7 @@ export class WebGPURenderer {
     this._bgResolveTex = this._bg(this._pResolve, 1, [
       this._vv, this._v2a(this.texArray), this.texSampler,
       this._v2a(this.shadowTex), this.shadowSampler, this.clusterLightBuf,
+      this._v(this.envTex, { dimension: 'cube-array' }), this.envUbo,
     ]);
   }
 
@@ -934,6 +946,6 @@ export class WebGPURenderer {
 
   dispose() {
     this._disposed = true;
-    for (const x of [this.depthTex, this.normalTex, this.prevInstanceBuf, this._dummyClusterBuf, this.visTex, this.hizTex, this.hdrTex, this.texArray, this.shadowTex, this.device]) x?.destroy();
+    for (const x of [this.depthTex, this.normalTex, this.prevInstanceBuf, this._dummyClusterBuf, this._dummyEnvTex, this._dummyEnvUbo, this.visTex, this.hizTex, this.hdrTex, this.texArray, this.shadowTex, this.device]) x?.destroy();
   }
 }

@@ -291,18 +291,26 @@ fn sampleAntiTile(xz: vec2f, dxzX: vec2f, dxzY: vec2f, scaleA: f32, baseIdx: i32
   );
 }
 
-// Slope-aware triplanar projection for steep cliff faces (zero vertical texture stretching!)
+// Slope-aware triplanar projection for steep cliff faces (skips near-zero axes to save 3-6 anisotropic fetches/px!)
 fn sampleTriplanarCliff(wp: vec3f, dwpX: vec3f, dwpY: vec3f, N: vec3f, scale: f32) -> PBRSample {
   var w = pow(abs(N), vec3f(4.0));
   w /= max(w.x + w.y + w.z, 1e-4);
-  let sx = sampleLayerGrad(wp.zy * scale, dwpX.zy * scale, dwpY.zy * scale, 12);
-  let sy = sampleLayerGrad(wp.xz * scale, dwpX.xz * scale, dwpY.xz * scale, 12);
-  let sz = sampleLayerGrad(wp.xy * scale, dwpX.xy * scale, dwpY.xy * scale, 12);
-  return PBRSample(
-    sx.alb * w.x + sy.alb * w.y + sz.alb * w.z,
-    normalize(sx.nrm * w.x + sy.nrm * w.y + sz.nrm * w.z),
-    sx.arm * w.x + sy.arm * w.y + sz.arm * w.z
-  );
+  var alb = vec3f(0.0);
+  var nrm = vec3f(0.0);
+  var arm = vec3f(0.0);
+  if (w.x > 0.04) {
+    let sx = sampleLayerGrad(wp.zy * scale, dwpX.zy * scale, dwpY.zy * scale, 12);
+    alb += sx.alb * w.x; nrm += sx.nrm * w.x; arm += sx.arm * w.x;
+  }
+  if (w.y > 0.04) {
+    let sy = sampleLayerGrad(wp.xz * scale, dwpX.xz * scale, dwpY.xz * scale, 12);
+    alb += sy.alb * w.y; nrm += sy.nrm * w.y; arm += sy.arm * w.y;
+  }
+  if (w.z > 0.04) {
+    let sz = sampleLayerGrad(wp.xy * scale, dwpX.xy * scale, dwpY.xy * scale, 12);
+    alb += sz.alb * w.z; nrm += sz.nrm * w.z; arm += sz.arm * w.z;
+  }
+  return PBRSample(alb, normalize(nrm + vec3f(0.0, 0.0, 1e-5)), arm);
 }
 
 fn evalTerrainPixel(inp: TVOut) -> SurfMRT {
@@ -378,7 +386,7 @@ fn evalTerrainPixel(inp: TVOut) -> SurfMRT {
   }
   if (wCanyon > 0.005) {
     var s: PBRSample;
-    if (slopeAmt > 0.08 && (!fastTerrain || camD < 140.0)) {
+    if (slopeAmt > 0.08 && (!fastTerrain || camD < 78.0)) {
       s = sampleTriplanarCliff(wp, dwpX, dwpY, geoN, 0.16);
     } else {
       s = sampleAntiTile(wp.xz, dwpX.xz, dwpY.xz, 0.18, 12, macro1, singleDist || (fastTerrain && wCanyon < 0.25));
@@ -458,6 +466,7 @@ const SHADER_ROAD = /* wgsl */ `
 @group(0) @binding(6) var terrainArr: texture_2d_array<f32>; // 0..2 concrete, 15..17 gravel
 @group(0) @binding(7) var anisoSamp: sampler;
 @group(0) @binding(8) var<storage, read> clusterData: array<vec4f>;
+@group(0) @binding(9) var detailArr: texture_2d_array<f32>;
 
 ${WGSL_SHARED_PBR}
 
@@ -528,13 +537,58 @@ fn evalRoadPixel(inp: RVOut) -> SurfMRT {
   let nRaw = textureSampleGrad(asphaltArr, anisoSamp, uv, 1, duvX, duvY).rgb * 2.0 - 1.0;
   let arm = textureSampleGrad(asphaltArr, anisoSamp, uv, 2, duvX, duvY).rgb;
 
+  let toCam = frame.camPosTime.xyz - wp;
+  let dist = length(toCam);
+  let V = toCam / max(dist, 1e-4);
+
   let paintMask = smoothstep(0.14, 0.30, max(alb.r, alb.g));
+  let curb = 1.0 - smoothstep(0.058, 0.068, uv.x) * smoothstep(0.942, 0.932, uv.x);
   var ao = clamp(arm.r, 0.25, 1.0);
   var rough = clamp(arm.g, 0.34, 0.88);
   var metal = clamp(arm.b * 0.18, 0.0, 0.12);
   var N = normalize(T * nRaw.x * 1.05 + B * nRaw.y * 1.05 + geoN * max(0.40, nRaw.z));
 
+  let fastRoad = (i32(round(surfSky.cloudCol.w)) & 1) != 0;
+  let scanNear = select(48.0, 34.0, fastRoad);
+  let scanFar = select(68.0, 50.0, fastRoad);
+  let scanW = (1.0 - curb) * (1.0 - smoothstep(scanNear, scanFar, dist));
   let macroWear = fbm3(wp.xz * 0.042);
+  if (scanW > 0.001) {
+    // Dual-scale 35-deg rotated scanned asphalt: each 2.5 cm world cell picks ONE copy (3 fetches instead of 6, scattered seam)
+    let ci = vec2i(floor(wp.xz * 40.0));
+    var cellH = (u32(ci.x) * 0x9E3779B1u) ^ (u32(ci.y) * 0x85EBCA77u);
+    cellH = (cellH ^ (cellH >> 15u)) * 0x2C1B3C6Du;
+    let cellMix = vnoise(wp.xz * 0.23) * 0.65 + vnoise(wp.xz * 0.49 + vec2f(11.3, 5.7)) * 0.35;
+    let two = smoothstep(0.42, 0.58, cellMix) > f32((cellH ^ (cellH >> 12u)) & 0xFFFFu) / 65536.0;
+    let rm = mat2x2f(0.819, 0.574, -0.574, 0.819);
+    let sq = select(wp.xz / 3.0, rm * wp.xz / 4.1 + vec2f(0.37, 0.11), two);
+    let sdx = select(dxzX / 3.0, rm * dxzX / 4.1, two);
+    let sdy = select(dxzY / 3.0, rm * dxzY / 4.1, two);
+    let sAlb = srgbToLin(textureSampleGrad(detailArr, anisoSamp, sq, 0, sdx, sdy).rgb);
+    let sArm = textureSampleGrad(detailArr, anisoSamp, sq, 2, sdx, sdy).rgb;
+    let sn = textureSampleGrad(detailArr, anisoSamp, sq, 1, sdx, sdy).rgb * 2.0 - 1.0;
+    let sN = normalize(geoN * sn.z + select(vec3f(sn.x, 0.0, -sn.y), vec3f(0.819, 0.0, -0.574) * sn.x - vec3f(0.574, 0.0, 0.819) * sn.y, two) * 1.35);
+
+    // Polished tyre tracks, darker rectangular repair patches, and aggregate-chipped thermoplastic lane paint
+    let lane = abs(fract(uv.x * 4.0) - 0.5);
+    let tyre = 1.0 - smoothstep(0.03, 0.12, abs(lane - 0.20));
+    let wearN = macroWear * 0.58 + vnoise(wp.xz * 0.22 + vec2f(3.7, 3.7)) * 0.42;
+    let cell = floor(vec2f(uv.x * 4.0, uv.y * 0.9));
+    let ch = fract(sin(dot(cell, vec2f(127.1, 311.7))) * 43758.5453);
+    let cf = fract(vec2f(uv.x * 4.0, uv.y * 0.9));
+    let edge = min(min(cf.x, 1.0 - cf.x), min(cf.y, 1.0 - cf.y));
+    let fixP = step(0.86, ch) * smoothstep(0.05, 0.065, edge);
+    let road = sAlb * mix(0.60, 0.82, wearN) * (1.0 - 0.16 * tyre) * (1.0 - 0.42 * fixP);
+    let keep = paintMask * clamp(smoothstep(0.30, 0.62, sArm.r + 0.25 * wearN) * 1.05 - 0.35 * tyre * smoothstep(0.45, 0.70, wearN), 0.0, 1.0);
+    let dirtyPaint = min(alb, vec3f(0.62)) * mix(0.72, 1.0, sArm.r);
+
+    alb = mix(alb, mix(road, dirtyPaint, keep), scanW);
+    ao = mix(ao, clamp(sArm.r * 1.12, 0.25, 1.0), scanW);
+    rough = mix(rough, clamp(mix(sArm.g, 0.58, keep * 0.7) - 0.10 * tyre, 0.34, 0.92), scanW);
+    metal *= 1.0 - scanW;
+    N = normalize(mix(N, normalize(mix(sN, geoN, keep * 0.45)), scanW));
+  }
+
   alb *= 0.88 + macroWear * 0.24;
 
   // Exclude raised outer FIA red-white curbs (u < 0.064 || u > 0.936)
@@ -551,10 +605,6 @@ fn evalRoadPixel(inp: RVOut) -> SurfMRT {
   let puddleThresh = mix(0.68, 0.53, puddleGlobal);
   let puddle = smoothstep(puddleThresh, puddleThresh + 0.10, pn) * puddleGlobal * roadInterior * (1.0 - paintMask * 0.90);
   let film = wet * (1.0 - puddle);
-
-  let toCam = frame.camPosTime.xyz - wp;
-  let dist = length(toCam);
-  let V = toCam / max(dist, 1e-4);
 
   if (wet > 0.005 || puddle > 0.005) {
     let grit = vec2f(vnoise(wp.xz * 18.0), vnoise(wp.xz * 18.0 + vec2f(31.0, 13.0))) - vec2f(0.5);
@@ -966,10 +1016,11 @@ export class TerrainRoadPlugin {
     });
     this.skyUbo = d.createBuffer({ size: 64, usage: U.UNIFORM | U.COPY_DST });
 
-    // Load all 21 real photographed Poly Haven AVIF PBR maps in parallel!
+    // Load all 24 real photographed Poly Haven AVIF PBR maps in parallel!
     const base = './assets/surfaces';
-    const [asphaltTex, terrainTex] = await Promise.all([
+    const [asphaltTex, detailTex, terrainTex] = await Promise.all([
       this._loadTextureArray([`${base}/asphalt_alb.avif`, `${base}/asphalt_nor.avif`, `${base}/asphalt_arm.avif`], 1024),
+      this._loadTextureArray([`${base}/scan_alb.avif`, `${base}/scan_nor.avif`, `${base}/scan_arm.avif`], 1024),
       this._loadTextureArray([
         `${base}/concrete_alb.avif`, `${base}/concrete_nor.avif`, `${base}/concrete_arm.avif`,
         `${base}/sand_alb.avif`,     `${base}/sand_nor.avif`,     `${base}/sand_arm.avif`,
@@ -980,6 +1031,7 @@ export class TerrainRoadPlugin {
       ], 512),
     ]);
     this.asphaltTex = asphaltTex;
+    this.detailTex = detailTex;
     this.terrainTex = terrainTex;
 
     // Upload 224x224 smooth splat terrain & crowned 3D highway geometry
@@ -1057,6 +1109,7 @@ export class TerrainRoadPlugin {
     const shView = this.r.shadowTex.createView({ dimension: '2d-array' });
     const tView = this.terrainTex.createView({ dimension: '2d-array' });
     const aView = this.asphaltTex.createView({ dimension: '2d-array' });
+    const dView = this.detailTex.createView({ dimension: '2d-array' });
 
     const tEntries = [
       [0, this.r.frameUbo], [1, this.r.lightUbo], [2, this.skyUbo],
@@ -1070,7 +1123,7 @@ export class TerrainRoadPlugin {
     const rEntries = [
       [0, this.r.frameUbo], [1, this.r.lightUbo], [2, this.skyUbo],
       [3, shView], [4, this.r.shadowSampler], [5, aView], [6, tView], [7, this.anisoSamp],
-      [8, this.r.clusterLightBuf],
+      [8, this.r.clusterLightBuf], [9, dView],
     ];
     this.bgRoadSdr = this.r._bg(this.pRoadSdr, 0, rEntries);
     this.bgRoadHdr = this.r._bg(this.pRoadHdr, 0, rEntries);
@@ -1139,7 +1192,7 @@ export class TerrainRoadPlugin {
   dispose() {
     this.tVBuf?.destroy(); this.tIBuf?.destroy();
     this.rVBuf?.destroy(); this.rIBuf?.destroy();
-    this.asphaltTex?.destroy(); this.terrainTex?.destroy();
+    this.asphaltTex?.destroy(); this.detailTex?.destroy(); this.terrainTex?.destroy();
     this.skyUbo?.destroy();
   }
 }

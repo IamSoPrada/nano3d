@@ -148,6 +148,40 @@ struct PulledCorner { worldPos: vec4f, uv: vec2f, matId: u32, triLocal: u32, val
 @group(1) @binding(3) var shadowArray: texture_depth_2d_array;
 @group(1) @binding(4) var shadowSampler: sampler_comparison;
 @group(1) @binding(5) var<storage, read> clusterData: array<vec4f>;
+@group(1) @binding(6) var envCube: texture_cube_array<f32>;
+@group(1) @binding(7) var<uniform> envP: array<vec4f, 82>;
+
+fn envBox(i: i32, P: vec3f, R: vec3f) -> vec3f {
+  let A = envP[2 + 2 * i];
+  let B = envP[3 + 2 * i];
+  let ax = vec3f(B.x, 0.0, B.y);
+  let sd = vec3f(B.y, 0.0, -B.x);
+  let p = P - A.xyz;
+  let l = vec3f(dot(p, sd), p.y, dot(p, ax));
+  var r = vec3f(dot(R, sd), R.y, dot(R, ax));
+  r = select(r, vec3f(1e-4), abs(r) < vec3f(1e-4));
+  let t = max((vec3f(A.w, B.w, B.z) - l) / r, (vec3f(-A.w, -1.25, -B.z) - l) / r);
+  let k = min(t.x, min(t.y, t.z));
+  if (k <= 0.0) { return R; }
+  let h = l + r * k;
+  return sd * h.x + vec3f(0.0, h.y, 0.0) + ax * h.z;
+}
+
+fn envSpec(k: vec3f, P: vec3f, R: vec3f, lod: f32) -> vec3f {
+  return mix(
+    textureSampleLevel(envCube, texSampler, envBox(i32(k.x), P, R), i32(k.x), lod).rgb,
+    textureSampleLevel(envCube, texSampler, envBox(i32(k.y), P, R), i32(k.y), lod).rgb,
+    k.z,
+  );
+}
+
+fn envAmb(k: vec3f, N: vec3f) -> vec3f {
+  return mix(
+    textureSampleLevel(envCube, texSampler, N, i32(k.x), 7.0).rgb,
+    textureSampleLevel(envCube, texSampler, N, i32(k.y), 7.0).rgb,
+    k.z,
+  );
+}
 
 ${WGSL_OCT_NORMAL}
 ${WGSL_CLUSTER_LIGHTS}
@@ -189,13 +223,14 @@ fn instance_cull_cs(@builtin(global_invocation_id) gid: vec3u) {
   let worldCenter = (inst.model * vec4f(mesh.centerFlags.xyz, 1.0)).xyz;
   let maxScale = max(length(inst.model[0].xyz), max(length(inst.model[1].xyz), length(inst.model[2].xyz)));
   let dist = length(frame.camPosTime.xyz - worldCenter);
-  if (mesh.lodStarts.w != ~0u && inst.info.y == ~0u && dist >= mesh.lodRadii.z * maxScale) {
+  let projFocalY = length(vec3f(frame.viewProj[0].y, frame.viewProj[1].y, frame.viewProj[2].y));
+  let lensScale = clamp(projFocalY / 2.42, 1.0, 1.42);
+  if (mesh.lodStarts.w != ~0u && inst.info.y == ~0u && dist >= mesh.lodRadii.z * maxScale * lensScale) {
     atomicAdd(&ctrlArgs[23], 1u);
     return;
   }
   let errThresholdPx = max(0.5, f32((frame.hizInfo.y >> 8u) & 255u) * 0.1);
-  let projFocalY = length(vec3f(frame.viewProj[0].y, frame.viewProj[1].y, frame.viewProj[2].y));
-  let pxPerMeter = (frame.screenParams.y * projFocalY * 0.5) / max(dist - mesh.lodRadii.w * maxScale, 0.25);
+  let pxPerMeter = (frame.screenParams.y * min(projFocalY, 1.75) * 0.5) / max(dist - mesh.lodRadii.w * maxScale, 0.25);
   var lod = 0u;
   if (mesh.lodCounts.w > 1u && mesh.lodRadii.x * maxScale * pxPerMeter < errThresholdPx) { lod = 1u; }
   if (mesh.lodCounts.w > 2u && mesh.lodRadii.y * maxScale * pxPerMeter < errThresholdPx) { lod = 2u; }
@@ -744,7 +779,9 @@ fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
   let omNv2 = omNv * omNv;
   let ccFresnel = clearcoat * (0.08 + 0.92 * omNv2 * omNv2);
   let baseCoatScale = 1.0 - ccFresnel * 0.50;
-  let nrmPacked = vec4f(encodeNormalOctY(N), select(roughness, 0.045, clearcoat > 0.05), ccFresnel);
+  let envW = envP[0].y * (1.0 - smoothstep(14.0, 60.0, distance(worldPos, envP[1].xyz)));
+  let envK = vec3f(envP[0].zw, envP[1].w);
+  let nrmPacked = vec4f(encodeNormalOctY(N), select(roughness, 0.045, clearcoat > 0.05), ccFresnel * (1.0 - envW));
   if (debugMode == 1u) { return ResolveMRT(vec4f(debugHashColor(pair.y * 19u + pair.x * 7u), 1.0), nrmPacked); }
   if (debugMode == 2u) { return ResolveMRT(vec4f(N * 0.5 + 0.5, 1.0), nrmPacked); }
   if (debugMode == 3u) { return ResolveMRT(vec4f(mix(albedo, array<vec3f, 3>(vec3f(1, 0.35, 0.2), vec3f(0.2, 0.9, 0.3), vec3f(0.2, 0.5, 1))[cascadeLayer], 0.45), 1.0), nrmPacked); }
@@ -776,11 +813,27 @@ fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
       }
     }
   }
-  let skyHemisphere = mix(vec3f(0.11, 0.12, 0.14), vec3f(0.32, 0.42, 0.58), N.y * 0.5 + 0.5);
+  var skyHemisphere = mix(vec3f(0.11, 0.12, 0.14), vec3f(0.32, 0.42, 0.58), N.y * 0.5 + 0.5);
+  if (envW > 0.0) {
+    skyHemisphere = mix(skyHemisphere, envAmb(envK, N) / max(frame.sunColorAmb.w, 0.05), envW);
+  }
   let F0 = mix(vec3f(0.04), albedo, metallic);
-  let fresnelAmb = F0 + (max(vec3f(1.0 - roughness), F0) - F0) * (omNv2 * omNv2 * omNv);
-  let reflSky = evalProceduralSky(reflect(-V, N));
-  let iblSpec = fresnelAmb * mix(reflSky, skyHemisphere, roughness * roughness) * (1.0 - roughness * 0.55) * baseCoatScale + reflSky * (ccFresnel * 0.55);
+  let fresnelAmb = F0 + (max(vec3f(1.0 - roughness), F0) - F0) * (omNv2 * omNv2 * omNv) * (1.0 - clearcoat * envW);
+  let envR = reflect(-V, N);
+  var reflSky = evalProceduralSky(envR);
+  let envA = 1.0 / max(frame.sunColorAmb.w, 0.05);
+  var ccEnv = vec3f(0.0);
+  if (envW > 0.0) {
+    if (roughness < 0.68 || clearcoat > 0.01) {
+      reflSky = mix(reflSky, envSpec(envK, worldPos, envR, sqrt(roughness) * 6.0) * envA, envW);
+    } else {
+      reflSky = mix(reflSky, skyHemisphere, envW);
+    }
+    if (clearcoat > 0.0) {
+      ccEnv = envSpec(envK, worldPos, envR, 0.0) * envA * clearcoat * envW * (0.045 + 0.955 * omNv2 * omNv2 * omNv);
+    }
+  }
+  let iblSpec = fresnelAmb * mix(reflSky, skyHemisphere, roughness * roughness) * (1.0 - roughness * 0.55) * baseCoatScale + mix(reflSky * (ccFresnel * 0.55), ccEnv, envW);
   radiance += ((vec3f(1.0) - fresnelAmb) * (1.0 - metallic) * albedo * skyHemisphere * baseCoatScale + iblSpec) * ao * frame.sunColorAmb.w + emissive;
   let fogT = select(clamp((viewDist - 135.0) / 400.0, 0.0, 0.85), 0.0, (modeFlags & 64u) != 0u);
   radiance = mix(radiance, evalProceduralSky(-V), fogT * fogT);

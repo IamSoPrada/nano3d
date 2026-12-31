@@ -295,9 +295,9 @@ export class PlayerVehicle {
       this.vx = nfx * vFwd + nrx * vLat;
       this.vz = nfz * vFwd + nrz * vLat;
 
-      // Crisp body pitch/roll weight transfer + gearshift kick!
-      const tgtPitch = clamp(-this.longG * 0.022 - this.shiftKick * 0.024, -0.075, 0.075);
-      const tgtRoll = clamp(this.latG * 0.028, -0.088, 0.088);
+      // Crisp body pitch/roll weight transfer + gearshift kick (tuned so arches stay flush over grounded wheels)
+      const tgtPitch = clamp(-this.longG * 0.012 - this.shiftKick * 0.010, -0.034, 0.034);
+      const tgtRoll = clamp(this.latG * 0.016, -0.042, 0.042);
       this.suspPitch += (tgtPitch - this.suspPitch) * Math.min(1, dt * 11.0);
       this.suspRoll += (tgtRoll - this.suspRoll) * Math.min(1, dt * 11.0);
       this.suspSquat += (0 - this.suspSquat) * Math.min(1, dt * 11.0);
@@ -520,6 +520,10 @@ export class PlayerVehicle {
       this._vTmp[1] = wo.y - this.suspSquat * 0.5 + this.wheelTravel[i];
       this._vTmp[2] = wo.z;
       rotateVecByQuat(this._vTmp, this._vTmp, q);
+      if (this.grounded) {
+        const g = getWorldSurface(this.x + this._vTmp[0], this.z + this._vTmp[2]).y + wo.y - by;
+        this._vTmp[1] = clamp(g, this._vTmp[1] - 0.2, this._vTmp[1] + 0.2);
+      }
       scene.setPosition(carIds.wheels[i], this.x + this._vTmp[0], by + this._vTmp[1], this.z + this._vTmp[2]);
 
       quatFromAxisAngle(this._qTmp, 0, 1, 0, wo.front ? this.steerAngle : 0);

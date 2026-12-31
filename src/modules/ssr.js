@@ -268,6 +268,9 @@ fn ssr_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
   let Nr = normalize(N + vec3f(j1 - 0.5, 0.0, j2 - 0.5) * spread);
   let R0 = reflect(-V, Nr);
   let isClearcoat = rough < 0.055;
+  if (isClearcoat && ssr.skyHorizon.w < 0.5) {
+    return vec4f(0.0);
+  }
   let isRoad = !isClearcoat && N.y > 0.85;
   let R = normalize(vec3f(R0.x, select(R0.y, max(R0.y, 0.014), isRoad), R0.z));
 
@@ -483,6 +486,7 @@ export class SSRPlugin {
     f.set(this.skyZenith, 32);
     f[35] = this.resolutionScale;
     f.set(this.skyHorizon, 36);
+    f[39] = this.allowDryClearcoat ? 1.0 : 0.0;
     f.set(this.skyGlow, 40);
     f[44] = rw; f[45] = rh; f[46] = histActW; f[47] = histActH;
     f[48] = halfMode ? Math.min(this.maxSteps, 14) : this.maxSteps;

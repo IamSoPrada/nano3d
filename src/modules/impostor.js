@@ -130,7 +130,8 @@ fn imp_cull_cs(@builtin(global_invocation_id) gid: vec3u) {
   let instScale = max(length(inst.model[0].xyz), max(length(inst.model[1].xyz), length(inst.model[2].xyz)));
   let rad = mm.lodErrRad.w * instScale;
   let dist = length(frame.camPosTime.xyz - wc);
-  if (dist < mm.lodErrRad.z * instScale) { return; }
+  let lensScale = clamp(length(vec3f(frame.viewProj[0].y, frame.viewProj[1].y, frame.viewProj[2].y)) / 2.42, 1.0, 1.42);
+  if (dist < mm.lodErrRad.z * instScale * lensScale) { return; }
 
   for (var i = 0u; i < 6u; i++) {
     let pl = frame.frustumPlanes[i];

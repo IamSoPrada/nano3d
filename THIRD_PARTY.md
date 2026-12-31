@@ -26,7 +26,7 @@ The showcase racing demo under [`examples/open-world-racing/`](./examples/open-w
 
 | Asset / Pack | Source | License |
 |---|---|---|
-| Terrain, highway, concrete, sand, grass, gravel, cliff, rock, and architectural facade PBR sets (`asphalt_track`, `concrete_pavement_02`, `coast_sand_03`, `aerial_grass_rock`, `cliff_side`, `rock_face`, `bark_brown_02`, `concrete_tile_facade`, `large_sandstone_blocks_01`, `brick_wall_001`, `beige_wall_001`, `metal_plate_02`, `oak_wood_planks`, etc.) | [Poly Haven](https://polyhaven.com/) | [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/) |
+| Terrain, highway, macro-scanned asphalt (`scan_alb/nor/arm`), concrete, sand, grass, gravel, cliff, rock, and architectural facade PBR sets (`asphalt_track`, `concrete_pavement_02`, `coast_sand_03`, `aerial_grass_rock`, `cliff_side`, `rock_face`, `bark_brown_02`, `concrete_tile_facade`, `large_sandstone_blocks_01`, `brick_wall_001`, `beige_wall_001`, `metal_plate_02`, `oak_wood_planks`, etc.) | [Poly Haven](https://polyhaven.com/) / [ambientCG](https://ambientcg.com/) | [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/) |
 | Botanical tree geometry & bark/foliage maps (`botanical_trees.n3d`) | `@dgreenheck/ez-tree` & [ambientCG](https://ambientcg.com/) | MIT (`ez-tree`) / [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) (textures) |
 
 ---

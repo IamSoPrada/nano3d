@@ -291,6 +291,7 @@ export interface Nano3DPlugin {
   onResize?(renderW: number, renderH: number, width: number, height: number): void;
   onMegaRebuilt?(): void;
   onTextureArrayRebuilt?(): void;
+  onEnvironmentRebuilt?(): void;
   onMeshUnloaded?(meshId: number): void;
   onBeforeRender?(scene: SceneSoA, camera: Camera, elapsedSec: number, dt: number): void;
   updateCascades?(camera: Camera, sx: number, sy: number, sz: number, matrices: Float32Array[], splits: Float32Array): void;
@@ -423,6 +424,7 @@ export declare class WebGPURenderer {
   attachPlugin(plugin: Nano3DPlugin): void;
   setShadowTextureArray(tex: GPUTexture, cascadeCount: number): void;
   setClusterLightBuffer(buf: GPUBuffer | null): void;
+  setEnvironmentProbes(cubeArrayTex: GPUTexture | null, envUbo: GPUBuffer | null): void;
   setTextureArray(tex: GPUTexture, format: string, dxt5nm?: boolean): void;
   setRenderScale(scale: number): void;
   resize(width: number, height: number): void;

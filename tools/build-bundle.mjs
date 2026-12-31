@@ -17,7 +17,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST_DIR = path.join(ROOT, 'dist');
 
 /** KB gzip. `budget` is the approved size, raised together with the feature that needs it. `ceiling` keeps both bundles below the smallest three.js scene (133 KB). */
-export const SIZE_LIMITS = { core: { budget: 29, ceiling: 75 }, modern: { budget: 73, ceiling: 130 } };
+export const SIZE_LIMITS = { core: { budget: 29, ceiling: 75 }, modern: { budget: 74, ceiling: 130 } };
 
 /** Returns one message per bundle that is too big. */
 export function sizeErrors(sizes, limits = SIZE_LIMITS) {
@@ -35,7 +35,7 @@ const WGSL_RESERVED = new Set([
   'bool', 'i32', 'u32', 'f32', 'f16', 'vec2f', 'vec3f', 'vec4f', 'vec2u', 'vec3u', 'vec4u', 'vec2i', 'vec3i', 'vec4i',
   'vec2', 'vec3', 'vec4', 'mat2x2f', 'mat3x3f', 'mat4x4f', 'mat2x2', 'mat3x3', 'mat4x4', 'array', 'atomic', 'ptr',
   'sampler', 'sampler_comparison', 'texture_2d', 'texture_2d_array', 'texture_3d', 'texture_depth_2d', 'texture_depth_2d_array',
-  'texture_storage_2d', 'texture_storage_3d', 'texture_cube', 'uniform', 'storage', 'workgroup', 'private', 'function',
+  'texture_storage_2d', 'texture_storage_3d', 'texture_cube', 'texture_cube_array', 'uniform', 'storage', 'workgroup', 'private', 'function',
   'read', 'write', 'read_write', 'r32float', 'r32uint', 'r8unorm', 'rg16float', 'rgba8unorm', 'rgba16float', 'bgra8unorm',
   'group', 'binding', 'compute', 'workgroup_size', 'vertex', 'fragment', 'builtin', 'location', 'interpolate',
   'position', 'global_invocation_id', 'local_invocation_id', 'local_invocation_index', 'workgroup_id', 'num_workgroups',

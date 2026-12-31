@@ -308,6 +308,7 @@ fn loadHdrNeighbor(ic: vec2i, rMax: vec2i, aoMul: f32) -> vec3f {
 struct ResolveSample {
   rgb: vec3f,
   vel: vec2f,
+  aoMul: f32,
   noBlur: bool,
 }
 
@@ -327,11 +328,11 @@ fn resolvePixelInfo(outUV: vec2f) -> ResolveSample {
   let c11 = rawCenter * aoMul;
 
   if (taa.jitter.z > 0.5 || maxHistAlpha <= 0.01) {
-    return ResolveSample(c11, bestVel, noBlur);
+    return ResolveSample(c11, bestVel, aoMul, noBlur);
   }
   let histUV = outUV - taaVel;
   if (histUV.x < 0.0 || histUV.x > 1.0 || histUV.y < 0.0 || histUV.y > 1.0) {
-    return ResolveSample(c11, bestVel, noBlur);
+    return ResolveSample(c11, bestVel, aoMul, noBlur);
   }
 
   // Discrete 3x3 input-texel neighborhood in Karis-weighted YCoCg (single AO evaluation + L1-cached integer loads)
@@ -373,8 +374,10 @@ fn resolvePixelInfo(outUV: vec2f) -> ResolveSample {
   let motionBoost = clamp(velPx * 0.004, 0.0, 0.10);
   let currW = clamp(mix((baseCurrW + motionBoost) * 0.50, (baseCurrW + motionBoost) * 1.35, upscaleW), 0.03, 1.0);
 
-  return ResolveSample(fromKarisYCoCg(mix(histY, y11, currW)), bestVel, noBlur);
+  return ResolveSample(fromKarisYCoCg(mix(histY, y11, currW)), bestVel, resAo(aoMul), noBlur);
 }
+
+fn resAo(a: f32) -> f32 { return a; }
 
 @fragment
 fn taa_fs(inp: VOut) -> @location(0) vec4f {
@@ -396,14 +399,26 @@ fn taa_display_fs(inp: VOut) -> MRTOut {
       var wSum = 1.0;
       let rMax = vec2i(taa.dims.xy) - vec2i(1);
       let basePrevUv = inp.uv - select(res.vel, vec2f(0.0), taa.cnts.z != 0u);
+      let nowK = smoothstep(5.0, 16.0, length(res.vel * taa.dims.zw));
+      let hAll = vec2f(textureDimensions(hdrTex));
+      let aoB = res.aoMul;
+      let taps = select(5, 8, bPx > 14.0);
+      let invTaps = 1.0 / f32(taps);
       for (var i = 0; i < 8; i++) {
-        let t = (f32(i) + 0.5 + j) * 0.125 - 0.5;
+        if (i >= taps) { break; }
+        let t = (f32(i) + 0.5 + j) * invTaps - 0.5;
         let pUv = basePrevUv + blurVec * t;
-        if (pUv.x <= 0.001 || pUv.x >= 0.999 || pUv.y <= 0.001 || pUv.y >= 0.999) { continue; }
-        let cUv = clamp(inp.uv + blurVec * t, vec2f(0.0), vec2f(1.0));
-        let sv = textureLoad(velTex, clamp(vec2i(cUv * taa.dims.xy), vec2i(0), rMax), 0);
+        let qUv = inp.uv + blurVec * t;
+        let useNow = (nowK > fract(f32(i) * 0.618034 + j + 0.5)) || pUv.x <= 0.001 || pUv.x >= 0.999 || pUv.y <= 0.001 || pUv.y >= 0.999;
+        let sUv = select(pUv, qUv, useNow);
+        if (sUv.x <= 0.001 || sUv.x >= 0.999 || sUv.y <= 0.001 || sUv.y >= 0.999) { continue; }
+        let sv = textureLoad(velTex, clamp(vec2i(sUv * taa.dims.xy), vec2i(0), rMax), 0);
         if (sv.z < 0.0) { continue; }
-        acc += max(textureSampleLevel(prevHist, linSamp, pUv, 0.0).rgb, vec3f(0.0));
+        if (useNow) {
+          acc += max(textureSampleLevel(hdrTex, linSamp, toVpUv(sUv + taa.jitter.xy, taa.dims.xy, hAll), 0.0).rgb, vec3f(0.0)) * aoB;
+        } else {
+          acc += max(textureSampleLevel(prevHist, linSamp, pUv, 0.0).rgb, vec3f(0.0));
+        }
         wSum += 1.0;
       }
       dispHdr = acc / wSum;

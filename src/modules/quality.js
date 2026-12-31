@@ -115,6 +115,10 @@ export class QualityPlugin {
     this._resetWindow();
     this._probe = null;
     this._capFps = 0;
+    if (!this.adaptiveDRS && this.degradeLevel !== 0) {
+      this.degradeLevel = 0;
+      this._applyQualityTier();
+    }
   }
 
   setTargetFps(fps) {
