@@ -17,6 +17,7 @@ All notable changes to **Nano3D** (`@iamsopradayou/nano3d`) are documented in th
 
 ### Fixed
 - **Freeze on the First Throttle Press (`examples/open-world-racing/audio-engine.js`):** Engine sounds were marked as loaded before they had been decoded. Decoding now runs once and is guarded against re-entry.
+- **Bridge Stay Cables (`examples/open-world-racing/build-assets.mjs`, `examples/open-world-racing/assets/horizon_world.n3d`):** The cables of the coastal bridge towers were built from upright bars and looked like planks hanging in the air. Each cable is now one slanted bar from the tower to a concrete anchor block in the ground.
 
 ## [1.2.0] - 2026-12-31
 

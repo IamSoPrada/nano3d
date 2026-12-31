@@ -355,6 +355,29 @@ GeoBuilder.prototype.addCylinder = function addCylinder(cx, cy, cz, rBot, rTop, 
   }
 };
 
+/** Round bar between two points in any direction (stay cables, braces), open at both ends. */
+GeoBuilder.prototype.addRod = function addRod(a, b, radius, segs = 6) {
+  const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+  const len = Math.hypot(d[0], d[1], d[2]);
+  for (let k = 0; k < 3; k++) d[k] /= len;
+  const ref = Math.abs(d[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const u = [d[1] * ref[2] - d[2] * ref[1], d[2] * ref[0] - d[0] * ref[2], d[0] * ref[1] - d[1] * ref[0]];
+  const uLen = Math.hypot(u[0], u[1], u[2]);
+  for (let k = 0; k < 3; k++) u[k] /= uLen;
+  const w = [d[1] * u[2] - d[2] * u[1], d[2] * u[0] - d[0] * u[2], d[0] * u[1] - d[1] * u[0]];
+  const start = this.pos.length / 3;
+  for (let i = 0; i <= segs; i++) {
+    const ang = (i / segs) * Math.PI * 2, c = Math.cos(ang) * radius, s = Math.sin(ang) * radius;
+    const o = [u[0] * c + w[0] * s, u[1] * c + w[1] * s, u[2] * c + w[2] * s];
+    this.v(a[0] + o[0], a[1] + o[1], a[2] + o[2], i / segs, 0);
+    this.v(b[0] + o[0], b[1] + o[1], b[2] + o[2], i / segs, len * 0.25);
+  }
+  for (let i = 0; i < segs; i++) {
+    const o = start + i * 2;
+    this.idx.push(o, o + 2, o + 3, o, o + 3, o + 1);
+  }
+};
+
 /**
  * 1. Realistic Galvanized Steel Space-Frame Highway Overhead Guide-Sign Gantry (`neon_arch`).
  */
@@ -455,14 +478,11 @@ function buildCoastalBridgePylon() {
   for (const side of [-1, 1]) {
     const px = side * (span * 0.5);
     for (const [yTop, zBot] of [[39.5, 22], [35.0, 15], [30.5, 9], [39.5, -22], [35.0, -15], [30.5, -9]]) {
-      const steps = 6;
-      for (let s = 0; s < steps; s++) {
-        const t = (s + 0.5) / steps;
-        const cy = yTop * (1 - t) + 1.2 * t;
-        const cz = zBot * t;
-        const segL = Math.hypot(yTop - 1.2, zBot) / steps;
-        steel.addBox(px, cy, cz, 0.13, segL * 0.92, 0.13, 0.5);
-      }
+      // The ground beside the road is up to 1.1 m above or below the tower base, so the cable and its
+      // concrete anchor block both reach below the lowest of these heights
+      const yFoot = -1.4;
+      steel.addRod([px, yTop, 0], [px, yFoot, zBot], 0.075, 6);
+      concrete.addBox(px, 0.05, zBot * (yTop - 0.6) / (yTop - yFoot), 0.9, 2.9, 1.3, 0.28);
     }
     // Subtle warm architectural uplight grazing wash + FAA aviation red dual beacons at tower summit
     lamp.addBox(px, 12.0, 1.56, 0.95, 0.14, 0.14, 1.0);

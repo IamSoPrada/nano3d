@@ -185,8 +185,8 @@ A playable **1.36 km × 1.36 km seamless open-world 3D racing game** built 100% 
       <br /><sub><b>Sunset Rain Downtown:</b> Unified Layer-0 sky & 40 box-projected road cubemaps, tile-culled wet-asphalt SSR, quarter-res volumetric sun shafts & 3D clouds, and 16-phase Halton TSR + 8-tap motion blur.</sub>
     </td>
     <td width="50%">
-      <img src="./docs/images/horizon-neon-night.jpg" alt="Nano Horizon — Neon Night Froxel Clustered Lights & Wet Puddles" />
-      <br /><sub><b>Neon Night Boulevard:</b> 200+ froxel-clustered streetlamps, neon gantry arches, and dynamic traffic headlights/taillights reflected in wet puddles at <b>12.90 ms GPU (60 FPS)</b> / <b>6.23 ms (160 FPS in 120 Hz mode)</b>.</sub>
+      <img src="./docs/images/horizon-neon-night.jpg" alt="Nano Horizon — Rainy Night Downtown, Froxel Clustered Lights & Wet Road" />
+      <br /><sub><b>Rainy Night Downtown:</b> 200+ froxel-clustered streetlamps, lit shop windows under cloth awnings, and dynamic traffic headlights/taillights reflected in the wet road at <b>14.23 ms GPU (60 FPS)</b> / <b>7.16 ms (140 FPS in 120 Hz mode)</b>.</sub>
     </td>
   </tr>
   <tr>
@@ -201,7 +201,7 @@ A playable **1.36 km × 1.36 km seamless open-world 3D racing game** built 100% 
   </tr>
   <tr>
     <td width="50%">
-      <img src="./docs/images/horizon-coast.jpg" alt="Nano Horizon — Coastal Highway, Gerstner Ocean & Telephoto Chase Rig" />
+      <img src="./docs/images/horizon-coast.jpg" alt="Nano Horizon — Coastal Highway, Cable-Stayed Bridge Towers & Telephoto Chase Rig" />
       <br /><sub><b>Golden Coast & Gerstner Ocean:</b> 39°–51° telephoto chase camera, early-Z depth-refracted ocean reading unified Layer-0 sky, and seamless 8×8 Hemi-Octahedral palm/cliff impostors.</sub>
     </td>
     <td width="50%">
@@ -215,9 +215,11 @@ A playable **1.36 km × 1.36 km seamless open-world 3D racing game** built 100% 
 
 | Heavy Biome / Weather Gate | **60 FPS Mode** *(1600×900 → 3200×1800 TSR, gate ≤ 15.0 ms)* | **120 FPS Mode** *(963×542 → 2240×1260 TSR, 1 CSM/frame, gate ≤ 7.5 ms)* | **6 s VSync Drive** *(p99 ≤ 17.5 ms, late ≤ 0.5%)* | **Main-Thread CPU p99** |
 |---|---:|---:|---:|---:|
-| **Downtown Sunset Rain (`city_rain`)** | **13.01 ms** *(77 FPS headroom)* | **6.52 ms** *(153 FPS)* | **60.0 FPS · 0 / 361 late** *(3/3 PASS)* | **1.1 ms** |
-| **Downtown Neon Night Rain (`city_night`)** | **12.90 ms** *(78 FPS headroom)* | **6.23 ms** *(160 FPS)* | **60.0 FPS · 0 / 361 late** *(3/3 PASS)* | **1.1 ms** |
-| **Alpine Forest Dynamic Weather (`alpine`)** | **14.70 ms** *(68 FPS headroom)* | **7.43 ms** *(135 FPS)* | **60.0 FPS · 0 / 361 late** *(3/3 PASS)* | **1.1 ms** |
+| **Downtown Sunset Rain (`city_rain`)** | **14.07 ms** *(71 FPS headroom)* | **6.78 ms** *(147 FPS)* | **60.0 FPS · 0 / 361 late** *(3/3 PASS)* | **3.3 ms** |
+| **Downtown Night Rain (`city_night`)** | **14.23 ms** *(70 FPS headroom)* | **7.16 ms** *(140 FPS)* | **59.7–60.0 FPS · 0–2 / 361 late** *(2/3 PASS)* | **3.5 ms** |
+| **Alpine Forest Dynamic Weather (`alpine`)** | **13.42 ms** *(75 FPS headroom)* | **6.79 ms** *(147 FPS)* | **60.0 FPS · 0 / 361 late** *(2/2 PASS)* | **2.9 ms** |
+
+Measured on 2026-12-31. Each cell shows the slowest result of its runs. Two of three drives must pass; one alpine drive was not measured. Alpine was measured on its own: at the end of a 2.5-minute run through all three scenes it rose to 15.27 ms / 7.62 ms and missed the gates.
 
 ```bash
 npm run racing   # Launches Nano Horizon at http://127.0.0.1:4173/racing
