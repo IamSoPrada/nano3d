@@ -93,6 +93,8 @@ export class QualityPlugin {
 
   _applyFastModeToPlugin(p, enabled) {
     if (!p || p === this) return;
+    // A plugin whose fast mode is measured as indistinguishable at native resolution keeps it on in 'ultra' too
+    if (p.fastAtNativeRes && this.resolvedPreset === 'ultra') enabled = true;
     if (typeof p.setFastMode === 'function') {
       p.setFastMode(enabled);
     } else if ('fastMode' in p) {

@@ -305,7 +305,7 @@ fn evalImpostorPixel(inp: ImpOut) -> vec4f {
   var col: vec3f;
   if (envP[0].x > 0.5) {
     let sh = sampleCsmShadow(inp.worldPos, N, L, dist, inp.pos.xy, 3);
-    col = evalGgxBrdf(N, V, L, albLin, 0.85, 0.0) * frame.sunColorAmb.rgb * frame.sunDirInt.w * sh;
+    col = (evalGgxBrdf(N, V, L, albLin, 0.85, 0.0) + evalFoliageTransmission(N, V, L, albLin)) * frame.sunColorAmb.rgb * frame.sunDirInt.w * sh;
     col += evalDirectLocalLights(inp.worldPos, N, V, albLin, 0.85, 0.0, 1.0, inp.pos.xy, 8u);
     col += evalUnifiedIbl(inp.worldPos, N, V, albLin, 0.85, 0.0, 1.0, 0.0, 0.0).rgb + albLin * emBoost;
   } else {

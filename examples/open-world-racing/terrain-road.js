@@ -1143,21 +1143,22 @@ export class TerrainRoadPlugin {
         depthStoreOp: 'store',
       },
     });
-    // 1. Seamless 6-Layer Multi-Biome Splat Terrain
-    rp.setPipeline(useNrm ? this.pTerrHdrNrm : (hdr ? this.pTerrHdr : this.pTerrSdr));
-    rp.setBindGroup(0, useNrm ? this.bgTerrHdrNrm : (hdr ? this.bgTerrHdr : this.bgTerrSdr));
-    rp.setBindGroup(1, useNrm ? this.bgTerrEnvHdrNrm : (hdr ? this.bgTerrEnvHdr : this.bgTerrEnvSdr));
-    rp.setVertexBuffer(0, this.tVBuf);
-    rp.setIndexBuffer(this.tIBuf, 'uint32');
-    rp.drawIndexed(this.tIdxCount);
-
-    // 2. Crowned 1024^2 Weather-Wet Highway Asphalt, Sidewalks, Sloped Gravel Shoulders & Studs
+    // Road first: its depth then rejects the terrain fragments under the asphalt before they are shaded
+    // 1. Crowned 1024^2 Weather-Wet Highway Asphalt, Sidewalks, Sloped Gravel Shoulders & Studs
     rp.setPipeline(useNrm ? this.pRoadHdrNrm : (hdr ? this.pRoadHdr : this.pRoadSdr));
     rp.setBindGroup(0, useNrm ? this.bgRoadHdrNrm : (hdr ? this.bgRoadHdr : this.bgRoadSdr));
     rp.setBindGroup(1, useNrm ? this.bgRoadEnvHdrNrm : (hdr ? this.bgRoadEnvHdr : this.bgRoadEnvSdr));
     rp.setVertexBuffer(0, this.rVBuf);
     rp.setIndexBuffer(this.rIBuf, 'uint32');
     rp.drawIndexed(this.rIdxCount);
+
+    // 2. Seamless 6-Layer Multi-Biome Splat Terrain
+    rp.setPipeline(useNrm ? this.pTerrHdrNrm : (hdr ? this.pTerrHdr : this.pTerrSdr));
+    rp.setBindGroup(0, useNrm ? this.bgTerrHdrNrm : (hdr ? this.bgTerrHdr : this.bgTerrSdr));
+    rp.setBindGroup(1, useNrm ? this.bgTerrEnvHdrNrm : (hdr ? this.bgTerrEnvHdr : this.bgTerrEnvSdr));
+    rp.setVertexBuffer(0, this.tVBuf);
+    rp.setIndexBuffer(this.tIBuf, 'uint32');
+    rp.drawIndexed(this.tIdxCount);
     rp.end();
   }
 

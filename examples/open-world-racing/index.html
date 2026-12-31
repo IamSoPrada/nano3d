@@ -248,8 +248,16 @@
         </label>
 
         <label class="race-setting-row" for="optBloom">
-          <span>HDR Dual-Kawase Bloom + AgX</span>
+          <span>HDR Dual-Kawase Bloom</span>
           <input id="optBloom" type="checkbox" checked class="race-check" />
+        </label>
+
+        <label class="race-setting-row" for="optTonemap">
+          <span>Тональная компрессия</span>
+          <select id="optTonemap" class="race-select">
+            <option value="agx" selected>AgX (мягкие блики)</option>
+            <option value="aces">ACES (кино-контраст)</option>
+          </select>
         </label>
 
         <label class="race-setting-row" for="optGTAO">

@@ -130,7 +130,7 @@ const QUALITY_PRESETS = {
   auto:        { label: 'Авто',   banner: 'Качество: Авто',               desc: '1600×900 TAA/TSR · SSR · Объёмный туман и облака · 60 FPS лестница' },
   performance: { label: 'Произв.', banner: 'Качество: Производительность', desc: 'До 1280×720 · TAA + кластерный свет · без SSR, объёма и смаза' },
   balanced:    { label: 'Баланс', banner: 'Качество: Баланс',             desc: '1600×900 TAA/TSR · все эффекты (бюджетные шаги) · 60 FPS' },
-  ultra:       { label: 'Ультра', banner: 'Качество: Ультра',             desc: '100% нативное разрешение · полные шаги SSR (36), облаков (36+4) и GI' },
+  ultra:       { label: 'Ультра', banner: 'Качество: Ультра',             desc: '100% нативное разрешение · полные шаги SSR (36) и облаков (36+4) · GI на сетке 1/4' },
 };
 const BEST_LAP_KEY = 'nano_horizon_best_lap_s';
 const QUALITY_PRESET_KEY = 'nano_horizon_quality_preset';
@@ -458,7 +458,7 @@ async function main() {
   const taaPlugin = await engine.use(new TAAPlugin({ historyWeight: 0.92, motionBlur: 0.65 }));
   const postfx = await engine.use(new PostFXPlugin({
     gtao: true, contactShadows: true, bloom: true, bloomThreshold: 1.08, bloomIntensity: 0.34,
-    tonemap: 'agx', fxaa: true, fastMode: qualityPlugin.fastMode,
+    tonemap: new URLSearchParams(location.search).get('tonemap') === 'aces' ? 'aces' : 'agx', fxaa: true, fastMode: qualityPlugin.fastMode,
   }));
   const inspector = await engine.use(new InspectorPlugin({ open: false, hotkey: 'F1' }));
   // Sync all plugins to initial preset tier immediately before the first frame
@@ -1065,6 +1065,10 @@ async function main() {
 
   $('optGI').addEventListener('change', (e) => { giPlugin.enabled = e.target.checked; });
   $('optBloom').addEventListener('change', (e) => { postfx.bloom = e.target.checked; });
+  if ($('optTonemap')) {
+    $('optTonemap').value = postfx.tonemap === 1 ? 'aces' : 'agx';
+    $('optTonemap').addEventListener('change', (e) => { postfx.tonemap = e.target.value === 'aces' ? 1 : 0; });
+  }
   $('optGTAO').addEventListener('change', (e) => { postfx.gtao = e.target.checked; postfx.contactShadows = e.target.checked; });
   $('optGrass')?.addEventListener('change', (e) => { grassField.enabled = e.target.checked; });
   $('optWeather')?.addEventListener('change', (e) => { setWeather(e.target.value, { instant: false, notify: true }); });

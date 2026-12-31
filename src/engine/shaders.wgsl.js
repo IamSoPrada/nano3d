@@ -169,6 +169,17 @@ fn evalGgxBrdf(N: vec3f, V: vec3f, L: vec3f, albedo: vec3f, roughness: f32, meta
   return ((vec3f(1.0) - F) * (1.0 - metallic) * albedo * 0.31830988 + (D * G * F) / max(4.0 * nDotV * nDotL, 0.001)) * nDotL;
 }
 
+// Thin-leaf sun transmission: green, sunlit-from-behind needles and leaves glow warm instead of going flat dark.
+// Gated by the albedo's green dominance, so bark, grilles and dark cutouts get nothing.
+fn evalFoliageTransmission(N: vec3f, V: vec3f, L: vec3f, albedo: vec3f) -> vec3f {
+  let leaf = clamp((albedo.g - max(albedo.r, albedo.b)) / max(albedo.g, 1e-3) * 3.0, 0.0, 1.0);
+  if (leaf <= 0.0) { return vec3f(0.0); }
+  let back = max(dot(-V, L), 0.0);
+  let back2 = back * back;
+  let thru = max(dot(-N, L), 0.0);
+  return albedo * vec3f(1.2, 1.4, 0.55) * (leaf * (back2 * back2 * 1.1 + thru * 0.45) * 0.31830988);
+}
+
 fn evalClearcoatSpec(N: vec3f, V: vec3f, L: vec3f) -> f32 {
   let nl = max(dot(N, L), 0.0);
   if (nl <= 0.0) { return 0.0; }
@@ -921,12 +932,39 @@ fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
   let p1 = physVerts[c1.x];
   let p2 = physVerts[c2.x];
   let skinOff = inst.info.y;
-  let skinM0 = evalSkinMatrix(p0, skinOff);
-  let skinM1 = evalSkinMatrix(p1, skinOff);
-  let skinM2 = evalSkinMatrix(p2, skinOff);
-  let w0 = (inst.model * (skinM0 * vec4f(p0.x, p0.y, p0.z, 1.0))).xyz;
-  let w1 = (inst.model * (skinM1 * vec4f(p1.x, p1.y, p1.z, 1.0))).xyz;
-  let w2 = (inst.model * (skinM2 * vec4f(p2.x, p2.y, p2.z, 1.0))).xyz;
+  let vn0 = decodeOctNormal(c0.y);
+  let vn1 = decodeOctNormal(c1.y);
+  let vn2 = decodeOctNormal(c2.y);
+  let tan0 = decodeTangent(vn0, c0.y);
+  let tan1 = decodeTangent(vn1, c1.y);
+  let tan2 = decodeTangent(vn2, c2.y);
+  var lp0 = vec3f(p0.x, p0.y, p0.z);
+  var lp1 = vec3f(p1.x, p1.y, p1.z);
+  var lp2 = vec3f(p2.x, p2.y, p2.z);
+  var ln0 = vn0;
+  var ln1 = vn1;
+  var ln2 = vn2;
+  var lt0 = tan0.xyz;
+  var lt1 = tan1.xyz;
+  var lt2 = tan2.xyz;
+  // Static meshes skip the three bone blends and nine 4x4 products (identity skin gives the same bits)
+  if (skinOff != ~0u) {
+    let skinM0 = evalSkinMatrix(p0, skinOff);
+    let skinM1 = evalSkinMatrix(p1, skinOff);
+    let skinM2 = evalSkinMatrix(p2, skinOff);
+    lp0 = (skinM0 * vec4f(lp0, 1.0)).xyz;
+    lp1 = (skinM1 * vec4f(lp1, 1.0)).xyz;
+    lp2 = (skinM2 * vec4f(lp2, 1.0)).xyz;
+    ln0 = (skinM0 * vec4f(ln0, 0.0)).xyz;
+    ln1 = (skinM1 * vec4f(ln1, 0.0)).xyz;
+    ln2 = (skinM2 * vec4f(ln2, 0.0)).xyz;
+    lt0 = (skinM0 * vec4f(lt0, 0.0)).xyz;
+    lt1 = (skinM1 * vec4f(lt1, 0.0)).xyz;
+    lt2 = (skinM2 * vec4f(lt2, 0.0)).xyz;
+  }
+  let w0 = (inst.model * vec4f(lp0, 1.0)).xyz;
+  let w1 = (inst.model * vec4f(lp1, 1.0)).xyz;
+  let w2 = (inst.model * vec4f(lp2, 1.0)).xyz;
   let clip0 = frame.viewProj * vec4f(w0, 1.0);
   let clip1 = frame.viewProj * vec4f(w1, 1.0);
   let clip2 = frame.viewProj * vec4f(w2, 1.0);
@@ -955,14 +993,8 @@ fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
   let ddxUv = perspInterpUv(lam1 + edge1.y * stepX, lam2 - edge0.y * stepX, invW0, invW1, invW2, uv0, uv1, uv2) - uv;
   let ddyUv = perspInterpUv(lam1 + edge1.x * stepY, lam2 - edge0.x * stepY, invW0, invW1, invW2, uv0, uv1, uv2) - uv;
   let worldPos = w0 * bary0 + w1 * bary1 + w2 * bary2;
-  let vn0 = decodeOctNormal(c0.y);
-  let vn1 = decodeOctNormal(c1.y);
-  let vn2 = decodeOctNormal(c2.y);
-  var N = normalize(normalMat * ((skinM0 * vec4f(vn0, 0.0)).xyz * bary0 + (skinM1 * vec4f(vn1, 0.0)).xyz * bary1 + (skinM2 * vec4f(vn2, 0.0)).xyz * bary2));
-  let tan0 = decodeTangent(vn0, c0.y);
-  let tan1 = decodeTangent(vn1, c1.y);
-  let tan2 = decodeTangent(vn2, c2.y);
-  var T = normalize((inst.model * vec4f((skinM0 * vec4f(tan0.xyz, 0.0)).xyz * bary0 + (skinM1 * vec4f(tan1.xyz, 0.0)).xyz * bary1 + (skinM2 * vec4f(tan2.xyz, 0.0)).xyz * bary2, 0.0)).xyz);
+  var N = normalize(normalMat * (ln0 * bary0 + ln1 * bary1 + ln2 * bary2));
+  var T = normalize((inst.model * vec4f(lt0 * bary0 + lt1 * bary1 + lt2 * bary2, 0.0)).xyz);
   T = normalize(T - N * dot(N, T));
   let B = cross(N, T) * (tan0.w * detSign);
   let mat = materials.items[min(select(inst.info.z, bitcast<u32>(cl.aabbMaxMat.w), inst.info.z == ~0u), 127u)];
@@ -1004,7 +1036,13 @@ fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
   let L = normalize(frame.sunDirInt.xyz);
   var sunBrdf = evalGgxBrdf(N, V, L, albedo, roughness, metallic) * baseCoatScale;
   if (clearcoat > 0.01) { sunBrdf += vec3f(clearcoat * evalClearcoatSpec(N, V, L)); }
-  var radiance = sunBrdf * frame.sunColorAmb.rgb * frame.sunDirInt.w * sampleCsmShadow(worldPos, N, L, viewDist, fragCoord.xy, 8);
+  // Alpha-tested double-sided dielectrics (leaves, needles) also pass sunlight through
+  if ((mat.texLayers.w & 7) == 5 && metallic < 0.2) { sunBrdf += evalFoliageTransmission(N, V, L, albedo); }
+  // Surfaces facing away from the sun get zero sun: skip the 8 shadow taps there
+  var radiance = vec3f(0.0);
+  if (any(sunBrdf > vec3f(0.0))) {
+    radiance = sunBrdf * (frame.sunColorAmb.rgb * frame.sunDirInt.w * sampleCsmShadow(worldPos, N, L, viewDist, fragCoord.xy, 8));
+  }
   radiance += evalDirectLocalLights(worldPos, N, V, albedo, roughness, metallic, baseCoatScale, fragCoord.xy, 64u);
   radiance += iblOut.rgb + emissive;
   let fogT = select(clamp((viewDist - 135.0) / 400.0, 0.0, 0.85), 0.0, (modeFlags & 64u) != 0u);
