@@ -7,12 +7,12 @@
   "brotli_kb": 27.34,
   "wasm_bytes": 0,
   "modern_pack": {
-    "minified_bytes": 282734,
-    "minified_kb": 276.11,
-    "gzip_bytes": 94100,
+    "minified_bytes": 282726,
+    "minified_kb": 276.1,
+    "gzip_bytes": 94099,
     "gzip_kb": 91.89,
-    "brotli_bytes": 77553,
-    "brotli_kb": 75.74
+    "brotli_bytes": 77502,
+    "brotli_kb": 75.69
   },
   "inspector_devtools": {
     "minified_bytes": 18917,
@@ -61,7 +61,7 @@
     },
     "quality": {
       "gzip_kb": 2.48,
-      "brotli_kb": 2.31
+      "brotli_kb": 2.32
     },
     "taa": {
       "gzip_kb": 6.39,

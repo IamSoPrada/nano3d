@@ -520,7 +520,11 @@ try {
     mockEngine.plugins.push(qp);
     await qp.init(mockEngine);
     assert.equal(qp.isHiDPI, true, '2880x1800 Retina canvas must detect isHiDPI=true');
-    assert.equal(mockRenderer.renderScale, 0.53, 'Auto HiDPI balanced preset on 2880x1800 must target ~1600x900 pixels (0.53)');
+    assert.equal(mockRenderer.renderScale, 0.53, 'Auto HiDPI preset on 2880x1800 must target ~1600x900 pixels (0.53)');
+    assert.equal(qp.resolvedPreset, 'high', "'auto' must resolve to 'high'");
+    assert.equal(mockGI.fast, false, "'auto' must run the effects in full");
+    qp.setPreset('balanced');
+    assert.equal(mockRenderer.renderScale, 0.53, "'balanced' must keep the pixels of 'auto'");
     assert.equal(mockGI.fast, true, 'QualityPlugin must broadcast fastMode=true to existing plugins');
 
     // Late-attached plugin should also receive fastMode on next frame

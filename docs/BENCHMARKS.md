@@ -19,7 +19,7 @@ Every number in this report is measured directly by automated test scripts in th
 | Target | Minified | Gzip | Brotli | WASM | Ratio vs Three.js WebGPU+GLTF (gz) |
 |---|---:|---:|---:|---:|---:|
 | **Nano3D Core (`dist/nano3d.min.js`)** | 80.43 KB | **31.00 KB** | **27.34 KB** | **0 B** | **10.41× smaller** |
-| **Nano3D Full Modern Pack (`dist/nano3d-modern.min.js`, all 15 modules)** | 276.11 KB | **91.89 KB** | **75.74 KB** | **0 B** | **3.51× smaller** |
+| **Nano3D Full Modern Pack (`dist/nano3d-modern.min.js`, all 15 modules)** | 276.10 KB | **91.89 KB** | **75.69 KB** | **0 B** | **3.51× smaller** |
 | **Nano3D DevTools Inspector (`dist/nano3d-inspector.min.js`, dev-only)** | 18.47 KB | **6.56 KB** | **5.78 KB** | **0 B** | *(not shipped in prod)* |
 | Three.js WebGL (`three.module.js`) | 742.74 KB | 189.56 KB | — | 0 B | — |
 | Three.js WebGL + `GLTFLoader` | ~790 KB | **203.06 KB** | — | 0 B | *(6.55× larger than Nano3D Core)* |

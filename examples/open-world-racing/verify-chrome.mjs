@@ -214,7 +214,7 @@ async function main() {
       const chosen = (label) => [...radios(label)].find((b) => b.getAttribute('aria-checked') === 'true')?.textContent;
 
       const initSt = q.getState();
-      const initFastOk = initSt.preset === 'auto' && initSt.fastMode === true && initSt.adaptiveDRS === true && allFast() && chosen('Качество') === 'Авто';
+      const initAutoOk = initSt.preset === 'auto' && initSt.resolvedPreset === 'high' && initSt.fastMode === false && initSt.adaptiveDRS === true && allFull() && chosen('Качество') === 'Авто';
 
       pick('Качество', 'Быстро');
       const perfSt = q.getState();
@@ -236,7 +236,7 @@ async function main() {
       // Restore default Auto + Adaptive DRS
       pick('Качество', 'Авто');
       H.setAdaptiveDRS(true, false);
-      return { initFastOk, perfOk, highOk, ultraOk, manualOk, restored: q.getState() };
+      return { initAutoOk, perfOk, highOk, ultraOk, manualOk, restored: q.getState() };
     })()`);
 
     const overflowIssues = [];
@@ -261,7 +261,7 @@ async function main() {
     if (errors.length > 0) throw new Error(`Runtime/WebGPU errors:\n${errors.join('\n')}`);
     if (telSunset.speedKmh < 120) throw new Error(`Supercar did not accelerate properly (${telSunset.speedKmh} km/h)`);
     if (!pauseOk) throw new Error('The pause menu did not stop the game or did not resume it');
-    if (!qualityCheck.initFastOk || !qualityCheck.perfOk || !qualityCheck.highOk || !qualityCheck.ultraOk || !qualityCheck.manualOk) {
+    if (!qualityCheck.initAutoOk || !qualityCheck.perfOk || !qualityCheck.highOk || !qualityCheck.ultraOk || !qualityCheck.manualOk) {
       throw new Error(`QualityPlugin UI/sync check failed: ${JSON.stringify(qualityCheck)}`);
     }
     if (overflowIssues.length > 0) throw new Error(`Responsive overflow: ${overflowIssues.join(', ')}`);

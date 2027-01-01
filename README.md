@@ -85,7 +85,7 @@ Import only the core micro-kernel (`31.00 KB gz`) or compose any combination of 
 | `@iamsopradayou/nano3d/audio` | `Audio3D` | **1.04 / 0.92 KB** | WebAudio 3D HRTF spatial sound + camera listener sync + procedural synth SFX |
 | `@iamsopradayou/nano3d/physics` | `SpatialWorld`, `CapsuleController`, `syncRigidBodiesToSoA` | **1.08 / 1.01 KB** | Zero-WASM 3D character controller (adaptive CCD, gravity, jump, coyote time, wall slide, auto stair step-up) + Rapier/Jolt bridge |
 | `@iamsopradayou/nano3d/csm` | `CSMPlugin` | **1.41 / 1.27 KB** | 3-Cascade texel-snapped Directional Shadow Array (`1536² × 3`), interleaved far-cascade caching (`1–2` cascades/frame), alpha-masked foliage shadows + 8-tap rotated Vogel-disk PCF |
-| `@iamsopradayou/nano3d/quality` | `QualityPlugin` | **2.48 / 2.31 KB** | Retina/HiDPI pixel-target presets (`auto`/`performance`/`balanced`/`high`/`ultra`), hitch-free viewport DRS, 5-rung proactive 60 FPS ladder & opt-in 120 FPS mode |
+| `@iamsopradayou/nano3d/quality` | `QualityPlugin` | **2.48 / 2.32 KB** | Retina/HiDPI pixel-target presets (`auto`/`performance`/`balanced`/`high`/`ultra`), hitch-free viewport DRS, 5-rung proactive 60 FPS ladder & opt-in 120 FPS mode |
 | `@iamsopradayou/nano3d/clustered-lights` | `ClusteredLightsPlugin` | **3.33 / 3.04 KB** | `16×9×24` logarithmic 3D froxel compute culling for `1,000+` dynamic point & cone spotlights in 1 WebGPU 1.0 storage buffer |
 | `@iamsopradayou/nano3d/transparent` | `TransparentPlugin` | **4.01 / 3.69 KB** | Weighted Blended OIT (McGuire & Bavoil) for glass, water, energy shields & skinned holograms — zero CPU sorting |
 | `@iamsopradayou/nano3d/particles` | `ParticlePlugin` | **3.67 / 3.37 KB** | 100% GPU Compute particle system up to 100k live particles (`burst()`, curl swirl, bounce, soft Reverse-Z depth fade, HDR glow) |
@@ -98,7 +98,7 @@ Import only the core micro-kernel (`31.00 KB gz`) or compose any combination of 
 | `@iamsopradayou/nano3d/taa` | `TAAPlugin` | **6.39 / 5.78 KB** | 16-phase Halton TAA & TSR upscaler (`1600×900 → 3200×1800`), 5-tap closest-depth velocity dilation, Karis YCoCg clamping & fused 8-tap per-object velocity motion blur |
 | `@iamsopradayou/nano3d/environment` | `EnvironmentPlugin` | **11.57 / 10.35 KB** | Unified `1 + N` `rgba16float` world sky & box-projected cubemap array (`64²×6` = `10.25 MB` VRAM for 41 cubes), 2-bounce 3D L1-SH Light Grid baker & `512²×4` shadowed headlights / LRU-cached streetlamps |
 | `@iamsopradayou/nano3d/inspector` | `InspectorPlugin` | **6.57 / 5.79 KB** | Dev-only `F1` Live GPU Profiler (`timestamp-query` per-pass breakdown), VRAM breakdown, Live FX/Lighting sliders & `Alt+Click` picker |
-| `@iamsopradayou/nano3d/modern` | *(all 15 runtime modules)* | **91.89 / 75.74 KB** | Barrel export of Core + all 15 runtime modules (excludes dev-only `InspectorPlugin`) |
+| `@iamsopradayou/nano3d/modern` | *(all 15 runtime modules)* | **91.89 / 75.69 KB** | Barrel export of Core + all 15 runtime modules (excludes dev-only `InspectorPlugin`) |
 
 ---
 

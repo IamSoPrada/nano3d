@@ -30,7 +30,7 @@ export class QualityPlugin {
     this.onChange = opts.onChange ?? null;
 
     this.fastMode = false;
-    this.resolvedPreset = 'balanced';
+    this.resolvedPreset = 'high';
     this.degradeLevel = 0;
     this.avgFps = 0;
     this.dpr = 1;
@@ -214,7 +214,7 @@ export class QualityPlugin {
     this.preset = preset || 'auto';
     this._detectDisplay();
     this.minScale = +this._effectiveMinScale().toFixed(2);
-    const eff = this.preset === 'auto' ? 'balanced' : this.preset;
+    const eff = this.preset === 'auto' ? 'high' : this.preset;
     this.resolvedPreset = eff;
     this.degradeLevel = 0;
 
@@ -237,13 +237,13 @@ export class QualityPlugin {
       maxPreset = this.maxScale;
       lodPx = 1.5;
     } else if (eff === 'high') {
-      // Every effect at its 'ultra' step count, pixels of 'balanced': TAA rebuilds the full canvas
+      // 'high' (default & 'auto'): every effect at its 'ultra' step count, pixels of 'balanced', TAA rebuilds the full canvas
       fast = false;
       scale = this._scaleForPixels(high120 ? this.fps120Pixels : this.balancedPixels);
       maxPreset = Math.min(this.maxScale, Math.max(scale, this._scaleForPixels(high120 ? this.perfPixels : this.balancedMaxPixels)));
       lodPx = 1.5;
     } else {
-      // 'balanced' (default & 'auto'): ~1600x900 at 60 FPS, ~960x540 -> 2240x1260 TSR at 120 FPS
+      // 'balanced': ~1600x900 at 60 FPS, ~960x540 -> 2240x1260 TSR at 120 FPS
       fast = true;
       scale = this._scaleForPixels(high120 ? this.fps120Pixels : this.balancedPixels);
       maxPreset = Math.min(this.maxScale, Math.max(scale, this._scaleForPixels(high120 ? this.perfPixels : this.balancedMaxPixels)));

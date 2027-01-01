@@ -4,7 +4,10 @@ All notable changes to **Nano3D** (`@iamsopradayou/nano3d`) are documented in th
 
 > **License:** MIT since 1.3.1, © 2026 Tarasevich Rustem. See [LICENSE](./LICENSE). Version 1.3.0 was published as view only, versions 1.0.0 to 1.2.0 under the Proprietary Commercial License.
 
-## [Unreleased]
+## [1.5.0] - 2027-01-02
+
+### Changed
+- **Quality Preset `auto` Now Means `high` Instead of `balanced` (`src/modules/quality.js`, `docs/API.md`):** The internal pixel target stays about `1600x900`, but effects run in full. A game that wants the old behaviour sets `preset: 'balanced'`. With adaptive quality on, an Apple M1 Pro at 3200×1800 settles at a render scale of about `0.30` instead of `0.30-0.40`, and a frame takes about `17 ms` instead of `16 ms`. The picture there is still closer to `ultra`: `32-33 dB` instead of `25 dB` in the night city, `25 dB` instead of `22 dB` in the Alps. In the opt-in 120 FPS mode a night city frame takes `13.8 ms` instead of `12.2 ms`, so choose `balanced` there if frame rate matters more.
 
 ### Added
 - **Quality Preset `high` (`src/modules/quality.js`, `src/modules/environment.js`, `types/modules.d.ts`, `examples/open-world-racing/game.js`, `+0.01 KB` gzip Modern Pack -> `91.89 KB`, Core unchanged):** It keeps the effect step counts, model detail and headlight shadows of `ultra`, but renders about `1600x900` pixels and lets TAA rebuild the full canvas. Measured in Nano Horizon while driving (Apple M1 Pro, 3200×1800, adaptive quality off): night city `45.7 -> 17.5 ms` per frame, alpine `50.3 -> 19.1 ms`. Moving frames stay at `34-37 dB` PSNR against `ultra`, where `balanced` reaches `23-26 dB` and takes `16.4` and `17.1 ms`. Edges and distant trees are slightly softer than on `ultra`. In the game menu the preset is called "Высокое".
