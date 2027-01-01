@@ -4,6 +4,11 @@ All notable changes to **Nano3D** (`@iamsopradayou/nano3d`) are documented in th
 
 > **License:** MIT since 1.3.1, © 2026 Tarasevich Rustem. See [LICENSE](./LICENSE). Version 1.3.0 was published as view only, versions 1.0.0 to 1.2.0 under the Proprietary Commercial License.
 
+## [1.4.0] - 2027-01-01
+
+### Added
+- **The Engine Is on npm (`package.json`, `README.md`, `docs/README.ru.md`):** Install it with `npm install @iamsopradayou/nano3d`. The package name and all imports stay the same, so a project that installed the engine from GitHub only changes the version in its `package.json`. The engine code is the same as in 1.3.1.
+
 ## [1.3.1] - 2027-01-01
 
 ### Changed

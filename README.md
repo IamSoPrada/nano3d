@@ -105,7 +105,7 @@ Import only the core micro-kernel (`31.00 KB gz`) or compose any combination of 
 ## Installation & Quickstart
 
 ```bash
-npm install git+https://github.com/IamSoPrada/nano3d.git#v1.3.1
+npm install @iamsopradayou/nano3d
 ```
 
 ### 1. Convert any 3D model (`glTF`, `GLB`, `OBJ + MTL`) to `.n3d`

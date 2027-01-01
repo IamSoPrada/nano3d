@@ -1,11 +1,10 @@
 {
   "name": "@iamsopradayou/nano3d",
-  "version": "1.3.1",
-  "private": true,
+  "version": "1.4.0",
   "publishConfig": {
-    "access": "restricted"
+    "access": "public"
   },
-  "description": "Zero-WASM WebGPU-first 3D game engine (31 KB gz core, 92 KB gz 15-module AAA pack, 50k+ objects @ 60/120 FPS, TSR/TAA, Unified Environment Probes & 3D L1-SH GI, SSR, Volumetrics, Clustered 1000+ Lights, GPU BC3/ETC2 VRAM compression, AOT QEM Cluster-LOD, 8x8 Octahedral Impostors, CSM, OIT, 100k GPU Particles, AgX PostFX, Live GPU Profiler) + glTF/OBJ -> .n3d compiler",
+  "description": "WebGPU 3D game engine: 31 KB gzip core, no WASM, 15 optional modules (GI, TAA, SSR, shadows, particles, physics, audio) and a glTF/OBJ to .n3d converter",
   "license": "MIT",
   "author": "Tarasevich Rustem <tarasevicrustem@gmail.com> (https://github.com/IamSoPrada)",
   "homepage": "https://github.com/IamSoPrada/nano3d#readme",

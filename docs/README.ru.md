@@ -16,7 +16,7 @@
 ## Быстрый старт
 
 ```bash
-npm install git+https://github.com/IamSoPrada/nano3d.git#v1.3.1
+npm install @iamsopradayou/nano3d
 npx nano3d-convert ./my_model.glb -o ./public/model.n3d --audit
 ```
 

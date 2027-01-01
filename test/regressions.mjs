@@ -706,12 +706,14 @@ export const regressions = [
     assert.ok(fs.readFileSync(`${file}.bak1`).equals(second), 'the second run must write .bak1');
   }],
 
-  ['the install command in the docs names the current version', () => {
-    const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  ['the docs install the package by its npm name, and npm may publish it', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
     for (const doc of ['README.md', 'docs/README.ru.md']) {
-      const tags = [...fs.readFileSync(path.join(ROOT, doc), 'utf8').matchAll(/IamSoPrada\/nano3d\.git#v([\w.-]+)/g)].map((m) => m[1]);
-      assert.ok(tags.length > 0 && tags.every((t) => t === version), `${doc}: install tag ${tags}, package.json ${version}`);
+      const names = [...fs.readFileSync(path.join(ROOT, doc), 'utf8').matchAll(/^npm install (\S+)$/gm)].map((m) => m[1]);
+      assert.deepEqual(names, [pkg.name], `${doc}: install command`);
     }
+    assert.ok(!pkg.private, 'npm refuses a private package');
+    assert.equal(pkg.publishConfig.access, 'public', 'a scoped package is closed by default');
   }],
 
   ['QualityPlugin targets pixel budgets (1600x900 balanced, 960x540 floor) and adapts proactively before FPS drops', async () => {
