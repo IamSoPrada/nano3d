@@ -258,6 +258,36 @@ function kerbTop(x, z, r) {
   return roadCrown(r.halfWidth * 0.88, r.halfWidth, r.segId.startsWith('cross')) + a[1] + (b[1] - a[1]) * Math.min(1, (u - a[0]) / (b[0] - a[0]));
 }
 
+/** Downtown sidewalk: [metres from the road edge, metres above the road centre line] at the kerb foot, kerb top and back edge. */
+export const SIDEWALK_PROFILE = [[0.02, 0.03], [0.18, 0.19], [3.1, 0.19]];
+
+/** Pieces of downtown sidewalk: loop points `a` to `b`, `side` +1 along the normal or -1 against it. */
+export const SIDEWALKS = MAIN_LOOP.flatMap((a, i) => {
+  const b = MAIN_LOOP[(i + 1) % MAIN_LOOP.length];
+  if (a.z < 142 || Math.abs(a.x) > 278) return [];
+  // The inner side stays open where South Cross Avenue enters Downtown Boulevard
+  const junction = Math.abs((a.x + b.x) * 0.5) < 13 && (a.z + b.z) * 0.5 > 250;
+  return (junction ? [1] : [-1, 1]).map((side) => ({ a, b, side }));
+});
+
+/** Downtown sidewalk under this point: its height `y` and whether it is the sloped kerb face, or null. */
+function sidewalkAt(x, z) {
+  if (z < 125 || Math.abs(x) > 300) return null;
+  const [foot, top, back] = SIDEWALK_PROFILE, hw = ROAD_SEGMENTS[0].halfWidth;
+  for (const { a, b, side } of SIDEWALKS) {
+    // Distances past the cross lines at `a` and before `b` give the share of the way between them
+    const da = (x - a.x) * a.tx + (z - a.z) * a.tz, db = (b.x - x) * b.tx + (b.z - z) * b.tz;
+    if (da < 0 || db < 0) continue;
+    const t = da / (da + db || 1);
+    const nx = a.nx + (b.nx - a.nx) * t, nz = a.nz + (b.nz - a.nz) * t;
+    const off = ((x - a.x - (b.x - a.x) * t) * nx + (z - a.z - (b.z - a.z) * t) * nz) * side / (nx * nx + nz * nz) - hw;
+    if (off < foot[0] || off > back[0]) continue;
+    const k = Math.min(1, (off - foot[0]) / (top[0] - foot[0]));
+    return { y: a.y + (b.y - a.y) * t + foot[1] + (top[1] - foot[1]) * k, face: k < 1 };
+  }
+  return null;
+}
+
 function rawIslandHeight(x, z) {
   const radial = Math.hypot(x * 0.96, z * 1.02);
   const coastFalloff = 1.0 - smoothstep(455, 595, radial);
@@ -341,7 +371,7 @@ export function getTerrainBiome(x, z, h = getTerrainHeight(x, z)) {
 }
 
 /**
- * Exact drivable surface height (max of terrain, paved asphalt, curbs, stunt ramps) + tactile surface metadata.
+ * Exact drivable surface height (max of terrain, paved asphalt, curbs, sidewalks, stunt ramps) + tactile surface metadata.
  */
 export function getWorldSurface(x, z) {
   const road = queryRoad(x, z);
@@ -356,6 +386,11 @@ export function getWorldSurface(x, z) {
   } else if (Math.hypot(x, z) < 49) {
     y = Math.max(y, 3.24);
     surface = 'asphalt';
+  }
+  const walk = sidewalkAt(x, z);
+  if (walk && walk.y > y) {
+    y = walk.y;
+    surface = walk.face ? 'curb' : 'concrete';
   }
 
   return { y, surface, road, biome };

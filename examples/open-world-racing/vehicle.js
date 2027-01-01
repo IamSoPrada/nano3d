@@ -318,8 +318,19 @@ export class PlayerVehicle {
     this.z += this.vz * dt;
     this.y += this.vy * dt;
 
-    const nextSurf = getWorldSurface(this.x, this.z);
-    const groundY = nextSurf.y;
+    // The body rides on the least-squares plane through its 4 wheel contacts: over a kerb it rises wheel by wheel,
+    // and a height step tilts it only as far as the wheels really stand
+    const cYaw = Math.cos(this.yaw), sYaw = Math.sin(this.yaw);
+    const contacts = this.wheelOffsets.map((w) => getWorldSurface(this.x + w.x * cYaw + w.z * sYaw, this.z - w.x * sYaw + w.z * cYaw));
+    const wheelMidZ = this.wheelOffsets.reduce((sum, w) => sum + w.z, 0) / 4;
+    const meanY = contacts.reduce((sum, c) => sum + c.y, 0) / 4;
+    let sumXH = 0, sumZH = 0, sumXX = 0, sumZZ = 0;
+    this.wheelOffsets.forEach((w, i) => {
+      const h = contacts[i].y - meanY, armZ = w.z - wheelMidZ;
+      sumXH += w.x * h; sumXX += w.x * w.x;
+      sumZH += armZ * h; sumZZ += armZ * armZ;
+    });
+    const groundY = meanY - wheelMidZ * sumZH / sumZZ;
 
     if (this.grounded) {
       const slopeDy = groundY - prevY;
@@ -349,19 +360,9 @@ export class PlayerVehicle {
 
     // 4-Corner Individual Wheel Ground Sampling + Curb Rumble Strip Detection!
     let curbHits = 0;
-    // Least-squares plane through the 4 contacts: a height step tilts the body only as far as the wheels really stand
-    const wheelMidZ = this.wheelOffsets.reduce((sum, w) => sum + w.z, 0) / 4;
-    let sumXH = 0, sumZH = 0, sumXX = 0, sumZZ = 0;
-    const cYaw = Math.cos(this.yaw), sYaw = Math.sin(this.yaw);
     for (let i = 0; i < 4; i++) {
-      const wo = this.wheelOffsets[i];
-      const wx = this.x + wo.x * cYaw + wo.z * sYaw;
-      const wz = this.z - wo.x * sYaw + wo.z * cYaw;
-      const ws = getWorldSurface(wx, wz);
+      const ws = contacts[i];
       if (ws.surface === 'curb') curbHits++;
-      const armZ = wo.z - wheelMidZ;
-      sumXH += wo.x * (ws.y - this.y); sumXX += wo.x * wo.x;
-      sumZH += armZ * (ws.y - this.y); sumZZ += armZ * armZ;
       // Spring-damper toward exact ground delta under this corner!
       const targetComp = this.grounded ? clamp(ws.y - this.y, -0.07, 0.11) : -0.085;
       const springF = (targetComp - this.wheelTravel[i]) * 140 - this.wheelTravelVel[i] * 18;

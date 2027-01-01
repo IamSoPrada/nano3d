@@ -19,7 +19,7 @@
  * - Full 3-Cascade Vogel-Disk PCF CSM Shadows + 64 Dynamic Point Lights!
  */
 import {
-  WORLD_HALF, ROAD_SEGMENTS, KERB_INNER, KERB_PROFILE, hasKerb, roadCrown, queryRoad, getTerrainHeight, slopeReliefAmount, smoothstep,
+  WORLD_HALF, ROAD_SEGMENTS, KERB_INNER, KERB_PROFILE, SIDEWALKS, SIDEWALK_PROFILE, hasKerb, roadCrown, queryRoad, getTerrainHeight, slopeReliefAmount, smoothstep,
 } from './world-data.mjs';
 import { SKY_PRESETS } from './sky-atmosphere.js';
 import { WGSL_LIGHTING, WGSL_OCT_NORMAL } from '../../src/engine/shaders.wgsl.js';
@@ -987,35 +987,18 @@ function buildAAARoadNetworkGeo() {
         }
       }
     }
+  }
 
-    // 3. Raised 3D Beveled Concrete Sidewalks with Vertical Curb Faces in Downtown Boulevard (skipping cross_ns_s junction!)
-    if (seg.id === 'main_loop') {
-      for (const side of [-1, 1]) {
-        for (let i = 0; i < n; i++) {
-          const a = pts[i], b = pts[(i + 1) % n];
-          if (a.z < 142 || Math.abs(a.x) > 278) continue;
-          // Keep South Cross Avenue entry onto Downtown Boulevard 100% open on inner side (-1)!
-          if (side === -1 && Math.abs((a.x + b.x) * 0.5) < 13 && (a.z + b.z) * 0.5 > 250) continue;
-          const r0 = hw + 0.02, r1 = hw + 0.18, r2 = hw + 3.1;
-          const yBotA = a.y + 0.03, yTopA = a.y + 0.19;
-          const yBotB = b.y + 0.03, yTopB = b.y + 0.19;
-          const vA = a.s * 0.22, vB = b.s * 0.22;
-
-          // Beveled vertical curb riser
-          const c0 = pushV(a.x + a.nx * r0 * side, yBotA, a.z + a.nz * r0 * side, -a.nx*side, 0.2, -a.nz*side, a.tx, 0, a.tz, 0, vA, 1);
-          const c1 = pushV(a.x + a.nx * r1 * side, yTopA, a.z + a.nz * r1 * side, -a.nx*side, 0.8, -a.nz*side, a.tx, 0, a.tz, 0.1, vA, 1);
-          const c2 = pushV(b.x + b.nx * r1 * side, yTopB, b.z + b.nz * r1 * side, -b.nx*side, 0.8, -b.nz*side, b.tx, 0, b.tz, 0.1, vB, 1);
-          const c3 = pushV(b.x + b.nx * r0 * side, yBotB, b.z + b.nz * r0 * side, -b.nx*side, 0.2, -b.nz*side, b.tx, 0, b.tz, 0, vB, 1);
-          // Flat paved concrete sidewalk deck
-          const d0 = pushV(a.x + a.nx * r1 * side, yTopA, a.z + a.nz * r1 * side, 0, 1, 0, a.nx, 0, a.nz, 0.0, vA, 1);
-          const d1 = pushV(a.x + a.nx * r2 * side, yTopA, a.z + a.nz * r2 * side, 0, 1, 0, a.nx, 0, a.nz, 0.7, vA, 1);
-          const d2 = pushV(b.x + b.nx * r2 * side, yTopB, b.z + b.nz * r2 * side, 0, 1, 0, b.nx, 0, b.nz, 0.7, vB, 1);
-          const d3 = pushV(b.x + b.nx * r1 * side, yTopB, b.z + b.nz * r1 * side, 0, 1, 0, b.nx, 0, b.nz, 0.0, vB, 1);
-          if (side > 0) { addQuad(c0, c1, c2, c3); addQuad(d0, d1, d2, d3); }
-          else          { addQuad(c0, c3, c2, c1); addQuad(d0, d3, d2, d1); }
-        }
-      }
-    }
+  // 3. Raised 3D Beveled Concrete Sidewalks with Vertical Curb Faces in Downtown Boulevard
+  const [foot, top, back] = SIDEWALK_PROFILE, loopHW = ROAD_SEGMENTS[0].halfWidth;
+  for (const { a, b, side } of SIDEWALKS) {
+    const at = (p, [off, h], nOut, nUp, along, u) => pushV(
+      p.x + p.nx * (loopHW + off) * side, p.y + h, p.z + p.nz * (loopHW + off) * side,
+      -p.nx * side * nOut, nUp, -p.nz * side * nOut, ...(along ? [p.tx, 0, p.tz] : [p.nx, 0, p.nz]), u, p.s * 0.22, 1,
+    );
+    const strip = (q0, q1, q2, q3) => (side > 0 ? addQuad(q0, q1, q2, q3) : addQuad(q0, q3, q2, q1));
+    strip(at(a, foot, 1, 0.2, true, 0), at(a, top, 1, 0.8, true, 0.1), at(b, top, 1, 0.8, true, 0.1), at(b, foot, 1, 0.2, true, 0));
+    strip(at(a, top, 0, 1, false, 0), at(a, back, 0, 1, false, 0.7), at(b, back, 0, 1, false, 0.7), at(b, top, 0, 1, false, 0));
   }
 
   // 4. Central Stunt Plaza Paved Asphalt Arena Disc
