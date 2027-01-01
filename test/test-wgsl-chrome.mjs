@@ -157,6 +157,7 @@ async function run() {
   console.log('Live GPU Profiler & Inspector Report:', JSON.stringify(inspState, null, 2));
   assert.ok(inspState?.open === true, 'Inspector failed to open');
   assert.ok(Object.keys(inspState?.passTimings || {}).length >= 6, `Expected >=6 per-pass GPU timings, got ${JSON.stringify(inspState?.passTimings)}`);
+  assert.ok(inspState.passTimings['PBR Resolve'] > 0, 'Inspector lost the resolve pass');
   assert.ok(inspState?.vram?.totalMB > 5, `Expected valid VRAM breakdown, got ${JSON.stringify(inspState?.vram)}`);
   const inspShot = await cdp('Page.captureScreenshot', { format: 'png' });
   const inspShotPath = path.join(ROOT, 'demo', 'screenshot-inspector.png');

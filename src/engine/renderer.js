@@ -34,6 +34,7 @@ export class WebGPURenderer {
     this.debugMode = 0;
     this.hdrMode = false;
     this.normalMode = false;
+    this._skinned = false;
     this.normalTex = null;
     this.dxt5nm = false;
     this.texFormat = FMT_RGBA;
@@ -204,22 +205,25 @@ export class WebGPURenderer {
       primitive: primBack,
       depthStencil: { format: FMT_DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
     });
-    const mkRes = (format, mrt = false) => d.createRenderPipelineAsync({
+    const mkRes = (format, mrt, skinned) => d.createRenderPipelineAsync({
       layout: 'auto',
       vertex: { module: mod, entryPoint: 'resolve_vs' },
       fragment: {
         module: mod,
         entryPoint: mrt ? 'resolve_mrt_fs' : 'resolve_fs',
+        constants: { SKINNED: skinned },
         targets: mrt ? [{ format }, { format: 'rgba8unorm' }] : [{ format }],
       },
       primitive: { topology: 'triangle-list' },
+      // Depth is attached but untouched, so the opaque plugins can draw in the same pass
+      depthStencil: { format: FMT_DEPTH, depthWriteEnabled: false, depthCompare: 'always' },
     });
     const shDepth = { format: FMT_DEPTH, depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 1.5 };
 
     [
       this._pInstCull, this._pPrepP1, this._pPrepP2, this._pClP1, this._pClP2, this._pShCull,
       this._pHizCopy, this._pHizRed, this._pMipGen, this._pVis, this._pVisMask, this._pShadow, this._pShadowMask,
-      this._pResolveSdr, this._pResolveHdr, this._pResolveHdrNrm,
+      ...this._pResolves
     ] = await Promise.all([
       ...[
         'instance_cull_cs', 'prepare_p1_cs', 'prepare_p2_cs', 'cluster_cull_p1_cs', 'cluster_cull_p2_cs',
@@ -239,9 +243,9 @@ export class WebGPURenderer {
         primitive: { topology: 'triangle-list', cullMode: 'none', frontFace: 'ccw' },
         depthStencil: shDepth,
       }),
-      mkRes(this.format), mkRes(FMT_HDR), mkRes(FMT_HDR, true),
+      ...[0, 1].flatMap((sk) => [mkRes(this.format, false, sk), mkRes(FMT_HDR, false, sk), mkRes(FMT_HDR, true, sk)]),
     ]);
-    this._pResolve = this._pResolveSdr;
+    this._pickResolve();
 
     this._bgShCascadeCull = this._cascadeUbos.map((u) => this._bg(this._pShCull, 1, [[0, u]]));
     this._bgShCascadeDraw = this._cascadeUbos.map((u) => this._bg(this._pShadow, 1, [[0, u]]));
@@ -250,6 +254,46 @@ export class WebGPURenderer {
     this._bgHizCopyParam = this._bg(this._pHizCopy, 1, [[0, this._hizUbos[0]]]);
     this._bgHizRedParam = this._hizUbos.slice(1).map((b) => this._bg(this._pHizRed, 1, [[0, b]]));
     this._mkVisMaskBg();
+  }
+
+  /**
+   * Consecutive render passes over the same attachment views become one pass, so a tile-based GPU
+   * loads and stores them once. Anything else recorded on the encoder closes the open pass first.
+   * Returns a function that closes the last pass and restores the encoder.
+   */
+  _mergePasses(enc, setVp, target) {
+    let open = null, end = null;
+    const flush = () => { if (open) { open = null; end(); } };
+    const orig = {};
+    for (const k of ['beginComputePass', 'copyBufferToBuffer', 'copyBufferToTexture', 'copyTextureToBuffer', 'copyTextureToTexture', 'clearBuffer', 'resolveQuerySet']) {
+      orig[k] = enc[k];
+      enc[k] = (...a) => { flush(); return orig[k].apply(enc, a); };
+    }
+    const plain = (x) => !x.timestampWrites && !x.occlusionQuerySet;
+    const fits = (a, b) => {
+      const da = a.depthStencilAttachment, db = b.depthStencilAttachment;
+      return plain(a) && plain(b) && a.colorAttachments.length === b.colorAttachments.length
+        && a.colorAttachments.every((c, i) => {
+          const n = b.colorAttachments[i];
+          return c.view === n.view && c.storeOp === 'store' && n.storeOp === 'store' && n.loadOp === 'load' && !c.resolveTarget && !n.resolveTarget;
+        })
+        && da?.view === db?.view && !da?.depthReadOnly === !db?.depthReadOnly
+        && (!db || db.depthReadOnly || (da.depthStoreOp === 'store' && db.depthStoreOp === 'store' && db.depthLoadOp === 'load'));
+    };
+    let desc = null, pass = null;
+    orig.beginRenderPass = enc.beginRenderPass;
+    enc.beginRenderPass = (d) => {
+      if (!open || !fits(desc, d)) {
+        flush();
+        pass = orig.beginRenderPass.call(enc, d);
+        end = pass.end.bind(pass);
+        pass.end = () => {};
+        open = pass; desc = d;
+      }
+      if (d.colorAttachments[0]?.view === target || d.depthStencilAttachment) setVp(pass);
+      return pass;
+    };
+    return () => { flush(); Object.assign(enc, orig); };
   }
 
   _v(t, d) { return t.createView(d); }
@@ -263,7 +307,6 @@ export class WebGPURenderer {
 
   attachPlugin(plugin) {
     this.plugins.push(plugin);
-    let needRebuild = false;
     if (plugin.requiresNormals && !this.normalMode) {
       this.normalMode = true;
       this.hdrMode = true;
@@ -275,17 +318,9 @@ export class WebGPURenderer {
           usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
         });
       }
-      needRebuild = true;
     }
-    if (plugin.requiresHDR && !this.hdrMode) {
-      this.hdrMode = true;
-      needRebuild = true;
-    }
-    if (needRebuild) {
-      this._pResolve = this.normalMode ? this._pResolveHdrNrm : (this.hdrMode ? this._pResolveHdr : this._pResolveSdr);
-      this._rebuildScreenBindGroups();
-      this._rebuildMegaBindGroups();
-    }
+    if (plugin.requiresHDR) this.hdrMode = true;
+    this._pickResolve();
     if (plugin.requiresMotion && !this.motionMode) {
       this.motionMode = true;
       this.prevInstanceBuf = this.device.createBuffer({
@@ -301,13 +336,13 @@ export class WebGPURenderer {
     this.shadowTex = tex;
     this._csmSplits[3] = cascadeCount;
     this.stats.shadowDrawCalls = cascadeCount;
-    if (this.depthTex) this._rebuildScreenBindGroups();
+    this._rebuildScreenBindGroups();
     for (const p of this.plugins) p.onShadowRebuilt?.();
   }
 
   setClusterLightBuffer(buf) {
     this.clusterLightBuf = buf || this._dummyClusterBuf;
-    if (this.depthTex) this._rebuildScreenBindGroups();
+    this._rebuildScreenBindGroups();
     for (const p of this.plugins) p.onClusterLightsRebuilt?.();
   }
 
@@ -318,7 +353,7 @@ export class WebGPURenderer {
     this.shTexG = state?.shTexG || this._dummyShTex;
     this.shTexB = state?.shTexB || this._dummyShTex;
     this.spotShadowTex = state?.spotShadowTex || this._dummySpotShadowTex;
-    if (this.depthTex) this._rebuildScreenBindGroups();
+    this._rebuildScreenBindGroups();
     for (const p of this.plugins) p.onEnvironmentRebuilt?.();
   }
 
@@ -334,7 +369,7 @@ export class WebGPURenderer {
     this.stats.texFormat = format;
     this._updateTexVramStats();
     if (this._pVisMask) this._mkVisMaskBg();
-    if (this.depthTex) this._rebuildScreenBindGroups();
+    this._rebuildScreenBindGroups();
     for (const p of this.plugins) p.onTextureArrayRebuilt?.();
   }
 
@@ -420,14 +455,21 @@ export class WebGPURenderer {
     });
   }
 
+  /** The resolve without skinning code runs until the scene gets its first bone. */
+  _pickResolve() {
+    this._pResolve = this._pResolves[this._skinned * 3 + this.hdrMode + this.normalMode]; // normalMode implies hdrMode
+    this._rebuildScreenBindGroups();
+    this._rebuildMegaBindGroups();
+  }
+
   _rebuildScreenBindGroups() {
     if (!this.hizTex) return;
     const hm = (m) => this._v(this.hizTex, { baseMipLevel: m, mipLevelCount: 1 });
-    this._dv = this._v(this.depthTex);
+    this.depthView = this._v(this.depthTex);
     this._vv = this._v(this.visTex);
     this._hv = this._v(this.hdrTex);
-    this._nv = this.normalTex ? this._v(this.normalTex) : null;
-    this._bgHizCopy = this._bg(this._pHizCopy, 0, [this._dv, hm(0)]);
+    this.normalView = this.normalTex ? this._v(this.normalTex) : null;
+    this._bgHizCopy = this._bg(this._pHizCopy, 0, [this.depthView, hm(0)]);
     this._bgHizReduce = [];
     for (let m = 1; m < this._hizMaxMips; m++) this._bgHizReduce.push(this._bg(this._pHizRed, 0, [hm(m - 1), hm(m)]));
     this._bgResolveTex = this._bg(this._pResolve, 1, [
@@ -746,6 +788,10 @@ export class WebGPURenderer {
       if (!offscreen && p.onResolveTAA && p.enabled !== false) taaPlugin = p;
     }
     flushScene();
+    if (this._skinned !== scene.boneCursor > 0) {
+      this._skinned = !this._skinned;
+      this._pickResolve();
+    }
 
     let cascadeMask = 1;
     if (csmPlugin) {
@@ -838,7 +884,7 @@ export class WebGPURenderer {
 
     const cAtt = (view, clearValue) => ({ view, ...(clearValue ? { clearValue, loadOp: 'clear' } : { loadOp: 'load' }), storeOp: 'store' });
     const dAtt = (view, depthClearValue) => ({ view, ...(depthClearValue != null ? { depthClearValue, depthLoadOp: 'clear' } : { depthLoadOp: 'load' }), depthStoreOp: 'store' });
-    const shArgOffsets = [32, 128, 144], shMaskOffsets = [160, 176, 192], vv = this._vv, dv = this._dv;
+    const shArgOffsets = [32, 128, 144], shMaskOffsets = [160, 176, 192], vv = this._vv, dv = this.depthView;
     const setVp = (p) => { p.setViewport(0, 0, rw, rh, 0, 1); p.setScissorRect(0, 0, rw, rh); };
     let shDraws = 0;
     for (let c = 0; c < numCascades; c++) {
@@ -887,11 +933,14 @@ export class WebGPURenderer {
     const swapView = (!offscreen || !this.hdrMode) ? this._v(this.context.getCurrentTexture()) : null;
     const colorTargetView = this.hdrMode ? this._hv : swapView;
     const hasPostFX = !offscreen && this.plugins.some((p) => p.onPostProcess && p.enabled !== false);
+    // Plugin compute that needs only the mesh depth runs here, so it does not split the opaque pass
+    for (const p of this.plugins) p.onBeforeOpaque?.(enc, scene, camera, dt);
+    const endMerge = this._mergePasses(enc, setVp, colorTargetView);
     {
-      const cols = this.normalMode && this._nv
-        ? [cAtt(colorTargetView, { r: 0.05, g: 0.07, b: 0.1, a: 1 }), cAtt(this._nv, { r: 128 / 255, g: 128 / 255, b: 1, a: 0 })]
+      const cols = this.normalMode && this.normalView
+        ? [cAtt(colorTargetView, { r: 0.05, g: 0.07, b: 0.1, a: 1 }), cAtt(this.normalView, { r: 128 / 255, g: 128 / 255, b: 1, a: 0 })]
         : [cAtt(colorTargetView, { r: 0.05, g: 0.07, b: 0.1, a: 1 })];
-      const rp = enc.beginRenderPass({ colorAttachments: cols });
+      const rp = enc.beginRenderPass({ colorAttachments: cols, depthStencilAttachment: dAtt(dv) });
       setVp(rp);
       rp.setPipeline(this._pResolve);
       rp.setBindGroup(0, this._bgResolveGeo);
@@ -902,16 +951,11 @@ export class WebGPURenderer {
 
     for (const p of this.plugins) p.onAfterResolve?.(enc);
 
-    const origRP = enc.beginRenderPass;
-    if (rw !== this.allocW || rh !== this.allocH) {
-      enc.beginRenderPass = (desc) => {
-        const pass = origRP.call(enc, desc);
-        if (desc.colorAttachments?.[0]?.view === colorTargetView || desc.depthStencilAttachment) setVp(pass);
-        return pass;
-      };
-    }
+    for (const p of this.plugins) p.onOpaque?.(enc, colorTargetView, this.depthTex, scene, camera, dt);
+    // Depth and normals are final: compute that reads them runs together, then all blended draws share a pass
+    for (const p of this.plugins) p.onBeforeBlend?.(enc, colorTargetView, this.depthTex, scene, camera, dt);
     for (const p of this.plugins) p.onAfterOpaque?.(enc, colorTargetView, this.depthTex, scene, camera, dt);
-    enc.beginRenderPass = origRP;
+    endMerge();
     if (hasPostFX || taaPlugin) {
       let postPlugin = null;
       for (const p of this.plugins) if (p.onPostProcess) postPlugin = p;

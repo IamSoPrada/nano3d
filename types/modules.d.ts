@@ -198,7 +198,8 @@ export declare class ImpostorPlugin implements Nano3DPlugin {
   maxInstances: number;
   constructor(opts?: ImpostorOptions);
   init(engine: Nano3D): Promise<void>;
-  bakeMesh(meshId: number, opts?: { switchDist?: number }): number;
+  /** `detail: 2` doubles the pixels per side of every baked view and takes 4 atlas slots instead of 1. */
+  bakeMesh(meshId: number, opts?: { switchDist?: number; detail?: number }): number;
   freeMesh(meshId: number): boolean;
   onMeshUnloaded(meshId: number): void;
   dispose(): void;
@@ -212,6 +213,10 @@ export interface GIOptions {
   temporalAlpha?: number;
   maxBounceLum?: number;
   fastMode?: boolean;
+  /** Keep fast mode on under the 'ultra' quality preset. Default true. */
+  fastAtNativeRes?: boolean;
+  /** Composite before the blended draws. Faster, but particles and OIT surfaces stop bouncing light. Default false. */
+  beforeBlend?: boolean;
 }
 export declare class GIPlugin implements Nano3DPlugin {
   requiresHDR: true;
@@ -222,6 +227,8 @@ export declare class GIPlugin implements Nano3DPlugin {
   temporalAlpha: number;
   maxBounceLum: number;
   fastMode: boolean;
+  fastAtNativeRes: boolean;
+  beforeBlend: boolean;
   constructor(opts?: GIOptions);
   init(engine: Nano3D): Promise<void>;
   setFastMode(enabled: boolean): void;

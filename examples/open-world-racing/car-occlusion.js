@@ -192,7 +192,7 @@ export class CarOcclusionPlugin {
         entries: [
           { binding: 0, resource: { buffer: this.r.frameUbo } },
           { binding: 1, resource: { buffer: this._ub } },
-          { binding: 2, resource: this.r._dv || this.r.depthTex.createView() },
+          { binding: 2, resource: this.r.depthView },
         ],
       });
     }

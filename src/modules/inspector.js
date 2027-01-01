@@ -17,6 +17,7 @@ const PASS_COLORS = {
   'VisBuffer': '#22c55e',
   'Hi-Z Pyramid': '#14b8a6',
   'PBR Resolve': '#60a5fa',
+  'Blended Draws': '#facc15',
   'Impostors': '#e879f9',
   'OIT Transparent': '#2dd4bf',
   'GPU Particles': '#fb923c',
@@ -144,7 +145,11 @@ export class InspectorPlugin {
         const origSetPipe = pass.setPipeline.bind(pass);
         pass.setPipeline = (pipe) => {
           const matched = self._pipeNames.get(pipe);
-          if (matched) entry.name = matched;
+          // The renderer merges passes over the same targets: opaque plugins count as resolve, mixed blended draws get one name
+          if (matched && entry.name !== 'PBR Resolve') {
+            entry.name = entry.tagged && entry.name !== matched ? 'Blended Draws' : matched;
+            entry.tagged = true;
+          }
           return origSetPipe(pipe);
         };
         return pass;
@@ -156,7 +161,7 @@ export class InspectorPlugin {
           const s = slot++;
           const d1 = { ...(d0 || {}), timestampWrites: { querySet: self._qs, beginningOfPassWriteIndex: s * 2, endOfPassWriteIndex: s * 2 + 1 } };
           // Structural core compute order: 0=Cull P1+Sh, 1=Hi-Z 1, 2=Cull P2, 3=Hi-Z 2
-          const def = !sawResolve ? (coreComputeIdx === 0 || coreComputeIdx === 2 ? 'GPU Cull' : 'Hi-Z Pyramid') : 'Other';
+          const def = !sawResolve && coreComputeIdx < 4 ? (coreComputeIdx === 0 || coreComputeIdx === 2 ? 'GPU Cull' : 'Hi-Z Pyramid') : 'Other';
           if (!sawResolve) coreComputeIdx++;
           return wrapPass(origComp(d1), s, def);
         }
@@ -172,8 +177,10 @@ export class InspectorPlugin {
           const cLen = d0.colorAttachments?.length || 0;
           if (!sawResolve) {
             if (cLen === 0) def = 'CSM Shadows';
-            else if (d0.depthStencilAttachment) def = 'VisBuffer';
-            else { def = 'PBR Resolve'; sawResolve = true; }
+            // Only the resolve clears color over an existing depth. No private pipeline names here: this file is its own bundle
+            else if (d0.colorAttachments[0].loadOp === 'clear' && d0.depthStencilAttachment?.depthLoadOp === 'load') {
+              def = 'PBR Resolve'; sawResolve = true;
+            } else def = 'VisBuffer';
           }
           return wrapPass(origRend(d1), s, def);
         }

@@ -635,12 +635,6 @@ export class AwningClothPlugin {
   onShadowRebuilt() { this._rebuildBindGroups(); }
   onClusterLightsRebuilt() { this._rebuildBindGroups(); }
   onEnvironmentRebuilt() { this._rebuildBindGroups(); }
-  onResize() {
-    this._boundDepthTex = null;
-    this._depthView = null;
-    this._boundNormalTex = null;
-    this._normalView = null;
-  }
 
   onBeforeRender(_scene, camera) {
     if (!this.enabled || !this._ready || this._allAwnings.length === 0 || !camera) {
@@ -700,7 +694,7 @@ export class AwningClothPlugin {
     q.writeBuffer(this.instBuf, 0, out.buffer, out.byteOffset, count * 64);
   }
 
-  onAfterOpaque(enc, targetView) {
+  onOpaque(enc, targetView) {
     if (!this.enabled || !this._ready || this._visibleCount === 0 || !this.r.depthTex) return;
     if (this.r.debugMode !== 0 && this.r.debugMode !== 5) return;
 
@@ -709,16 +703,7 @@ export class AwningClothPlugin {
     }
     if (!this.bg0Hdr) return;
 
-    if (this._boundDepthTex !== this.r.depthTex) {
-      this._depthView = this.r.depthTex.createView();
-      this._boundDepthTex = this.r.depthTex;
-    }
-
     const useNrm = this.r.hdrMode && this.r.normalMode && this.r.normalTex;
-    if (useNrm && this._boundNormalTex !== this.r.normalTex) {
-      this._normalView = this.r.normalTex.createView();
-      this._boundNormalTex = this.r.normalTex;
-    }
 
     const pipe = useNrm ? this.pHdrNrm : (this.r.hdrMode ? this.pHdr : this.pSdr);
     const bg0 = useNrm ? this.bg0HdrNrm : (this.r.hdrMode ? this.bg0Hdr : this.bg0Sdr);
@@ -726,10 +711,10 @@ export class AwningClothPlugin {
 
     const rp = enc.beginRenderPass({
       colorAttachments: useNrm
-        ? [{ view: targetView, loadOp: 'load', storeOp: 'store' }, { view: this._normalView, loadOp: 'load', storeOp: 'store' }]
+        ? [{ view: targetView, loadOp: 'load', storeOp: 'store' }, { view: this.r.normalView, loadOp: 'load', storeOp: 'store' }]
         : [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
       depthStencilAttachment: {
-        view: this._depthView,
+        view: this.r.depthView,
         depthLoadOp: 'load',
         depthStoreOp: 'store',
       },

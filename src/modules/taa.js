@@ -3,7 +3,7 @@
  *
  * - 16-phase centered Halton(2, 3) subpixel projection jitter (separates jittered Hi-Z `frame.prevViewProj`
  *   from unjittered camera & entity reprojection matrices).
- * - Viewport-scoped mesh-depth capture (`onAfterResolve`) + hybrid per-pixel motion vectors with 5-tap
+ * - Viewport-scoped mesh-depth capture (`onBeforeOpaque`) + hybrid per-pixel motion vectors with 5-tap
  *   closest-depth velocity dilation at internal resolution (`[renderW, renderH]`): exact rigid/affine entity
  *   motion from `visTex` + `prevInstanceBuf` guarded by `meshDepthTex == depthTex` (so terrain, grass, and
  *   impostors drawn over background meshes never inherit stale mesh velocity), camera reprojection elsewhere,
@@ -636,7 +636,8 @@ export class TAAPlugin {
     this._dispBgCache = [null, null];
   }
 
-  onAfterResolve(enc) {
+  // Mesh-only depth: copied before the opaque plugins add terrain and grass to it
+  onBeforeOpaque(enc) {
     if (!this.enabled || !this.meshDepthTex || !this.pMeshDepth) return;
     const r = this.r;
     const rw = r.renderW || 2, rh = r.renderH || 2;

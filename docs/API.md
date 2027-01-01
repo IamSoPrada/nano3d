@@ -79,9 +79,10 @@ GPU-baked 8×8 (64-angle) Hemi-Octahedral 3D Impostors with seamless handoff fro
 import { ImpostorPlugin } from '@iamsopradayou/nano3d/impostor';
 const impostors = await engine.use(new ImpostorPlugin({ grid: 8, atlasSize: 1024, maxSlots: 8 }));
 const pack = await engine.loadAsset('/world.n3d');
-impostors.bakeMesh(pack.meshByName.pine_tree, { switchDist: 85 });
+impostors.bakeMesh(pack.meshByName.pine_tree, { switchDist: 85, detail: 2 });
 // impostors.freeMesh(pack.meshByName.pine_tree) recycles the atlas slot (also called automatically by engine.unloadAsset)
 ```
+`detail: 2` doubles the pixels per side of every baked view. Use it for trees that switch close to the camera. It takes 4 neighbouring atlas slots instead of 1, so raise `maxSlots` to match: a slot of a 1024 px atlas takes about 12 MB of VRAM.
 
 ### `TransparentPlugin` (`@iamsopradayou/nano3d/transparent`)
 Weighted Blended OIT (McGuire & Bavoil) for `alphaMode === 2` materials (glass, shields, water, skinned holograms):
@@ -106,7 +107,20 @@ Real-Time 32-bit Visibility-Bitmask Multi-Bounce SSGI + 2-Pass À-Trous Denoiser
 import { GIPlugin } from '@iamsopradayou/nano3d/gi';
 const gi = await engine.use(new GIPlugin({ radius: 11.5, intensity: 0.95, multiBounce: 0.5, fastMode: false }));
 ```
-**Custom draw passes (`onAfterOpaque`):** in HDR mode (`engine.renderer.hdrMode`) the alpha channel of the color target holds the diffuse albedo luminance of the visible surface, and `GIPlugin` multiplies the bounce light by it. An opaque pass must write `dot(albedo, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - metallic)` to alpha; with `1.0` the surface receives bounce light as if it were white. A blended pass must keep the existing value: `alpha: { srcFactor: 'zero', dstFactor: 'one' }`. A blended pass that hides the surface, such as fog or water, may reduce it instead: `alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' }`.
+With `beforeBlend: true` the bounce light is added before water, fog, glass and smoke instead of after them. It then shares their render pass, which is faster on tile-based GPUs, but particles and OIT surfaces stop bouncing light. Default: `false`.
+
+**Custom draw passes, in frame order:**
+
+| Hook | Use it for |
+| :--- | :--- |
+| `onBeforeOpaque(enc, scene, camera, dt)` | Compute that needs only the mesh depth |
+| `onOpaque(enc, targetView, depthTex, scene, camera, dt)` | Opaque draws, and anything that writes depth or normals |
+| `onBeforeBlend(enc, targetView, depthTex, scene, camera, dt)` | Compute that reads the final depth and normals |
+| `onAfterOpaque(enc, targetView, depthTex, scene, camera, dt)` | Blended draws |
+
+The renderer merges consecutive render passes when they use the same attachment views and load what the previous one stored. Any compute pass or copy in between ends the merge. Pass the `targetView` argument, `engine.renderer.depthView` and `engine.renderer.normalView` themselves: a view from your own `createView()` call never merges. A plugin that writes depth or normals in `onAfterOpaque` still draws, but SSR and volumetrics have already read both by then, so move it to `onOpaque`.
+
+**Alpha of the color target:** in HDR mode (`engine.renderer.hdrMode`) the alpha channel of the color target holds the diffuse albedo luminance of the visible surface, and `GIPlugin` multiplies the bounce light by it. An opaque pass must write `dot(albedo, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - metallic)` to alpha; with `1.0` the surface receives bounce light as if it were white. A blended pass must keep the existing value: `alpha: { srcFactor: 'zero', dstFactor: 'one' }`. A blended pass that hides the surface, such as fog or water, may reduce it instead: `alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' }`.
 
 ### `TAAPlugin` (`@iamsopradayou/nano3d/taa`)
 16-phase Halton(2, 3) Temporal Anti-Aliasing & Temporal Super-Resolution Upscaler (`internal -> full canvas` resolution) with per-entity motion vectors (`visTex` + `prevInstanceBuf` guarded by `meshDepthTex`), 5-tap bicubic Catmull-Rom history sampling, Karis-weighted 3×3 YCoCg variance clamping, and optional fused 8-tap velocity motion blur (`motionBlur: 0..1`, automatically excluding `noMotionBlur: true` entities without touching TAA history):

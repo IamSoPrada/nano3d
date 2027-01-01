@@ -297,6 +297,12 @@ export interface Nano3DPlugin {
   onMeshUnloaded?(meshId: number): void;
   onBeforeRender?(scene: SceneSoA, camera: Camera, elapsedSec: number, dt: number): void;
   updateCascades?(camera: Camera, sx: number, sy: number, sz: number, matrices: Float32Array[], splits: Float32Array): void;
+  /** Compute that needs only the mesh depth. Runs before the resolve, so it does not split the opaque pass. */
+  onBeforeOpaque?(enc: GPUCommandEncoder, scene: SceneSoA, camera: Camera, dt: number): void;
+  /** Opaque draws. Passes over the same attachment views with `loadOp: 'load'` are merged with the resolve into one. */
+  onOpaque?(enc: GPUCommandEncoder, targetView: GPUTextureView, depthTex: GPUTexture, scene: SceneSoA, camera: Camera, dt: number): void;
+  /** Compute that reads the final depth and normals. Runs after all `onOpaque` and before all `onAfterOpaque`. */
+  onBeforeBlend?(enc: GPUCommandEncoder, targetView: GPUTextureView, depthTex: GPUTexture, scene: SceneSoA, camera: Camera, dt: number): void;
   /** With `renderer.hdrMode`, opaque passes write diffuse albedo luminance to alpha and blended passes keep alpha: GIPlugin reads it. */
   onAfterOpaque?(enc: GPUCommandEncoder, targetView: GPUTextureView, depthTex: GPUTexture, scene: SceneSoA, camera: Camera, dt: number): void;
   onPostProcess?(enc: GPUCommandEncoder, hdrTex: GPUTexture, depthTex: GPUTexture, swapView: GPUTextureView, camera: Camera, querySet: GPUQuerySet | null): void;
@@ -412,6 +418,9 @@ export declare class WebGPURenderer {
   hdrMode: boolean;
   normalMode: boolean;
   normalTex: GPUTexture | null;
+  /** Views the core passes use. Use these very objects in `onOpaque`: passes are merged only when the views are identical. */
+  depthView: GPUTextureView;
+  normalView: GPUTextureView | null;
   dxt5nm: boolean;
   texFormat: string;
   supportsBC: boolean;

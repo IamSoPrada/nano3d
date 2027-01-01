@@ -628,7 +628,8 @@ export class VolumetricsPlugin {
     return this._upBg;
   }
 
-  onAfterOpaque(enc, targetView, _depthTex, _scene, camera) {
+  onBeforeBlend(enc, _targetView, _depthTex, _scene, camera) {
+    this._draw = false;
     const r = this.r;
     if (!this.enabled || !this.volTex || !r.hdrMode) return;
     if (r.debugMode !== 0) return;
@@ -660,7 +661,12 @@ export class VolumetricsPlugin {
     cp.setBindGroup(0, this._getMarchBg());
     cp.dispatchWorkgroups(Math.ceil(volW / 8), Math.ceil(volH / 8), 1);
     cp.end();
+    this._draw = true;
+  }
 
+  onAfterOpaque(enc, targetView) {
+    if (!this._draw) return;
+    const rw = this.r.renderW || 2, rh = this.r.renderH || 2;
     // 2. Depth-aware bilateral upsample & premultiplied composite onto HDR target before transparency & TAA
     const rp = enc.beginRenderPass({
       colorAttachments: [{ view: targetView, loadOp: 'load', storeOp: 'store' }],

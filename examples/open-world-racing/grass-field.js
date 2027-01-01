@@ -949,8 +949,6 @@ export class GrassFieldPlugin {
     this._carActive = 0;
 
     this._boundShadow = null;
-    this._boundDepthTex = null;
-    this._depthView = null;
     this._ready = false;
   }
 
@@ -1108,13 +1106,6 @@ export class GrassFieldPlugin {
     this.fastMode = !!v;
   }
 
-  onResize() {
-    this._boundDepthTex = null;
-    this._depthView = null;
-    this._boundNormalTex = null;
-    this._normalView = null;
-  }
-
   onBeforeRender(scene, camera) {
     if (!this.enabled || !this._ready) return;
 
@@ -1167,7 +1158,8 @@ export class GrassFieldPlugin {
     q.writeBuffer(this.drawArgsBuf, 0, this._drawReset);
   }
 
-  onAfterOpaque(enc, targetView) {
+  onBeforeOpaque(enc) {
+    this._draw = false;
     if (!this.enabled || !this._ready || !this.r.depthTex) return;
     if (this.r.debugMode !== 0 && this.r.debugMode !== 5) return;
 
@@ -1176,32 +1168,27 @@ export class GrassFieldPlugin {
     }
     if (!this.bgDrawHdr) return;
 
-    if (this._boundDepthTex !== this.r.depthTex) {
-      this._depthView = this.r.depthTex.createView();
-      this._boundDepthTex = this.r.depthTex;
-    }
-
     const gDim = this.fastMode ? 184 : GRID_DIM;
     const cp = enc.beginComputePass();
     cp.setPipeline(this.pCull);
     cp.setBindGroup(0, this.bgCull);
     cp.dispatchWorkgroups(gDim >> 3, gDim >> 3, 1);
     cp.end();
+    this._draw = true;
+  }
 
+  onOpaque(enc, targetView) {
+    if (!this._draw) return;
     const useNrm = this.r.hdrMode && this.r.normalMode && this.r.normalTex;
-    if (useNrm && this._boundNormalTex !== this.r.normalTex) {
-      this._normalView = this.r.normalTex.createView();
-      this._boundNormalTex = this.r.normalTex;
-    }
     const pipe = useNrm ? this.pHdrNrm : (this.r.hdrMode ? this.pHdr : this.pSdr);
     const bg = useNrm ? this.bgDrawHdrNrm : (this.r.hdrMode ? this.bgDrawHdr : this.bgDrawSdr);
     const bgEnv = useNrm ? this.bgEnvHdrNrm : (this.r.hdrMode ? this.bgEnvHdr : this.bgEnvSdr);
     const rp = enc.beginRenderPass({
       colorAttachments: useNrm
-        ? [{ view: targetView, loadOp: 'load', storeOp: 'store' }, { view: this._normalView, loadOp: 'load', storeOp: 'store' }]
+        ? [{ view: targetView, loadOp: 'load', storeOp: 'store' }, { view: this.r.normalView, loadOp: 'load', storeOp: 'store' }]
         : [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
       depthStencilAttachment: {
-        view: this._depthView,
+        view: this.r.depthView,
         depthLoadOp: 'load',
         depthStoreOp: 'store',
       },
@@ -1223,8 +1210,6 @@ export class GrassFieldPlugin {
     this.paramsUbo = null;
     this.visibleTuftsBuf = null;
     this.drawArgsBuf = null;
-    this._depthView = null;
-    this._boundDepthTex = null;
     this._boundShadow = null;
   }
 }

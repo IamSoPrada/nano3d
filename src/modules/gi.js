@@ -331,6 +331,9 @@ export class GIPlugin {
     // half-res trace uses at 1600x900. Measured on moving frames at ultra: 55-56 dB PSNR to the full trace, 12-15 ms cheaper.
     // QualityPlugin keeps fast mode on in 'ultra' while this is true.
     this.fastAtNativeRes = opts.fastAtNativeRes !== false;
+    // true: composite before the blended draws. Fog and water then cover the bounce light and the composite shares
+    // their render pass, but particles and OIT surfaces no longer bounce light themselves.
+    this.beforeBlend = !!opts.beforeBlend;
     this._frame = 0;
     this._uboF32 = new Float32Array(28);
     this._prevGiW = 0;
@@ -456,7 +459,11 @@ export class GIPlugin {
 
   onBeforeRender() {}
 
-  onAfterOpaque(enc, targetView) {
+  onBeforeBlend(enc, targetView) { if (this.beforeBlend) this._render(enc, targetView); }
+
+  onAfterOpaque(enc, targetView) { if (!this.beforeBlend) this._render(enc, targetView); }
+
+  _render(enc, targetView) {
     if (!this.giRaw || !this.bgTrace) return;
     this._syncDims();
     const gx = Math.ceil(this.giW / 8), gy = Math.ceil(this.giH / 8);

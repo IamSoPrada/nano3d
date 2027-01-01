@@ -69,6 +69,7 @@ fn bake_vs(@builtin(vertex_index) vIdx: u32, @builtin(instance_index) clLocal: u
 struct BakeFrag {
   @location(0) albedoAlpha: vec4f,
   @location(1) normalEm: vec4f,
+  @location(2) height: f32,
 }
 
 @fragment
@@ -99,7 +100,31 @@ fn bake_fs(inp: BakeOut) -> BakeFrag {
   }
   let colSrgb = pow(clamp(col, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
   let n = normalize(inp.normal) * 0.5 + 0.5;
-  return BakeFrag(vec4f(colSrgb, 1.0), vec4f(n, emStrength));
+  // Height above the view plane through the mesh center, -1..1 radius (the view volume is 4 radii deep)
+  return BakeFrag(vec4f(colSrgb, 1.0), vec4f(n, emStrength), 1.5 - 2.0 * inp.pos.z);
+}
+`;
+
+// Averages 2x2 texels: the bake is drawn at twice the size, then shrunk into mip 0 and the smaller mips
+const SHADER_IMP_MIP = /* wgsl */ `
+@group(0) @binding(0) var src0: texture_2d<f32>;
+@group(0) @binding(1) var src1: texture_2d<f32>;
+@group(0) @binding(2) var src2: texture_2d<f32>;
+@group(0) @binding(3) var linSamp: sampler;
+struct MipOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
+@vertex
+fn mip_vs(@builtin(vertex_index) i: u32) -> MipOut {
+  let c = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+  return MipOut(vec4f(c.x * 2.0 - 1.0, 1.0 - c.y * 2.0, 0.0, 1.0), c);
+}
+struct MipFrag { @location(0) a: vec4f, @location(1) b: vec4f, @location(2) c: f32 }
+@fragment
+fn mip_fs(inp: MipOut) -> MipFrag {
+  return MipFrag(
+    textureSampleLevel(src0, linSamp, inp.uv, 0.0),
+    textureSampleLevel(src1, linSamp, inp.uv, 0.0),
+    textureSampleLevel(src2, linSamp, inp.uv, 0.0).r,
+  );
 }
 `;
 
@@ -178,15 +203,24 @@ struct InstanceData { model: mat4x4f, info: vec4u }
 @group(1) @binding(0) var albedoAtlas: texture_2d_array<f32>;
 @group(1) @binding(1) var normalAtlas: texture_2d_array<f32>;
 @group(1) @binding(2) var linSamp: sampler;
+@group(1) @binding(14) var heightAtlas: texture_2d_array<f32>;
 
 struct ImpOut {
   @builtin(position) pos: vec4f,
-  @location(0) localUV: vec2f,
-  @location(1) worldPos: vec3f,
-  @location(2) @interpolate(flat) cell01: vec4f, // xy=cell0, zw=cell1
-  @location(3) @interpolate(flat) cell2W: vec4f, // xy=cell2, z=w0, w=w1
-  @location(4) @interpolate(flat) instAndSlot: vec2u,
+  @location(0) worldPos: vec3f,
+  // Where the camera ray meets baked view k at height h: (rayK.xy + rayK.zw * h) / rayDepth[k], exact under perspective
+  @location(1) ray0: vec4f,
+  @location(2) ray1: vec4f,
+  @location(3) ray2: vec4f,
+  @location(4) rayDepth: vec3f,
+  @location(5) @interpolate(flat) view0: vec4f, // xy=cell in its layer, z=layer, w=blend weight
+  @location(6) @interpolate(flat) view1: vec4f,
+  @location(7) @interpolate(flat) view2: vec4f,
+  @location(8) @interpolate(flat) instId: u32,
+  @location(9) @interpolate(flat) perLayerLod: vec2f, // x=cells per layer side, y=atlas mip level
 }
+
+// Slot word: bits 0-7 first atlas layer, 8-15 detail (layers per side), 16-23 cell half-width as a fraction of the radius
 
 fn hemiOctEncode(dIn: vec3f) -> vec2f {
   var d = dIn;
@@ -196,6 +230,25 @@ fn hemiOctEncode(dIn: vec3f) -> vec2f {
   let x = d.x / l1;
   let z = d.z / l1;
   return clamp(vec2f((x + z) * 0.5 + 0.5, (x - z) * 0.5 + 0.5), vec2f(0.0), vec2f(1.0));
+}
+
+struct ViewRay { ray: vec4f, depth: f32 }
+
+// p and cam are relative to the mesh center in radii, in object space
+fn viewRay(cell: vec2f, p: vec3f, cam: vec3f, width: f32) -> ViewRay {
+  // Same camera frame as in the bake
+  let o = cell / (gridParam.x - 1.0) * 2.0 - 1.0;
+  let xz = vec2f(o.x + o.y, o.x - o.y) * 0.5;
+  let n = normalize(vec3f(xz.x, max(0.002, 1.0 - abs(xz.x) - abs(xz.y)), xz.y));
+  let right = normalize(cross(select(vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, 1.0), abs(n.y) > 0.98), n));
+  let toUv = mat2x3f(right * 0.5 / width, cross(n, right) * -0.5);
+  let d = p - cam;
+  return ViewRay(vec4f((cam * dot(p, n) - p * dot(cam, n)) * toUv, d * toUv), dot(d, n));
+}
+
+fn viewCell(cell: vec2f, slot: u32, perLayer: f32, w: f32) -> vec4f {
+  let page = floor(cell / perLayer);
+  return vec4f(cell - page * perLayer, f32(slot & 255u) + page.y * f32((slot >> 8u) & 255u) + page.x, w);
 }
 
 @vertex
@@ -215,7 +268,8 @@ fn imp_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) slotIdx: u32)
   let lRight = normalize(cross(lUpRef, lv));
   let lUp = cross(lv, lRight);
 
-  let wRight = (inst.model * vec4f(lRight * mm.lodErrRad.w, 0.0)).xyz;
+  let width = f32((mm.lodStarts.w >> 16u) & 255u) / 255.0;
+  let wRight = (inst.model * vec4f(lRight * mm.lodErrRad.w * width, 0.0)).xyz;
   let wUp = (inst.model * vec4f(lUp * mm.lodErrRad.w, 0.0)).xyz;
 
   var c = vec2f(0.0);
@@ -229,7 +283,6 @@ fn imp_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) slotIdx: u32)
   }
 
   let wp = wc + wRight * c.x + wUp * c.y;
-  let localUV = vec2f(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
 
   // Compute enclosing triangle of 3 octahedral cells & exact barycentric weights
   let gMax = gridParam.x - 1.0;
@@ -240,14 +293,51 @@ fn imp_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) slotIdx: u32)
   let c0 = f;
   let c1 = f + vec2f(1.0, 1.0);
   let c2 = f + select(vec2f(0.0, 1.0), vec2f(1.0, 0.0), upper);
-  let w0 = 1.0 - max(fr.x, fr.y);
-  let w1 = min(fr.x, fr.y);
-  return ImpOut(frame.viewProj * vec4f(wp, 1.0), localUV, wp, vec4f(c0, c1), vec4f(c2, w0, w1), vec2u(instId, mm.lodStarts.w));
+  // Seen from the ground, one view has almost no weight. Weights fade to exact zero, so its texture reads are skipped
+  var w = max(vec3f(1.0 - max(fr.x, fr.y), min(fr.x, fr.y), abs(fr.x - fr.y)) - 0.05, vec3f(0.0));
+  w /= w.x + w.y + w.z;
+  let scale = vec3f(length(inst.model[0].xyz), length(inst.model[1].xyz), length(inst.model[2].xyz));
+  let camRel = frame.camPosTime.xyz - wc;
+  let cam = vec3f(dot(camRel, r0), dot(camRel, r1), dot(camRel, r2)) / (scale * mm.lodErrRad.w);
+  let p = lRight * c.x * width + lUp * c.y;
+  let v0 = viewRay(c0, p, cam, width);
+  let v1 = viewRay(c1, p, cam, width);
+  let v2 = viewRay(c2, p, cam, width);
+
+  let slot = mm.lodStarts.w;
+  let perLayer = ceil(gridParam.x / f32((slot >> 8u) & 255u));
+  // Texels of one view against the pixels it covers on screen
+  let lens = length(vec3f(frame.viewProj[0].y, frame.viewProj[1].y, frame.viewProj[2].y));
+  let px = mm.lodErrRad.w * scale.y * lens / length(camRel) * frame.screenParams.y;
+  let lod = log2(f32(textureDimensions(albedoAtlas).x) / perLayer / px);
+  return ImpOut(
+    frame.viewProj * vec4f(wp, 1.0), wp, v0.ray, v1.ray, v2.ray, vec3f(v0.depth, v1.depth, v2.depth),
+    viewCell(c0, slot, perLayer, w.x), viewCell(c1, slot, perLayer, w.y), viewCell(c2, slot, perLayer, w.z),
+    instId, vec2f(perLayer, lod),
+  );
 }
 
 fn acesFilm(x: vec3f) -> vec3f {
   let a = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
   return select(1.055 * pow(a, vec3f(1.0 / 2.4)) - 0.055, a * 12.92, a <= vec3f(0.0031308));
+}
+
+struct ImpTexel { alb: vec4f, uv: vec2f }
+
+// Reads one baked view at the point where the camera ray meets the mesh, so the three blended views line up
+fn sampleView(view: vec4f, ray: vec4f, depth: f32, perLayerLod: vec2f) -> ImpTexel {
+  if (view.w == 0.0) { return ImpTexel(vec4f(0.0), vec2f(0.0)); }
+  let mid = view.xy + 0.5;
+  let layer = u32(view.z);
+  let flatUv = (mid + clamp(ray.xy / depth, vec2f(-0.49), vec2f(0.49))) / perLayerLod.x;
+  let h = textureSampleLevel(heightAtlas, linSamp, flatUv, layer, perLayerLod.y).r * 2.0 - 1.0;
+  let uv = (mid + clamp((ray.xy + ray.zw * h) / depth, vec2f(-0.49), vec2f(0.49))) / perLayerLod.x;
+  return ImpTexel(textureSampleLevel(albedoAtlas, linSamp, uv, layer, perLayerLod.y) * view.w, uv);
+}
+
+fn sampleNormal(view: vec4f, uv: vec2f, lod: f32) -> vec4f {
+  if (view.w == 0.0) { return vec4f(0.0); }
+  return textureSampleLevel(normalAtlas, linSamp, uv, u32(view.z), lod) * view.w;
 }
 
 struct ImpMRT {
@@ -256,31 +346,17 @@ struct ImpMRT {
 }
 
 fn evalImpostorPixel(inp: ImpOut) -> vec4f {
-  let invG = gridParam.y;
-  let padUV = clamp(inp.localUV, vec2f(0.01), vec2f(0.99));
-  let uv0 = (inp.cell01.xy + padUV) * invG;
-  let uv1 = (inp.cell01.zw + padUV) * invG;
-  let uv2 = (inp.cell2W.xy + padUV) * invG;
-  let layer = i32(inp.instAndSlot.y);
+  let t0 = sampleView(inp.view0, inp.ray0, inp.rayDepth.x, inp.perLayerLod);
+  let t1 = sampleView(inp.view1, inp.ray1, inp.rayDepth.y, inp.perLayerLod);
+  let t2 = sampleView(inp.view2, inp.ray2, inp.rayDepth.z, inp.perLayerLod);
 
-  let w0 = inp.cell2W.z;
-  let w1 = inp.cell2W.w;
-  let w2 = max(0.0, 1.0 - w0 - w1);
-
-  let a0 = textureSampleLevel(albedoAtlas, linSamp, uv0, layer, 0.0);
-  let a1 = textureSampleLevel(albedoAtlas, linSamp, uv1, layer, 0.0);
-  let a2 = textureSampleLevel(albedoAtlas, linSamp, uv2, layer, 0.0);
-  let n0 = textureSampleLevel(normalAtlas, linSamp, uv0, layer, 0.0);
-  let n1 = textureSampleLevel(normalAtlas, linSamp, uv1, layer, 0.0);
-  let n2 = textureSampleLevel(normalAtlas, linSamp, uv2, layer, 0.0);
-
-  let alpha = a0.a * w0 + a1.a * w1 + a2.a * w2;
-  if (alpha < 0.45) { discard; }
-
-  let wSum = max(1e-4, a0.a * w0 + a1.a * w1 + a2.a * w2);
-  let albSrgb = (a0.rgb * a0.a * w0 + a1.rgb * a1.a * w1 + a2.rgb * a2.a * w2) / wSum;
+  // The atlas is empty (all zero) around the mesh, so filtered texels are already weighted by their coverage
+  let albMix = t0.alb + t1.alb + t2.alb;
+  if (albMix.a < 0.45) { discard; }
+  let albSrgb = albMix.rgb / albMix.a;
   let albLin = pow(max(albSrgb, vec3f(0.0)), vec3f(2.2));
-  let nMix = (n0 * a0.a * w0 + n1 * a1.a * w1 + n2 * a2.a * w2) / wSum;
+  let lod = inp.perLayerLod.y;
+  let nMix = (sampleNormal(inp.view0, t0.uv, lod) + sampleNormal(inp.view1, t1.uv, lod) + sampleNormal(inp.view2, t2.uv, lod)) / albMix.a;
   let objN = normalize(nMix.xyz * 2.0 - 1.0);
   let emBoost = nMix.a * 4.0;
 
@@ -288,7 +364,7 @@ fn evalImpostorPixel(inp: ImpOut) -> vec4f {
   let dbg = flags & 15u;
   let hdrLinear = (flags & 16u) != 0u;
 
-  let inst = instances[inp.instAndSlot.x];
+  let inst = instances[inp.instId];
   let m0 = inst.model[0].xyz; let m1 = inst.model[1].xyz; let m2 = inst.model[2].xyz;
   let cf0 = cross(m1, m2); let sg = select(1.0, -1.0, dot(m0, cf0) < 0.0);
   let N = normalize(mat3x3f(cf0 * sg, cross(m2, m0) * sg, cross(m0, m1) * sg) * objN);
@@ -331,6 +407,8 @@ fn imp_mrt_fs(inp: ImpOut) -> ImpMRT {
 }
 `;
 
+const MIPS = 4; // an 8x8 atlas of 1024 px still has 16 px per view in the last mip
+
 function hemiOctDecode(u, v) {
   const ox = u * 2 - 1, oz = v * 2 - 1;
   const x = (ox + oz) * 0.5, z = (ox - oz) * 0.5;
@@ -345,8 +423,6 @@ export class ImpostorPlugin {
     this.atlasSize = opts.atlasSize ?? 1024;
     this.maxSlots = opts.maxSlots ?? 8;
     this.maxInstances = opts.maxInstances ?? 131072;
-    this._slotCursor = 0;
-    this._freeSlots = [];
     this._meshSlots = new Map();
     this._resetArgs = new Uint32Array([6, 0, 0, 0]);
   }
@@ -363,10 +439,11 @@ export class ImpostorPlugin {
     this.bakeUbo = d.createBuffer({ size: 80, usage: U.UNIFORM | U.COPY_DST });
 
     const uAtlas = T.RENDER_ATTACHMENT | T.TEXTURE_BINDING;
-    this.albedoAtlas = d.createTexture({ size: [this.atlasSize, this.atlasSize, this.maxSlots], format: 'rgba8unorm', usage: uAtlas });
-    this.normalAtlas = d.createTexture({ size: [this.atlasSize, this.atlasSize, this.maxSlots], format: 'rgba8unorm', usage: uAtlas });
-    this._bakeDepth = d.createTexture({ size: [this.atlasSize, this.atlasSize], format: 'depth32float', usage: T.RENDER_ATTACHMENT });
-    this.linSamp = d.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
+    const atlas = { size: [this.atlasSize, this.atlasSize, this.maxSlots], mipLevelCount: MIPS, format: 'rgba8unorm', usage: uAtlas };
+    this.albedoAtlas = d.createTexture(atlas);
+    this.normalAtlas = d.createTexture(atlas);
+    this.heightAtlas = d.createTexture({ ...atlas, format: 'r8unorm' });
+    this.linSamp = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
 
     const mkMod = async (label, code) => {
       const m = d.createShaderModule({ label, code });
@@ -375,8 +452,9 @@ export class ImpostorPlugin {
       if (errs.length) throw new Error(`WGSL [${label}]: ` + errs.map((e) => `L${e.lineNum}:${e.linePos} ${e.message}`).join(' | '));
       return m;
     };
-    const [mBake, mCull, mDraw] = await Promise.all([
+    const [mBake, mMip, mCull, mDraw] = await Promise.all([
       mkMod('impBake', SHADER_IMP_BAKE),
+      mkMod('impMip', SHADER_IMP_MIP),
       mkMod('impCull', SHADER_IMP_CULL),
       mkMod('impDraw', SHADER_IMP_DRAW),
     ]);
@@ -393,13 +471,19 @@ export class ImpostorPlugin {
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
     });
 
-    [this.pBake, this.pCull, this.pDrawSdr, this.pDrawHdr, this.pDrawHdrNrm] = await Promise.all([
+    const bakeTargets = [{ format: 'rgba8unorm' }, { format: 'rgba8unorm' }, { format: 'r8unorm' }];
+    [this.pBake, this.pMip, this.pCull, this.pDrawSdr, this.pDrawHdr, this.pDrawHdrNrm] = await Promise.all([
       d.createRenderPipelineAsync({
         layout: 'auto',
         vertex: { module: mBake, entryPoint: 'bake_vs' },
-        fragment: { module: mBake, entryPoint: 'bake_fs', targets: [{ format: 'rgba8unorm' }, { format: 'rgba8unorm' }] },
+        fragment: { module: mBake, entryPoint: 'bake_fs', targets: bakeTargets },
         primitive: { topology: 'triangle-list', cullMode: 'back', frontFace: 'ccw' },
         depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+      }),
+      d.createRenderPipelineAsync({
+        layout: 'auto',
+        vertex: { module: mMip, entryPoint: 'mip_vs' },
+        fragment: { module: mMip, entryPoint: 'mip_fs', targets: bakeTargets },
       }),
       d.createComputePipelineAsync({ layout: 'auto', compute: { module: mCull, entryPoint: 'imp_cull_cs' } }),
       mkDraw(this.r.format),
@@ -430,6 +514,7 @@ export class ImpostorPlugin {
       [11, r.shTexG.createView({ dimension: '3d' })],
       [12, r.shTexB.createView({ dimension: '3d' })],
       [13, r.spotShadowTex.createView({ dimension: '2d-array' })],
+      [14, this.heightAtlas.createView({ dimension: '2d-array' })],
     ];
     this.bgDrawTexSdr = r._bg(this.pDrawSdr, 1, atlasEntries);
     this.bgDrawTexHdr = r._bg(this.pDrawHdr, 1, atlasEntries);
@@ -472,23 +557,31 @@ export class ImpostorPlugin {
     ]);
   }
 
+  /** Finds `n` neighbouring free atlas layers. */
+  _allocLayers(n) {
+    const used = [...this._meshSlots.values()];
+    for (let at = 0; at + n <= this.maxSlots; at++) {
+      if (used.every((u) => at + n <= u.slot || at >= u.slot + u.detail ** 2)) return at;
+    }
+    throw new Error(`Max impostor slots (${this.maxSlots}) exceeded`);
+  }
+
   /**
-   * Automatically bakes an 8x8 (64-angle) Hemi-Octahedral 3D Impostor atlas for `meshId` on GPU (~2 ms!)
+   * Automatically bakes an 8x8 (64-angle) Hemi-Octahedral 3D Impostor atlas for `meshId` on GPU
    * and registers its distance handoff threshold with the core GPU cull pipeline.
+   * `detail: 2` gives every view twice the pixels per side and takes 4 atlas slots instead of 1.
    */
   bakeMesh(meshId, opts = {}) {
     const info = this.r._meshInfos[meshId];
     if (!info || info.isSkinned) return -1;
-    let slot;
-    if (this._meshSlots.has(meshId)) {
-      slot = this._meshSlots.get(meshId);
-    } else if (this._freeSlots.length > 0) {
-      slot = this._freeSlots.pop();
-    } else {
-      if (this._slotCursor >= this.maxSlots) throw new Error(`Max impostor slots (${this.maxSlots}) exceeded`);
-      slot = this._slotCursor++;
+    let { slot, detail } = this._meshSlots.get(meshId) ?? {};
+    const wanted = opts.detail ?? detail ?? 1;
+    if (detail !== wanted) {
+      if (detail) this.freeMesh(meshId);
+      detail = wanted;
+      slot = this._allocLayers(detail * detail);
+      this._meshSlots.set(meshId, { slot, detail });
     }
-    this._meshSlots.set(meshId, slot);
     const switchDist = opts.switchDist ?? Math.max(45, info.radius * 18);
 
     // Ensure Mega-Buffer & Materials are uploaded to GPU before baking!
@@ -496,11 +589,22 @@ export class ImpostorPlugin {
     const d = this.r.device;
 
     const G = this.grid;
-    const cellPx = this.atlasSize / G;
+    const perLayer = Math.ceil(G / detail);
+    const cellPx = (this.atlasSize * 2) / perLayer;
     const [cx, cy, cz] = info.center;
     const rad = info.radius;
+    // Views turn around the vertical axis, so a tall mesh fits a narrower cell. The two steepest view rings use a tilted
+    // right vector (up to 0.2 of the height), and the margin keeps neighbouring views apart in the smaller mips
+    const pos = info._mesh.physPositions;
+    let halfW = 0;
+    for (let i = 0; i < pos.length; i += 4) {
+      const x = pos[i] - cx, y = pos[i + 1] - cy, z = pos[i + 2] - cz;
+      halfW = Math.max(halfW, Math.hypot(x, z), Math.abs(x) + Math.abs(y) * 0.2);
+    }
+    const width = Math.min(255, Math.ceil((halfW / rad) * 1.07 * 255)) || 255;
+    const radW = (rad * width) / 255;
     const view = new Float32Array(16), proj = new Float32Array(16), vp = new Float32Array(16);
-    mat4OrthoWebGPU(proj, -rad, rad, -rad, rad, 0.01, rad * 4.0);
+    mat4OrthoWebGPU(proj, -radW, radW, -rad, rad, 0.01, rad * 4.0);
 
     // Pre-write all 64 cell matrices into one uniform buffer array or bake cell-by-cell cleanly
     const cellUboBytes = 256; // WebGPU dynamic uniform alignment
@@ -521,43 +625,53 @@ export class ImpostorPlugin {
     d.queue.writeBuffer(cellBuf, 0, allCells);
 
     const enc = d.createCommandEncoder();
-    const albView = this.albedoAtlas.createView({ dimension: '2d', baseArrayLayer: slot, arrayLayerCount: 1 });
-    const nrmView = this.normalAtlas.createView({ dimension: '2d', baseArrayLayer: slot, arrayLayerCount: 1 });
-    const depView = this._bakeDepth.createView();
+    const big = { size: [this.atlasSize * 2, this.atlasSize * 2], usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING };
+    const temp = ['rgba8unorm', 'rgba8unorm', 'r8unorm', 'depth32float'].map((format) => d.createTexture({ ...big, format }));
+    const tempViews = temp.map((t) => t.createView());
+    const pass = (views, loadOp, depth) => enc.beginRenderPass({
+      colorAttachments: views.map((view, i) => ({ view, clearValue: i < 2 ? [0, 0, 0, 0] : [0.5, 0, 0, 0], loadOp, storeOp: 'store' })),
+      depthStencilAttachment: depth && { view: depth, depthClearValue: 1.0, depthLoadOp: loadOp, depthStoreOp: 'store' },
+    });
 
-    for (let gy = 0; gy < G; gy++) {
-      for (let gx = 0; gx < G; gx++) {
-        const first = gx === 0 && gy === 0;
-        const off = (gy * G + gx) * cellUboBytes;
-        enc.copyBufferToBuffer(cellBuf, off, this.bakeUbo, 0, 80);
-        const rp = enc.beginRenderPass({
-          colorAttachments: [
-            { view: albView, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: first ? 'clear' : 'load', storeOp: 'store' },
-            { view: nrmView, clearValue: { r: 0.5, g: 0.5, b: 1, a: 0 }, loadOp: first ? 'clear' : 'load', storeOp: 'store' },
-          ],
-          depthStencilAttachment: { view: depView, depthClearValue: 1.0, depthLoadOp: first ? 'clear' : 'load', depthStoreOp: 'store' },
-        });
-        rp.setViewport(gx * cellPx, gy * cellPx, cellPx, cellPx, 0, 1);
-        rp.setScissorRect(gx * cellPx, gy * cellPx, cellPx, cellPx);
-        rp.setPipeline(this.pBake);
-        rp.setBindGroup(0, this.bgBakeGeo);
-        rp.setBindGroup(1, this.bgBakeMat);
-        rp.draw(384, info.lod0Count, 0, 0);
+    for (let layer = 0; layer < detail * detail; layer++) {
+      const px = (layer % detail) * perLayer, py = Math.floor(layer / detail) * perLayer;
+      let loadOp = 'clear';
+      for (let gy = py; gy < Math.min(G, py + perLayer); gy++) {
+        for (let gx = px; gx < Math.min(G, px + perLayer); gx++) {
+          enc.copyBufferToBuffer(cellBuf, (gy * G + gx) * cellUboBytes, this.bakeUbo, 0, 80);
+          const rp = pass(tempViews.slice(0, 3), loadOp, tempViews[3]);
+          loadOp = 'load';
+          rp.setViewport((gx - px) * cellPx, (gy - py) * cellPx, cellPx, cellPx, 0, 1);
+          rp.setPipeline(this.pBake);
+          rp.setBindGroup(0, this.bgBakeGeo);
+          rp.setBindGroup(1, this.bgBakeMat);
+          rp.draw(384, info.lod0Count, 0, 0);
+          rp.end();
+        }
+      }
+      let from = tempViews.slice(0, 3);
+      for (let m = 0; m < MIPS; m++) {
+        const to = [this.albedoAtlas, this.normalAtlas, this.heightAtlas].map((t) => t.createView({
+          dimension: '2d', baseArrayLayer: slot + layer, arrayLayerCount: 1, baseMipLevel: m, mipLevelCount: 1,
+        }));
+        const rp = pass(to, 'clear');
+        rp.setPipeline(this.pMip);
+        rp.setBindGroup(0, this.r._bg(this.pMip, 0, [...from, this.linSamp]));
+        rp.draw(3);
         rp.end();
+        from = to;
       }
     }
     d.queue.submit([enc.finish()]);
     cellBuf.destroy();
+    for (const t of temp) t.destroy();
 
-    this.r.setMeshImpostor(meshId, slot, switchDist);
+    this.r.setMeshImpostor(meshId, slot | (detail << 8) | (width << 16), switchDist);
     return slot;
   }
 
   freeMesh(meshId) {
-    const slot = this._meshSlots.get(meshId);
-    if (slot === undefined) return false;
-    this._meshSlots.delete(meshId);
-    this._freeSlots.push(slot);
+    if (!this._meshSlots.delete(meshId)) return false;
     this.r?.setMeshImpostor(meshId, 0xffffffff, 1e9);
     return true;
   }
@@ -566,40 +680,31 @@ export class ImpostorPlugin {
     this.freeMesh(meshId);
   }
 
-  onResize() {
-    this._depthView = this.r?.depthTex?.createView() || null;
-  }
-
   onBeforeRender() {
     if (this._meshSlots.size === 0) return;
     this.r.device.queue.writeBuffer(this.impArgs, 0, this._resetArgs);
   }
 
-  onAfterOpaque(enc, targetView, depthTex, scene) {
+  onBeforeOpaque(enc, scene) {
     if (this._meshSlots.size === 0 || !this.bgCull || scene.count === 0) return;
-    if (!this._depthView || this._boundDepth !== depthTex) {
-      this._depthView = depthTex.createView();
-      this._boundDepth = depthTex;
-    }
     // 1. GPU cull all distant impostor instances in 1 compute pass
     const cp = enc.beginComputePass();
     cp.setPipeline(this.pCull);
     cp.setBindGroup(0, this.bgCull);
     cp.dispatchWorkgroups(Math.ceil(scene.count / 64), 1, 1);
     cp.end();
+  }
 
+  onOpaque(enc, targetView, _depthTex, scene) {
+    if (this._meshSlots.size === 0 || !this.bgCull || scene.count === 0) return;
     // 2. Render all visible Octahedral 3D Impostors in 1 single drawIndirect over Reverse-Z depth!
     const hdr = this.r.hdrMode;
     const useNrm = hdr && this.r.normalMode && this.r.normalTex;
-    if (useNrm && this._boundNrm !== this.r.normalTex) {
-      this._nrmView = this.r.normalTex.createView();
-      this._boundNrm = this.r.normalTex;
-    }
     const rp = enc.beginRenderPass({
       colorAttachments: useNrm
-        ? [{ view: targetView, loadOp: 'load', storeOp: 'store' }, { view: this._nrmView, loadOp: 'load', storeOp: 'store' }]
+        ? [{ view: targetView, loadOp: 'load', storeOp: 'store' }, { view: this.r.normalView, loadOp: 'load', storeOp: 'store' }]
         : [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
-      depthStencilAttachment: { view: this._depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+      depthStencilAttachment: { view: this.r.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
     });
     rp.setPipeline(useNrm ? this.pDrawHdrNrm : (hdr ? this.pDrawHdr : this.pDrawSdr));
     rp.setBindGroup(0, useNrm ? this.bgDrawGeoHdrNrm : (hdr ? this.bgDrawGeoHdr : this.bgDrawGeoSdr));
@@ -610,6 +715,6 @@ export class ImpostorPlugin {
 
   dispose() {
     this.impQueue?.destroy(); this.impArgs?.destroy(); this.gridUbo?.destroy(); this.bakeUbo?.destroy();
-    this.albedoAtlas?.destroy(); this.normalAtlas?.destroy(); this._bakeDepth?.destroy();
+    this.albedoAtlas?.destroy(); this.normalAtlas?.destroy(); this.heightAtlas?.destroy();
   }
 }

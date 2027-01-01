@@ -366,7 +366,7 @@ export class ParticlePlugin {
     d.queue.writeBuffer(this.drawArgs, 0, this._drawReset);
   }
 
-  onAfterOpaque(enc, targetView) {
+  onBeforeBlend(enc) {
     if (!this.bgDrawSdr) this.onResize();
     if (!this.bgDrawSdr) return;
 
@@ -376,7 +376,10 @@ export class ParticlePlugin {
     cp.setBindGroup(0, this.bgSim);
     cp.dispatchWorkgroups(Math.ceil(this.maxParticles / 64), 1, 1);
     cp.end();
+  }
 
+  onAfterOpaque(enc, targetView) {
+    if (!this.bgDrawSdr) return;
     // 2. Render all alive glowing HDR billboards in 1 single drawIndirect!
     const pDraw = this.r.hdrMode ? this.pDrawHdr : this.pDrawSdr;
     const bgDraw = this.r.hdrMode ? this.bgDrawHdr : this.bgDrawSdr;

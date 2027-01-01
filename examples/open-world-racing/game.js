@@ -412,7 +412,7 @@ async function main() {
   const compressor = await engine.use(new GPUBlockCompressor({ format: 'auto' }));
   const csmPlugin = await engine.use(new CSMPlugin({ mapSize: 1536, splits: [22, 76, 210] }));
   const clusteredLights = await engine.use(new ClusteredLightsPlugin({ maxLights: 2048 }));
-  const impostors = await engine.use(new ImpostorPlugin({ grid: 8, atlasSize: 1024, maxSlots: 16 }));
+  const impostors = await engine.use(new ImpostorPlugin({ grid: 8, atlasSize: 1024, maxSlots: 21 }));
   const weather = new WeatherSystem('auto');
   const terrainRoad = await engine.use(new TerrainRoadPlugin('sunset'));
   const grassField = await engine.use(new GrassFieldPlugin());
@@ -453,7 +453,7 @@ async function main() {
   await engine.use(new TransparentPlugin({ maxClusters: 32768 }));
   const particles = await engine.use(new ParticlePlugin({ maxParticles: 8192 }));
   const giPlugin = await engine.use(new GIPlugin({
-    radius: 13.0, intensity: 0.98, multiBounce: 0.55, fastMode: qualityPlugin.fastMode,
+    radius: 13.0, intensity: 0.98, multiBounce: 0.55, fastMode: qualityPlugin.fastMode, beforeBlend: true,
   }));
   const taaPlugin = await engine.use(new TAAPlugin({ historyWeight: 0.92, motionBlur: 0.65 }));
   const postfx = await engine.use(new PostFXPlugin({
@@ -500,9 +500,9 @@ async function main() {
     impostors.bakeMesh(B.bldg_corner_retail, { switchDist: 225 });
   }
   impostors.bakeMesh(B.bldg_resort,        { switchDist: 220 });
-  impostors.bakeMesh(T.tree_pine,       { switchDist: 43 });
-  impostors.bakeMesh(T.tree_oak,        { switchDist: 43 });
-  impostors.bakeMesh(P.tree_palm,       { switchDist: 50 });
+  impostors.bakeMesh(T.tree_pine,       { switchDist: 43, detail: 2 });
+  impostors.bakeMesh(T.tree_oak,        { switchDist: 43, detail: 2 });
+  impostors.bakeMesh(P.tree_palm,       { switchDist: 50, detail: 2 });
   impostors.bakeMesh(P.rock_cliff,      { switchDist: 185 });
   impostors.bakeMesh(P.rock_boulder,    { switchDist: 68 });
   impostors.bakeMesh(P.prop_lamp,       { switchDist: 90 });

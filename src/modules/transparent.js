@@ -305,7 +305,7 @@ export class TransparentPlugin {
     this.r.device.queue.writeBuffer(this.transArgs, 0, this._reset);
   }
 
-  onAfterOpaque(enc, targetView, depthTex) {
+  onBeforeBlend(enc, _targetView, depthTex) {
     if (!this.accumTex || !this.bgCull) return;
     if (!this._depthView) this._depthView = depthTex.createView();
     // 1. Collect visible alphaMode==2 clusters on GPU
@@ -329,6 +329,10 @@ export class TransparentPlugin {
     rp.drawIndirect(this.transArgs, 0);
     rp.end();
 
+  }
+
+  onAfterOpaque(enc, targetView) {
+    if (!this.accumTex || !this.bgCull) return;
     // 3. Composite OIT into HDR/Swapchain target
     const pComp = this.r.hdrMode ? this.pCompHdr : this.pCompSdr;
     const bgComp = this.r.hdrMode ? this.bgCompHdr : this.bgCompSdr;

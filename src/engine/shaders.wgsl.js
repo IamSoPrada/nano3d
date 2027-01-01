@@ -204,6 +204,9 @@ fn selectCsmCascade(viewDist: f32) -> i32 {
   return 0;
 }
 
+// 2.3999632 rad (golden angle) as a rotation: the tap direction turns by it instead of calling sin/cos per tap
+const GOLDEN_ROT = mat2x2f(-0.7373688, 0.6754904, -0.6754904, -0.7373688);
+
 fn sampleCsmShadow(worldPos: vec3f, N: vec3f, L: vec3f, viewDist: f32, fragPx: vec2f, taps: i32) -> f32 {
   let layer = selectCsmCascade(viewDist);
   let slope = 1.0 - max(dot(N, L), 0.0);
@@ -220,11 +223,11 @@ fn sampleCsmShadow(worldPos: vec3f, N: vec3f, L: vec3f, viewDist: f32, fragPx: v
   let diskRadius = (1.60 + f32(layer) * 0.45) / f32(textureDimensions(shadowArray).x);
   let rotAngle = fract(sin(dot(fragPx, vec2f(12.9898, 78.233))) * 43758.5453) * 6.2831853;
   let invTaps = 1.0 / f32(taps);
+  var dir = vec2f(cos(rotAngle), sin(rotAngle)) * diskRadius;
   var litSum = 0.0;
   for (var i = 0; i < taps; i++) {
-    let rad = sqrt((f32(i) + 0.5) * invTaps) * diskRadius;
-    let theta = f32(i) * 2.3999632 + rotAngle;
-    litSum += textureSampleCompareLevel(shadowArray, shadowSampler, shadowUv + vec2f(cos(theta), sin(theta)) * rad, layer, depthRef);
+    litSum += textureSampleCompareLevel(shadowArray, shadowSampler, shadowUv + dir * sqrt((f32(i) + 0.5) * invTaps), layer, depthRef);
+    dir = GOLDEN_ROT * dir;
   }
   return litSum * invTaps;
 }
@@ -250,10 +253,11 @@ fn sampleSpotShadow(lightPos: vec3f, worldPos: vec3f, N: vec3f, lDir: vec3f, fra
     }
     let rad = 1.35 / f32(textureDimensions(spotShadowArray).x);
     let rot = fract(sin(dot(fragPx, vec2f(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+    var dir = vec2f(cos(rot), sin(rot)) * rad;
     var vis = 0.0;
     for (var k = 0; k < 4; k++) {
-      let th = f32(k) * 1.5707963 + rot;
-      vis += textureSampleCompareLevel(spotShadowArray, shadowSampler, uv + vec2f(cos(th), sin(th)) * rad, s, zRef);
+      vis += textureSampleCompareLevel(spotShadowArray, shadowSampler, uv + dir, s, zRef);
+      dir = vec2f(-dir.y, dir.x);
     }
     return mix(1.0, vis * 0.25, clamp(slotMeta.w, 0.0, 1.0));
   }
@@ -276,7 +280,7 @@ fn evalDirectLocalLights(
     let span = clusterFroxelSpan(fragPx, worldPos);
     for (var s = 0u; s < span.x; s++) {
       let ls = sampleClusterLight(clusterUnpackIndex(span.y, s), worldPos);
-      if (ls.valid) {
+      if (ls.valid && dot(N, ls.dir) > 0.0) {
         let sh = sampleSpotShadow(ls.pos, worldPos, N, ls.dir, fragPx);
         if (sh > 0.002) {
           sum += min(evalGgxBrdf(N, V, ls.dir, albedo, roughness, metallic) * scale * ls.radiance * sh, vec3f(24.0));
@@ -294,6 +298,7 @@ fn evalDirectLocalLights(
       if (dist2 < rad * rad) {
         let dist = sqrt(dist2);
         let lDir = toLight / max(dist, 1e-4);
+        if (dot(N, lDir) <= 0.0) { continue; }
         let att = pow(clamp(1.0 - dist / rad, 0.0, 1.0), 2.0) / (dist2 + 0.15);
         let sh = sampleSpotShadow(pl.posRadius.xyz, worldPos, N, lDir, fragPx);
         sum += evalGgxBrdf(N, V, lDir, albedo, roughness, metallic) * scale * pl.colorInt.rgb * (pl.colorInt.w * att * sh);
@@ -372,7 +377,6 @@ fn evalUnifiedIbl(
   let pw = envProbeWeight(worldPos);
   let fresnelAmb = F0 + (max(vec3f(1.0 - roughness), F0) - F0) * omNv5 * (1.0 - clearcoat * pw);
   let envDiff = evalEnvDiffuse(worldPos, N);
-  let envSpec = evalEnvSpecular(worldPos, R, roughness);
   let specAtten = (1.0 - roughness * 0.52) * baseCoatScale;
 
   let ssrMode = envP[2].w;
@@ -385,7 +389,9 @@ fn evalUnifiedIbl(
 
   let diffTerm = (vec3f(1.0) - fresnelAmb) * (1.0 - metallic) * albedo * envDiff * baseCoatScale * ao;
   let baseSpecVec = fresnelAmb * specAtten * ao;
-  var specTerm = baseSpecVec * envSpec * (1.0 - hBase);
+  // Where SSR takes the whole specular, the cube reads would be multiplied by zero
+  var specTerm = vec3f(0.0);
+  if (hBase < 1.0) { specTerm = baseSpecVec * evalEnvSpecular(worldPos, R, roughness) * (1.0 - hBase); }
   var ssrWeight = hBase * dot(baseSpecVec, vec3f(0.33333334));
 
   if (clearcoat > 0.01) {
@@ -393,8 +399,7 @@ fn evalUnifiedIbl(
     let ccStrength = min(clearcoat, 1.0);
     let ccF0 = mix(0.045, 0.28, clamp(clearcoat - 1.0, 0.0, 1.0));
     let wCC = ccStrength * (ccF0 + (1.0 - ccF0) * omNv5) * ao;
-    let ccSpec = evalEnvSpecular(worldPos, R, 0.04);
-    specTerm += ccSpec * (wCC * (1.0 - hCC));
+    if (hCC < 1.0) { specTerm += evalEnvSpecular(worldPos, R, 0.04) * (wCC * (1.0 - hCC)); }
     ssrWeight = max(ssrWeight, hCC * wCC);
   }
   return vec4f(diffTerm + specTerm, clamp(ssrWeight, 0.0, 0.95));
@@ -895,6 +900,9 @@ fn perspInterpUv(lam1: f32, lam2: f32, invW0: f32, invW1: f32, invW2: f32, uv0: 
   return (uv0 * lam0 * invW0 + uv1 * lam1 * invW1 + uv2 * lam2 * invW2) / max(1e-8, lam0 * invW0 + lam1 * invW1 + lam2 * invW2);
 }
 
+// false in scenes without bones: even unused, the skinning code costs up to 2 ms per 3200x1800 frame on Apple M1 Pro
+override SKINNED = true;
+
 struct ResolveMRT {
   @location(0) color: vec4f,
   @location(1) normal: vec4f,
@@ -948,7 +956,7 @@ fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
   var lt1 = tan1.xyz;
   var lt2 = tan2.xyz;
   // Static meshes skip the three bone blends and nine 4x4 products (identity skin gives the same bits)
-  if (skinOff != ~0u) {
+  if (SKINNED && skinOff != ~0u) {
     let skinM0 = evalSkinMatrix(p0, skinOff);
     let skinM1 = evalSkinMatrix(p1, skinOff);
     let skinM2 = evalSkinMatrix(p2, skinOff);

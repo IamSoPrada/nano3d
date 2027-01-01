@@ -192,6 +192,28 @@ const IN_PAGE_AUDIT = `(async () => {
   eng2.scene.despawn(solidBlockerId);
   eng2.scene.despawn(floorId);
 
+  // The first bone switches the resolve to its skinned variant: a standing quad that its bone lays flat must be lit like the floor
+  const lyingMesh = eng2.renderer.registerMesh({
+    ...makeQuadDef('lying'), bboxMin: [-3, -3, -3], bboxMax: [3, 3, 3], isSkinned: true, skinIdx: 0,
+    physPositions: new Float32Array([-3,3,0,0, -3,-3,0,0, 3,-3,0,0, 3,3,0,0]),
+    cornersU32: new Uint32Array([0,0,0,0, 1,0,0,0, 2,0,0,0, 3,0,0,0]),
+    clusters: [{
+      triCount: 2, materialIdx: 0, lodLevel: 0, lodErrFrac: 0,
+      aabbMin: [-3, -3, -0.01], aabbMax: [3, 3, 0.01], coneAxis: [0, 0, 127], coneCutoff: 127,
+      activeBones: [{ boneIdx: 0, min: [-3, -3, -0.01], max: [3, 3, 0.01] }], indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+    }],
+  }, [floorMat]);
+  const lyingId = eng2.spawn(lyingMesh, { position: [0, 0, 0], skin: {
+    skinIndex: 0, jointCount: 1, parents: new Int16Array([-1]),
+    invBindMatrices: new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]),
+    restPos: new Float32Array(3), restRot: new Float32Array([-Math.SQRT1_2, 0, 0, Math.SQRT1_2]), restScale: new Float32Array([1, 1, 1]),
+  } });
+  const lumaSkinned = await renderAndReadCenterLuma();
+  if (Math.abs(lumaSkinned - lumaTransparentShadow) > 4) {
+    errors.push('A skinned quad must be lit like the static floor: skinned=' + lumaSkinned + ' floor=' + lumaTransparentShadow);
+  }
+  eng2.scene.despawn(lyingId);
+
   // Test SDR ParticlePlugin burst without PostFX
   part2.burst([0, 0, -4], 16);
 
@@ -369,7 +391,7 @@ const IN_PAGE_AUDIT = `(async () => {
   const farMesh = eng3.renderer.registerMesh(makeQuadDef('far'), [eng3.renderer.addMaterial({ ...plain, baseColor: [0.3, 0.3, 0.3, 1], emissive: [0, 0, 0] }, [])]);
   await eng3.use(new mod.TransparentPlugin({ maxClusters: 64 }));
   const part3 = await eng3.use(new mod.ParticlePlugin({ maxParticles: 512 }));
-  const imp3 = await eng3.use(new mod.ImpostorPlugin({ grid: 4, atlasSize: 256, maxSlots: 1, maxInstances: 8 }));
+  const imp3 = await eng3.use(new mod.ImpostorPlugin({ grid: 8, atlasSize: 512, maxSlots: 4, maxInstances: 8 }));
   eng3.renderer.width = 0;
   eng3.resize(); // recreates the HDR target with COPY_SRC
   eng3.camera.position.set([0, 8, 0]);
@@ -406,6 +428,49 @@ const IN_PAGE_AUDIT = `(async () => {
   const fogged = eng3.spawn(whiteMesh, { position: [0, 0, 0], scale: 200 });
   expectAlpha('opaque floor in fog', await hdrCentre(2), 0.5 * (1 - 0.85 ** 2));
   eng3.scene.despawn(fogged);
+  eng3.camera.position.set([0, 8, 0]);
+  // A slanted wall reaches far from the plane of every baked view, so without the height atlas its impostor is displaced
+  const slope = makeQuadDef('slope'), slopeBox = { bboxMin: [-1, -1, -2], bboxMax: [1, 1, 2] };
+  Object.assign(slope, slopeBox, { physPositions: new Float32Array([-1,1,2,0, -1,-1,2,0, 1,-1,-2,0, 1,1,-2,0]) });
+  Object.assign(slope.clusters[0], { aabbMin: slopeBox.bboxMin, aabbMax: slopeBox.bboxMax });
+  const slopeMat = eng3.renderer.addMaterial({ ...plain, baseColor: [0.2, 0.2, 0.2, 1], emissive: [0, 0, 0] }, []);
+  const hdrFrame = async () => {
+    for (let i = 0; i < 2; i++) eng3.step(0.016);
+    const w = eng3.renderer.hdrTex.width, h = eng3.renderer.hdrTex.height, bytesPerRow = Math.ceil((w * 8) / 256) * 256;
+    const buf = dev3.createBuffer({ size: bytesPerRow * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = dev3.createCommandEncoder();
+    enc.copyTextureToBuffer({ texture: eng3.renderer.hdrTex }, { buffer: buf, bytesPerRow }, [w, h]);
+    dev3.queue.submit([enc.finish()]);
+    await buf.mapAsync(GPUMapMode.READ);
+    const px = new Uint16Array(buf.getMappedRange());
+    return Array.from({ length: w * h }, (_, i) => half(px[(Math.floor(i / w) * bytesPerRow) / 2 + (i % w) * 4 + 3]));
+  };
+  for (let i = 0; i < 40; i++) eng3.step(0.1); // the particles burn out
+  const slopes = [0, 1, 2].map((detail) => { // 0 stays a mesh
+    const mesh = eng3.renderer.registerMesh(slope, [slopeMat]);
+    return { detail, mesh, overlap: 0 };
+  });
+  for (const o of slopes) {
+    if (o.detail) imp3.bakeMesh(o.mesh, { switchDist: 3, detail: o.detail });
+    o.masks = [];
+    for (const deg of [0, 10, 20, 30]) {
+      const a = (deg * Math.PI) / 180;
+      eng3.camera.position.set([4.1 * Math.sin(a), 2.87, 4.1 * Math.cos(a)]);
+      const empty = await hdrFrame();
+      const ent = eng3.spawn(o.mesh, { position: [0, 0, 0] });
+      o.masks.push((await hdrFrame()).map((v, i) => Math.abs(v - empty[i]) > 0.3));
+      if ((await impostorCount(imp3, dev3)) !== (o.detail ? 1 : 0)) errors.push('Slanted wall, detail ' + o.detail + ': wrong impostor count');
+      eng3.scene.despawn(ent);
+    }
+    // Shared pixels / all pixels of the impostor and the mesh, mean of the four views
+    o.masks.forEach((m, k) => {
+      const ref = slopes[0].masks[k];
+      o.overlap += m.filter((v, i) => v && ref[i]).length / Math.max(1, m.filter((v, i) => v || ref[i]).length) / 4;
+    });
+    if (o.detail) imp3.freeMesh(o.mesh);
+  }
+  // Measured: 0.79 with the height atlas, 0.67 without it
+  if (!slopes.every((o) => o.overlap > 0.74)) errors.push('Impostor of a slanted wall must cover its mesh, overlap: ' + slopes.map((o) => o.overlap.toFixed(3)));
   eng3.camera.position.set([0, 8, 0]);
   imp3.bakeMesh(farMesh, { switchDist: 4 });
   eng3.spawn(farMesh, { position: [0, 0, 0] });
@@ -788,7 +853,7 @@ const IN_PAGE_AUDIT = `(async () => {
       });
       const fakeWetMask = {
         enabled: true,
-        onAfterOpaque(enc) {
+        onOpaque(enc) {
           if (!this.enabled) return;
           const rp = enc.beginRenderPass({
             colorAttachments: [{ view: eng3.renderer.normalTex.createView(), loadOp: 'load', storeOp: 'store' }],

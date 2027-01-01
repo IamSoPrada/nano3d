@@ -434,7 +434,8 @@ export class SSRPlugin {
     return bg;
   }
 
-  onAfterOpaque(enc, targetView, _depthTex, _scene, camera) {
+  onBeforeBlend(enc, _targetView, _depthTex, _scene, camera) {
+    this._histNow = null;
     const r = this.r;
     if (!this.enabled || !this.pCull || !r.normalTex || !r.hdrMode) {
       this.lastActive = false;
@@ -505,19 +506,24 @@ export class SSRPlugin {
     cp.setBindGroup(0, this._getCullBg());
     cp.dispatchWorkgroups(Math.ceil(rw / 8), Math.ceil(rh / 8), 1);
     cp.end();
+    this._histNow = histTex;
+  }
 
+  onAfterOpaque(enc, targetView) {
+    if (!this._histNow) return;
+    const r = this.r;
     // 2. Indirectly shade & blend ONLY active reflective 8x8 tiles (RGB writeMask preserves HDR alpha)
     const rp = enc.beginRenderPass({
       colorAttachments: [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
     });
     rp.setPipeline(this.pDraw);
-    rp.setBindGroup(0, this._getDrawBg(histTex));
+    rp.setBindGroup(0, this._getDrawBg(this._histNow));
     rp.drawIndirect(this.indirectArgsBuf, 0);
     rp.end();
 
     // Populate self-history fallback only when TAAPlugin is not attached
-    if (!taa?.outputTex && this._selfHistTex) {
-      enc.copyTextureToTexture({ texture: r.hdrTex }, { texture: this._selfHistTex }, [rw, rh, 1]);
+    if (this._histNow !== r.plugins.find((p) => p.onResolveTAA && p.enabled !== false)?.outputTex && this._selfHistTex) {
+      enc.copyTextureToTexture({ texture: r.hdrTex }, { texture: this._selfHistTex }, [r.renderW || 2, r.renderH || 2, 1]);
       this._hasSelfHist = true;
     }
   }

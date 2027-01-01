@@ -2,7 +2,7 @@
  * Nano3D Open-World Plugin: AAA Seamless 6-Layer Splat Multi-Biome Terrain
  * + Wet-Puddle Photographed Highway Asphalt + 3D Curbs & Gravel Shoulders (`TerrainRoadPlugin`).
  *
- * Hooks into `onAfterOpaque` with Reverse-Z `depthWriteEnabled: true` BEFORE `GrassFieldPlugin`
+ * Hooks into `onOpaque` with Reverse-Z `depthWriteEnabled: true` BEFORE `GrassFieldPlugin`
  * and `SkyAtmospherePlugin`, writing crisp HDR `rgba16float` radiance + exact depth for GTAO,
  * Contact Shadows, Shoreline Ocean Depth, and Aerial Perspective Fog!
  *
@@ -114,9 +114,11 @@ fn shadeSurface(worldPos: vec3f, N: vec3f, albedo: vec3f, rough: f32, metal: f32
   let sunDir = normalize(frame.sunDirInt.xyz);
   let fastFlags = i32(round(surfSky.cloudCol.w));
   let fastMode = (fastFlags & 1) != 0;
-  let shadow = sampleCsmShadow(worldPos, N, sunDir, viewDist, pix, select(8, 3, fastMode));
-
-  var color = evalGgxBrdf(N, V, sunDir, albedo, rough, metal) * frame.sunColorAmb.rgb * frame.sunDirInt.w * shadow;
+  var color = vec3f(0.0);
+  if (dot(N, sunDir) > 0.0 && frame.sunDirInt.w > 0.0) {
+    let shadow = sampleCsmShadow(worldPos, N, sunDir, viewDist, pix, select(8, 3, fastMode));
+    if (shadow > 0.0) { color = evalGgxBrdf(N, V, sunDir, albedo, rough, metal) * frame.sunColorAmb.rgb * frame.sunDirInt.w * shadow; }
+  }
   let maxLights = select(64u, select(4u, 16u, surfSky.zenithCol.w > 0.35 && viewDist < 110.0), fastMode);
   color += evalDirectLocalLights(worldPos, N, V, albedo, rough, metal, 1.0, pix, maxLights);
 
@@ -228,7 +230,9 @@ fn evalTerrainPixel(inp: TVOut) -> SurfMRT {
   let dbg = frame.hizInfo.y & 15u;
 
   // World-space macro organic breakup (eliminates uniform repetition on grass, sand & canyon!)
-  let macro1 = fbm3(wp.xz * 0.018);
+  // macro1 only tints sand, grass, mud and rock: flat downtown ground, where none of them is sampled, skips it
+  var macro1 = 0.5;
+  if (max(inp.splat.y, max(inp.splat.z, inp.splat.w)) > 0.004 || geoN.y < 0.901) { macro1 = fbm3(wp.xz * 0.018); }
   let macro2 = fbm3(wp.xz * 0.075 + vec2f(31.4, -19.2));
 
   // Compute organic noise-perturbed smooth biome weights (ZERO sawtooth seams!)
@@ -1105,8 +1109,6 @@ export class TerrainRoadPlugin {
   }
 
   onResize() {
-    this._depthView = this.r.depthTex?.createView() || null;
-    this._normalView = this.r.normalTex?.createView() || null;
     this._rebuildBindGroups();
   }
 
@@ -1120,25 +1122,17 @@ export class TerrainRoadPlugin {
     }
   }
 
-  onAfterOpaque(enc, targetView) {
+  onOpaque(enc, targetView) {
     if (!this.enabled || !this.bgTerrHdr || !this.r.depthTex) return;
     if (this.r.debugMode === 1 || this.r.debugMode === 3 || this.r.debugMode === 4) return;
-    if (!this._depthView || this._boundDepth !== this.r.depthTex) {
-      this._depthView = this.r.depthTex.createView();
-      this._boundDepth = this.r.depthTex;
-    }
     const hdr = this.r.hdrMode;
     const useNrm = hdr && this.r.normalMode && this.r.normalTex;
-    if (useNrm && (!this._normalView || this._boundNormal !== this.r.normalTex)) {
-      this._normalView = this.r.normalTex.createView();
-      this._boundNormal = this.r.normalTex;
-    }
     const rp = enc.beginRenderPass({
       colorAttachments: useNrm
-        ? [{ view: targetView, loadOp: 'load', storeOp: 'store' }, { view: this._normalView, loadOp: 'load', storeOp: 'store' }]
+        ? [{ view: targetView, loadOp: 'load', storeOp: 'store' }, { view: this.r.normalView, loadOp: 'load', storeOp: 'store' }]
         : [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
       depthStencilAttachment: {
-        view: this._depthView,
+        view: this.r.depthView,
         depthLoadOp: 'load',
         depthStoreOp: 'store',
       },

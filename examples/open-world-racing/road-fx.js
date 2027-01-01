@@ -764,7 +764,7 @@ export class RoadFxPlugin {
     if ((nMark > 0 || nPuff > 0) && (this._boundDepth !== this.r.depthTex || this._boundEnv !== curEnv)) {
       this._boundDepth = this.r.depthTex;
       this._boundEnv = curEnv;
-      const dv = this.r._dv || this.r.depthTex.createView();
+      const dv = this.r.depthView;
       const ev = curEnv.createView({ dimension: 'cube-array' });
       this._bgMark = d.createBindGroup({
         layout: this._pipeMark.getBindGroupLayout(0),

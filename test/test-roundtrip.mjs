@@ -958,13 +958,18 @@ try {
     const mAssetB = r.registerMesh(dummyMesh, []);
     const mCustom = r.registerMesh(dummyMesh, []);
     // Simulate baked impostors on Asset A (slot 0) and Asset B (slot 1)
-    imp._meshSlots.set(mAssetA, 0); imp._slotCursor = 1; r.setMeshImpostor(mAssetA, 0, 80);
-    imp._meshSlots.set(mAssetB, 1); imp._slotCursor = 2; r.setMeshImpostor(mAssetB, 1, 95);
+    imp._meshSlots.set(mAssetA, { slot: 0, detail: 1 }); r.setMeshImpostor(mAssetA, 0, 80);
+    imp._meshSlots.set(mAssetB, { slot: 1, detail: 1 }); r.setMeshImpostor(mAssetB, 1, 95);
     r.unloadAsset({ texLayers: [], materialIds: [], meshIds: [mAssetA] });
     assert.equal(r._meshInfos[mAssetA], null);
     assert.ok(r._meshInfos[mAssetB] && r._meshInfos[mAssetB]._impSlot === 1, 'Remaining asset B lost its impostor slot after unloadAsset(A)!');
     assert.ok(r._meshInfos[mCustom] && r._clusterArr.length >= 2 * 16, 'Custom registerMesh geometry was wiped by unloadAsset(A)!');
-    assert.equal(imp._freeSlots.includes(0), true, 'Unloaded mesh impostor slot 0 was not recycled into ImpostorPlugin._freeSlots!');
+    assert.equal(imp._allocLayers(1), 0, 'Unloaded mesh impostor slot 0 was not recycled!');
+    // A 2x2 block needs four slots in a row: it fits only when freed and never used slots are joined
+    imp.maxSlots = 5;
+    assert.throws(() => imp._allocLayers(4), /Max impostor slots/);
+    imp.freeMesh(mAssetB);
+    assert.equal(imp._allocLayers(4), 0, 'Freed and unused impostor slots were not joined!');
 
     // dispose() sets _disposed=true so device.lost never invokes onDeviceLost
     let lostCalled = false;
