@@ -7,6 +7,7 @@ All notable changes to **Nano3D** (`@iamsopradayou/nano3d`) are documented in th
 ## [Unreleased]
 
 ### Changed
+- **Bundle Size Is a Warning, Not a Limit (`tools/build-bundle.mjs`, `test/test-roundtrip.mjs`, `AGENTS.md`):** The build and the tests print a warning above `SIZE_WARN_KB` (Core `32 KB`, Modern Pack `92 KB` gzip) and no longer fail.
 - **No Score Plates in Free Ride (`examples/open-world-racing/game.js`, `examples/open-world-racing/index.html`):** Drift and near miss plates, the near miss sound and the score line appear only in a race. Free ride is for exploring the world.
 - **256 Materials per Scene Instead of 128 (`src/engine/renderer.js`, `src/engine/shaders.wgsl.js`, `src/modules/environment.js`, `src/modules/impostor.js`, `src/modules/transparent.js`, Core size unchanged):** Nano Horizon with its driver needs more than the old limit allowed.
 - **Canyon Roadside Closer to a Photograph (`examples/open-world-racing/terrain-road.js`, `examples/open-world-racing/world-data.mjs`, `examples/open-world-racing/grass-field.js`, engine unchanged):** Steep slopes were one cliff texture stretched 3.4 times. They now blend scanned red soil, pine needles and rock by scanned height, and rock is projected along three axes. Near the road the ground has real ledges and bumps, and only those terrain cells are split to 1.5 m. Dry grass grows in tussocks, loose stones lie at the foot of the slope, and the gravel verge takes the colour of the soil.

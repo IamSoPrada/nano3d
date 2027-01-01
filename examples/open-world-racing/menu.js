@@ -18,7 +18,7 @@ const KEYS = [
   ['Гонка', 'E', 'в машине'], ['Гараж', 'G', 'в машине'], ['Камера', 'C', ''], ['Время суток', 'T', ''], ['Фоторежим', 'P', ''], ['Звук', 'M', ''],
 ];
 const AUTHORS = [
-  ['Ferrari 458 Italia', 'vicent091036', 'CC BY 4.0'], ['Lamborghini Aventador', 'Sketchfab', 'MIT'], ['Porsche 911 Turbo', 'Karol Miklas', 'CC BY 4.0'],
+  ['Ferrari 458 Italia', 'vicent091036', 'CC BY 4.0'], ['Lamborghini Aventador', 'moizahmad418', 'MIT'], ['Porsche 911 Turbo', 'Karol Miklas', 'CC BY 4.0'],
   ['BMW M4 Competition', 'SRT Performance', 'CC BY 4.0'], ['Tesla Model 3', 'Ameer Studio', 'CC BY 4.0'], ['Mercedes-Benz Maybach', 'Mpgs Studios', 'CC BY 4.0'],
   ['Toyota GR Supra', 'thelightning', 'CC BY 4.0'], ['Водитель', 'Microsoft Rocketbox', 'MIT'], ['Деревья', 'ez-tree, ambientCG', 'MIT, CC0'],
   ['Материалы и улица', 'Poly Haven, ambientCG', 'CC0'], ['Звук Ferrari', 'FiExhaust, Supercars67', 'CC BY 3.0'],

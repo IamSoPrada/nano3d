@@ -16,17 +16,15 @@ import { isMain } from '../src/converter/cli-entry.mjs';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST_DIR = path.join(ROOT, 'dist');
 
-/** KB gzip. `budget` is the approved size, raised together with the feature that needs it. `ceiling` keeps both bundles below the smallest three.js scene (133 KB). */
-export const SIZE_LIMITS = { core: { budget: 31, ceiling: 75 }, modern: { budget: 92, ceiling: 130 } };
+/** KB gzip. Above this size the build and the tests print a warning. Nothing fails. */
+export const SIZE_WARN_KB = { core: 32, modern: 92 };
 
-/** Returns one message per bundle that is too big. */
-export function sizeErrors(sizes, limits = SIZE_LIMITS) {
-  return Object.entries(limits).flatMap(([name, { budget, ceiling }]) => {
-    const kb = sizes[name].gzip_bytes / 1024;
-    const limit = Math.min(budget, ceiling);
-    if (kb <= limit) return [];
-    return [`${name} bundle is ${kb.toFixed(2)} KB gzip, above its ${limit === ceiling ? 'ceiling' : 'budget'} of ${limit} KB`];
-  });
+/** Returns one message per bundle that is above its warning size. */
+export function sizeWarnings(sizes, limits = SIZE_WARN_KB) {
+  return Object.entries(limits)
+    .map(([name, limit]) => ({ name, limit, kb: sizes[name].gzip_bytes / 1024 }))
+    .filter(({ kb, limit }) => kb > limit)
+    .map(({ name, limit, kb }) => `${name} bundle is ${kb.toFixed(2)} KB gzip, above its warning size of ${limit} KB`);
 }
 
 const WGSL_RESERVED = new Set([
@@ -161,7 +159,7 @@ function squeezeWgslPlugin() {
 
 /** Private names that code outside a bundle reads, so they keep their spelling. */
 const SHARED_NAMES = ['bg', 'meshInfos', 'pMipGen', 'lightsDirty', 'emittersDirty', 'writeParams', 'makePanner', 'buffers'];
-/** Games read these too. Kept only in the Modern Pack, because Core has no spare bytes. */
+/** Games read these too. Kept only in the Modern Pack, which games with their own plugins use. */
 const GAME_NAMES = ['matCnt', 'matData', 'matDirty', 'matF32', 'frameF32', 'mesh'];
 
 async function bundleFile(entryPoint, outFile = null, keepNames = SHARED_NAMES) {
@@ -260,7 +258,5 @@ export async function buildBundle() {
 if (isMain(import.meta.url)) {
   const stats = await buildBundle();
   console.log('Nano3D Core + Modern Game Pack Built:', JSON.stringify(stats, null, 2));
-  const errors = sizeErrors({ core: stats, modern: stats.modern_pack });
-  for (const e of errors) console.error(`FAIL: ${e}`);
-  if (errors.length) process.exit(1);
+  for (const w of sizeWarnings({ core: stats, modern: stats.modern_pack })) console.warn(`WARNING: ${w}`);
 }

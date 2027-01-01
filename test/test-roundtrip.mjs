@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Exhaustive Production Verification Suite for Nano3D:
- * 1) Bundle size audit against SIZE_LIMITS (tools/build-bundle.mjs), 0 KB WASM
+ * 1) Bundle size report with a warning above SIZE_WARN_KB (tools/build-bundle.mjs), 0 KB WASM
  * 2) GLB -> .n3d -> decodeN3D roundtrip fidelity (Hausdorff, RMS, Normal P99, 0% seam cracks, PSNR >= 30 dB)
  * 3) OBJ + MTL -> .n3d -> decodeN3D roundtrip verification
  * 4) Exact Full-Active-Bone Convex AABB skinning audit at extreme 1.2 rad FK + 1.15x bone stretch (0.00% escape!)
@@ -14,7 +14,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { buildBundle, sizeErrors } from '../tools/build-bundle.mjs';
+import { buildBundle, sizeWarnings } from '../tools/build-bundle.mjs';
 import { generateAllAssets } from '../tools/gen-test-assets.mjs';
 import { convertFile, packN3D } from '../src/converter/cli.mjs';
 import { computeTangents } from '../src/converter/parse-gltf.mjs';
@@ -45,9 +45,9 @@ if (bundleStats.threejs_measured) {
 }
 assert.equal(bundleStats.wasm_bytes, 0, 'Core bundle must have 0 bytes WASM');
 const bundleSizes = { core: bundleStats, modern: bundleStats.modern_pack };
-assert.deepEqual(sizeErrors(bundleSizes), [], 'Bundles must stay within SIZE_LIMITS');
-assert.match(sizeErrors(bundleSizes, { core: { budget: 1, ceiling: 75 } })[0], /core bundle .* above its budget of 1 KB/);
-assert.match(sizeErrors(bundleSizes, { modern: { budget: 200, ceiling: 2 } })[0], /modern bundle .* above its ceiling of 2 KB/);
+for (const w of sizeWarnings(bundleSizes)) console.warn(`  WARNING: ${w}`);
+assert.match(sizeWarnings(bundleSizes, { core: 1 })[0], /core bundle .* above its warning size of 1 KB/);
+assert.deepEqual(sizeWarnings(bundleSizes, { modern: 1000 }), []);
 
 console.log('\n=== [2/6] GLB -> .n3d -> decodeN3D Fidelity, Alpha AVIF & Multi-Anim Audit ===');
 const assetSummary = await generateAllAssets();

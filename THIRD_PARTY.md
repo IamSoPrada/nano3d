@@ -11,7 +11,7 @@ The showcase racing demo under [`examples/open-world-racing/`](./examples/open-w
 | Asset | Model | Author | License |
 |---|---|---|---|
 | `ferrari_458.n3d` | Ferrari 458 Italia | vicent091036 (Sketchfab) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
-| `aventador.n3d` | Lamborghini Aventador | Sketchfab / community model | MIT |
+| `aventador.n3d` | Lamborghini Aventador | Taken from [moizahmad418/aventador-3d-configurator](https://github.com/moizahmad418/aventador-3d-configurator), Copyright (c) 2018 moizahmad418. Its README says the model came from tf3dm.com, the original modeller is not named there | MIT (licence of that repository) |
 | `porsche_911.n3d` / `traffic_fleet.n3d` | 1975 Porsche 911 (930) Turbo | Karol Miklas (Sketchfab) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | `bmw_m4.n3d` / `traffic_fleet.n3d` | BMW M4 Competition (G82) | SRT Performance (Sketchfab) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | `traffic_fleet.n3d` | Tesla Model 3 | Ameer Studio (Sketchfab) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
