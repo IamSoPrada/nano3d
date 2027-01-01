@@ -10,6 +10,7 @@
  * - `chevron_sign`   : two-sided curve warning sign on a square steel tube, the arrows point to -X
  * - `scree_a`, `scree_b` : patch of small flat stones, 1.5 m wide, +Y is the ground normal
  * - `stone_slab`     : one large tilted slab with a few splinters around it
+ * - `gate_*`      : race gates, see race-gate.mjs
  *
  * +X of the rail parts faces the road, Z runs along it.
  */
@@ -19,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { convertFile } from '../../src/converter/cli.mjs';
 import { SIZE, clamp, smooth, mix, hash, wrap, noise, fbm, makeMaps } from './texture-tools.mjs';
 import { Mesh, writeGLB, textured } from './mesh-tools.mjs';
+import { gateMaps, gateMeshes } from './race-gate.mjs';
 
 const OUT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'assets');
 
@@ -216,17 +218,22 @@ const materials = [
   textured('sign_sheeting', 3, { emissiveFactor: [0.05, 0.05, 0.05], emissiveTexture: { index: 3 } }),   // sheeting returns a little light at night
   textured('amber_sheeting', 6, { emissiveFactor: [0.10, 0.10, 0.10], emissiveTexture: { index: 6 } }),
   textured('red_sandstone', 9),
+  textured('gate_vinyl', 12, { emissiveFactor: [0.10, 0.10, 0.10], emissiveTexture: { index: 12 } }),       // the lettering stays readable at night
+  { name: 'gate_dark', pbrMetallicRoughness: { baseColorFactor: [0.012, 0.010, 0.009, 1], roughnessFactor: 0.62, metallicFactor: 0 } },
+  { name: 'gate_led', emissiveFactor: [1, 0.56, 0.07], extensions: { KHR_materials_emissive_strength: { emissiveStrength: 3.5 } },
+    pbrMetallicRoughness: { baseColorFactor: [0.9, 0.7, 0.3, 1], roughnessFactor: 0.4, metallicFactor: 0 } },
 ];
 const meshes = Object.entries({
   rail_beam: railBeam, rail_splice: railSplice, rail_post: railPost, rail_end: () => railEnd(1), rail_start: () => railEnd(-1), rail_reflector: railReflector, chevron_sign: chevronSign,
   scree_a: () => scree(1, 26), scree_b: () => scree(2, 20), stone_slab: stoneSlab,
+  ...gateMeshes({ steel: STEEL, vinyl: 4, dark: 5, led: 6 }),
 }).map(([name, build]) => ({ name, prims: build().prims() }));
 
 for (const m of meshes) console.log(`  + ${m.name.padEnd(16)} ${m.prims.reduce((s, p) => s + p.data.indices.length / 3, 0)} triangles`);
 const glb = path.join(OUT_DIR, '_roadside_tmp.glb');
-const images = [...steelMaps, ...signMaps, ...amberMaps, ...stoneMaps];
+const images = [...steelMaps, ...signMaps, ...amberMaps, ...stoneMaps, ...gateMaps];
 writeGLB(glb, meshes, materials, images);
 if (process.env.KEEP_IMAGES) images.forEach((png, i) => fs.writeFileSync(path.join(process.env.KEEP_IMAGES, `roadside-${i}.png`), png));
-const report = convertFile(glb, path.join(OUT_DIR, 'roadside.n3d'), { texSize: SIZE, quantBits: 12, auditPsnr: true });
+const report = convertFile(glb, path.join(OUT_DIR, 'roadside.n3d'), { texSize: SIZE, quantBits: 14, auditPsnr: true });
 fs.unlinkSync(glb);
 console.log(`roadside.n3d: ${(report.total_bytes / 1024).toFixed(1)} KB`);

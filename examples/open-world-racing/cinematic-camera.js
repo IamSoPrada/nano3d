@@ -1,8 +1,8 @@
 /**
  * Nano Horizon — Live Backlit Title Intro & 4-Angle Cinematic Film Director (`cinematic-camera.js`).
  *
- * - `createTitleIntro`: frames the car against low sun (`FOV 30°`, ground-level hero shot) and smoothly
- *   flies into the active chase camera over 3.3 s (quintic ease, zero cut) when the player drives off.
+ * - `createTitleIntro`: three quarter view of the car at the right edge of the frame (the menu is on the left). When
+ *   the player drives off it flies into the active chase camera over 3.3 s (quintic ease, zero cut).
  * - `createCinematicDirector`: four broadcast/film camera rigs (`low`, `tele`, `wheel`, `drone`) with
  *   automatic shot sequencing and clean TAA/CSM history cuts.
  */
@@ -48,17 +48,15 @@ export function createTitleIntro(engine, getCar, taaPlugin) {
     on: false,
     u: -1,
     T: 3.3,
-    o: { ang: 0.32, r: 8.6, h: 0.62, look: 0.85, side: 0.9, fov: 30, bulge: 0.6 },
+    // Camera and target in car space, metres: +X is the left side of the car, +Z its front
+    o: { p: [3.6, 0.95, 5.4], t: [-1.35, 0.75, 0.95], fov: 38, bulge: 0.6 },
     t: 0,
-    sun: 0,
 
     start(opts) {
       if (opts) Object.assign(this.o, opts);
       this.on = true;
       this.u = -1;
       this.t = 0;
-      const s = engine.renderer.sunDir;
-      this.sun = Math.atan2(s[0], s[2]);
       taaPlugin?.resetHistory();
       for (const p of engine.plugins || []) p.invalidate?.();
     },
@@ -78,6 +76,7 @@ export function createTitleIntro(engine, getCar, taaPlugin) {
       const c = getCar();
       const o = this.o;
       const C = engine.camera;
+      const tall = engine.canvas.height > engine.canvas.width; // A phone held upright: the whole car, in the middle
       this.t += dt;
       if (this.u >= 0) this.u += dt;
       const k = this.u < 0 ? 0 : easeQuintic(this.u / this.T);
@@ -91,23 +90,20 @@ export function createTitleIntro(engine, getCar, taaPlugin) {
       const u1x = C.up[0], u1y = C.up[1], u1z = C.up[2];
       const f1 = C.fov;
 
-      const a0 = this.sun + Math.PI + o.ang + Math.sin(this.t * 0.13) * 0.03;
+      const a0 = c.yaw + Math.atan2(o.p[0], o.p[2]) + Math.sin(this.t * 0.13) * 0.03;
       const dx = p1x - c.x;
       const dz = p1z - c.z;
       const a1 = Math.atan2(dx, dz);
       const r1 = Math.hypot(dx, dz);
       const a = a0 + wrapA(a1 - a0) * k;
-      const r = mix(o.r, r1, k) + Math.sin(Math.PI * k) * (o.bulge ?? 0.6);
-      const h = mix(o.h, p1y - c.y, k);
+      const r = mix(Math.hypot(o.p[0], o.p[2]) * (tall ? 1.3 : 1), r1, k) + Math.sin(Math.PI * k) * (o.bulge ?? 0.6);
+      const h = mix(o.p[1], p1y - c.y, k);
 
       const px = c.x + Math.sin(a) * r;
       const pz = c.z + Math.cos(a) * r;
       const py = Math.max(c.y + h, getWorldSurface(px, pz).y + 0.35);
 
-      const ra = a0 + Math.PI / 2;
-      const t0x = c.x + Math.sin(ra) * o.side;
-      const t0y = c.y + o.look;
-      const t0z = c.z + Math.cos(ra) * o.side;
+      const [t0x, t0y, t0z] = carLocal(c, c.yaw, tall ? [0, o.t[1], 0] : o.t);
 
       const L = Math.hypot(t1x - p1x, t1y - p1y, t1z - p1z) || 1;
       const q = r1 + 1.5;
@@ -119,7 +115,7 @@ export function createTitleIntro(engine, getCar, taaPlugin) {
       C.position.set([px, py, pz]);
       C.target.set([mix(t0x, ttx, kt), mix(t0y, tty, kt), mix(t0z, ttz, kt)]);
       C.up.set([mix(0, u1x, k), mix(1, u1y, k), mix(0, u1z, k)]);
-      C.fov = mix(o.fov, f1, k);
+      C.fov = mix(tall ? 60 : o.fov, f1, k);
     },
   };
   return intro;

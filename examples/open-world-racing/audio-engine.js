@@ -11,6 +11,7 @@
  *  4. `bmwm4`     — BMW M4 Competition (3.0L S58 Twin-Turbo Inline-6, 7,600 RPM)
  */
 import { getAcousticReverbFactor } from './world-data.mjs';
+import { renderUiSounds, UI_SOUND_RATE } from './ui-sounds.js';
 
 export const CAR_AUDIO_PROFILES = {
   ferrari: {
@@ -196,6 +197,10 @@ export class RacingAudio {
     this.loaded = false;
     this._decoding = false;
     this.muted = false;
+    this.uiOn = true; // The sound setting, pause does not touch it
+    this._uiSounds = renderUiSounds();
+    this._uiBuffers = {};
+    this._uiGain = null;
     this.carId = 'ferrari';
     this.profile = CAR_AUDIO_PROFILES.ferrari;
     this._buffers = {};
@@ -805,34 +810,28 @@ export class RacingAudio {
     }
   }
 
-  playTone(freqStart, freqEnd, dur = 0.18, type = 'triangle', vol = 0.22) {
-    if (this.muted || !this.audio.ctx || this.audio.ctx.state !== 'running') return;
-    const ctx = this.audio.ctx, t = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freqStart, t);
-    osc.frequency.exponentialRampToValueAtTime(freqEnd, t + dur);
-    g.gain.setValueAtTime(vol, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    osc.connect(g);
-    g.connect(this.audio.master);
-    osc.start(t);
-    osc.stop(t + dur + 0.02);
-  }
-
-  playCheckpoint() {
-    this.playTone(587.3, 880, 0.14, 'triangle', 0.20);
-    setTimeout(() => this.playTone(880, 1174.6, 0.20, 'sine', 0.18), 85);
-  }
-
-  playFinish() {
-    [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
-      setTimeout(() => this.playTone(f, f * 1.02, 0.24, 'triangle', 0.22), i * 85);
-    });
-  }
-
-  playNearMiss() {
-    this.playTone(740, 1120, 0.10, 'sine', 0.15);
+  /**
+   * Menu and race sounds. They bypass the master gain, which is silent while the game is paused.
+   * @param {'move' | 'select' | 'back' | 'checkpoint' | 'start' | 'finish' | 'nearMiss'} name
+   */
+  playUi(name) {
+    const ctx = this.audio.ctx;
+    if (!ctx || !this.uiOn) return;
+    if (!this._uiGain) {
+      this._uiGain = ctx.createGain();
+      this._uiGain.connect(ctx.destination);
+      for (const [key, ears] of Object.entries(this._uiSounds)) {
+        const buf = this._uiBuffers[key] = ctx.createBuffer(2, ears[0].length, UI_SOUND_RATE);
+        ears.forEach((ear, c) => buf.copyToChannel(ear, c));
+      }
+    }
+    const play = () => {
+      const src = ctx.createBufferSource();
+      src.buffer = this._uiBuffers[name];
+      src.connect(this._uiGain);
+      src.start();
+    };
+    if (ctx.state === 'running') play();
+    else if (name !== 'move') ctx.resume().then(play); // The very first click also wakes the sound up
   }
 }

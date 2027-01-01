@@ -33,9 +33,9 @@ import {
 import { InspectorPlugin } from '../../src/modules/inspector.js';
 import {
   MAIN_LOOP, ROAD_SEGMENTS, RACE_CHECKPOINTS,
-  getWorldSurface, generateWorldPlacement,
+  getWorldSurface, generateWorldPlacement, getDistrictName,
 } from './world-data.mjs';
-import { PlayerVehicle, TrafficSystem } from './vehicle.js';
+import { PlayerVehicle, TrafficSystem, CAR_PHYSICS_SPECS } from './vehicle.js';
 import { CABINS } from './cabins.mjs';
 import { Character } from './character.js';
 import { RacingAudio } from './audio-engine.js';
@@ -52,6 +52,7 @@ import { WheelBlurPlugin } from './wheel-blur.js';
 import { DepthOfFieldPlugin, createPhotoMode } from './photo-mode.js';
 import { RoadFxPlugin } from './road-fx.js';
 import { createTitleIntro, createCinematicDirector } from './cinematic-camera.js';
+import { createMenu, trackKm } from './menu.js';
 
 const TIME_PRESETS = [
   {
@@ -130,13 +131,10 @@ const CAMERA_MODES = [
   { id: 'cockpit', label: 'Из салона' },
 ];
 
-const DENSITY_OPTIONS = { standard: 'standard', high: 'high', ultra: 'ultra' };
-const QUALITY_PRESETS = {
-  auto:        { label: 'Авто',   banner: 'Качество: Авто',               desc: '1600×900 TAA/TSR · SSR · Объёмный туман и облака · 60 FPS лестница' },
-  performance: { label: 'Произв.', banner: 'Качество: Производительность', desc: 'До 1280×720 · TAA + кластерный свет · без SSR, объёма и смаза' },
-  balanced:    { label: 'Баланс', banner: 'Качество: Баланс',             desc: '1600×900 TAA/TSR · все эффекты (бюджетные шаги) · 60 FPS' },
-  ultra:       { label: 'Ультра', banner: 'Качество: Ультра',             desc: '100% нативное разрешение · полные шаги SSR (36) и облаков (36+4) · GI на сетке 1/4' },
-};
+const DENSITIES = ['standard', 'high', 'ultra'];
+const QUALITY_PRESETS = ['auto', 'performance', 'balanced', 'ultra'];
+const SHARPNESS = [0.5, 0.7, 0.85, 1];
+const WEATHERS = ['auto', 'clear', 'rain'];
 const BEST_LAP_KEY = 'nano_horizon_best_lap_s';
 const QUALITY_PRESET_KEY = 'nano_horizon_quality_preset';
 const ADAPTIVE_DRS_KEY = 'nano_horizon_adaptive_drs';
@@ -244,89 +242,56 @@ class MinimapRenderer {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
-    this.scale = 0.255;
-    this._mapHalf = 256;
-    this._mapCanvas = document.createElement('canvas');
-    this._mapCanvas.width = 512;
-    this._mapCanvas.height = 512;
-    this._bakeStaticMap();
-  }
-
-  _bakeStaticMap() {
-    const mc = this._mapCanvas.getContext('2d');
-    const h = this._mapHalf, s = this.scale;
-    mc.clearRect(0, 0, 512, 512);
-    for (let si = 0; si < ROAD_SEGMENTS.length; si++) {
-      const seg = ROAD_SEGMENTS[si];
+    this.scale = 0.5; // Map units per metre, the disc is 232 units wide
+    this.view = 92; // Visible radius, the rest of the units are the rim
+    canvas.width = canvas.height = 464;
+    const mc = document.createElement('canvas').getContext('2d');
+    this.map = mc.canvas;
+    this.half = 720 * this.scale; // The world is 1360 m wide
+    this.map.width = this.map.height = this.half * 4;
+    mc.scale(2, 2);
+    mc.translate(this.half, this.half);
+    mc.lineJoin = 'round';
+    for (const [i, seg] of [...ROAD_SEGMENTS.entries()].reverse()) {
       mc.beginPath();
-      for (let i = 0; i < seg.pts.length; i++) {
-        const p = seg.pts[i];
-        const rx = h + p.x * s, ry = h + p.z * s;
-        if (i === 0) mc.moveTo(rx, ry); else mc.lineTo(rx, ry);
-      }
+      for (const p of seg.pts) mc.lineTo(p.x * this.scale, p.z * this.scale);
       if (seg.closed) mc.closePath();
-      mc.strokeStyle = si === 0 ? 'rgba(206, 218, 236, 0.65)' : 'rgba(155, 172, 198, 0.42)';
-      mc.lineWidth = si === 0 ? 5.2 : 3.6;
-      mc.lineJoin = 'round';
+      mc.strokeStyle = i === 0 ? '#f3efe6' : '#8f897d';
+      mc.lineWidth = i === 0 ? 7 : 5;
       mc.stroke();
     }
   }
 
   draw(car, trafficCars, raceState) {
-    const c = this.ctx;
-    const w = this.canvas.width, h = this.canvas.height;
-    const cx = w * 0.5, cy = h * 0.5;
-    const scale = this.scale;
-
-    c.clearRect(0, 0, w, h);
-    c.fillStyle = '#0e1218';
-    c.fillRect(0, 0, w, h);
-
+    const c = this.ctx, w = this.canvas.width, s = this.scale;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, w, w);
+    c.translate(w / 2, w / 2);
+    c.scale(w / (this.view * 2), w / (this.view * 2));
+    c.fillStyle = 'rgba(20, 17, 15, 0.72)';
+    c.beginPath(); c.arc(0, 0, this.view, 0, Math.PI * 2); c.fill();
     c.save();
-    c.translate(cx, cy);
+    c.clip();
     c.rotate(car.yaw - Math.PI);
+    c.drawImage(this.map, -this.half - car.x * s, -this.half - car.z * s, this.half * 2, this.half * 2);
 
-    c.strokeStyle = 'rgba(255,255,255,0.06)';
-    c.lineWidth = 1;
-    for (const r of [42, 84]) {
-      c.beginPath(); c.arc(0, 0, r, 0, Math.PI * 2); c.stroke();
+    c.fillStyle = '#f3efe6'; c.strokeStyle = '#14110f'; c.lineWidth = 2;
+    for (const t of trafficCars) {
+      const x = (t.x - car.x) * s, y = (t.z - car.z) * s;
+      if (x * x + y * y > this.view * this.view) continue;
+      c.beginPath(); c.arc(x, y, 4, 0, Math.PI * 2); c.fill(); c.stroke();
     }
-
-    c.drawImage(this._mapCanvas, -this._mapHalf - car.x * scale, -this._mapHalf - car.z * scale);
-
-    const toX = (wx) => (wx - car.x) * scale;
-    const toY = (wz) => (wz - car.z) * scale;
-
-    c.fillStyle = 'rgba(244, 178, 72, 0.85)';
-    for (let i = 0; i < trafficCars.length; i++) {
-      const tc = trafficCars[i];
-      const tx = toX(tc.x), ty = toY(tc.z);
-      if (tx * tx + ty * ty > cx * cx * 1.4) continue;
-      c.beginPath(); c.arc(tx, ty, 2.3, 0, Math.PI * 2); c.fill();
-    }
-
     if (raceState.active) {
+      // A checkpoint outside the map stays on its rim and shows the direction
       const cp = RACE_CHECKPOINTS[raceState.cpIndex];
-      const px = toX(cp.x), py = toY(cp.z);
-      const d = Math.hypot(px, py), maxR = cx - 10;
-      const drawX = d > maxR ? (px / d) * maxR : px;
-      const drawY = d > maxR ? (py / d) * maxR : py;
-      c.fillStyle = '#22d3ee';
-      c.beginPath(); c.arc(drawX, drawY, 5.2, 0, Math.PI * 2); c.fill();
-      c.strokeStyle = '#ffffff'; c.lineWidth = 1.5; c.stroke();
+      const x = (cp.x - car.x) * s, y = (cp.z - car.z) * s, k = Math.min(1, (this.view - 12) / (Math.hypot(x, y) || 1));
+      c.fillStyle = '#14110f'; c.strokeStyle = '#ffc21a'; c.lineWidth = 5;
+      c.beginPath(); c.arc(x * k, y * k, 7, 0, Math.PI * 2); c.fill(); c.stroke();
     }
-
     c.restore();
-
-    c.save();
-    c.translate(cx, cy);
-    c.fillStyle = '#ff5733';
-    c.beginPath();
-    c.moveTo(0, -8); c.lineTo(5.8, 6.5); c.lineTo(0, 3.2); c.lineTo(-5.8, 6.5);
-    c.closePath();
-    c.fill();
-    c.strokeStyle = '#ffffff'; c.lineWidth = 1.3; c.stroke();
-    c.restore();
+    c.fillStyle = '#ffc21a'; c.strokeStyle = '#14110f'; c.lineWidth = 2.5;
+    c.beginPath(); c.moveTo(0, -10); c.lineTo(8, 9); c.lineTo(0, 5); c.lineTo(-8, 9); c.closePath();
+    c.stroke(); c.fill();
   }
 }
 
@@ -341,71 +306,30 @@ async function main() {
   const loadingSub = $('loadingSub');
 
   if (!navigator.gpu) {
-    loadingSub.textContent = 'Браузер не поддерживает WebGPU. Открой в Chrome 113+, Edge или Safari 26+.';
+    loadingSub.textContent = 'Этот браузер не поддерживает WebGPU. Открой игру в Chrome, Edge или Safari 26.';
     return;
   }
 
   // 1. Initialize Nano3D WebGPU Engine + ALL Modern Pack, Photoreal Sky & Breakthrough R&D Plugins!
-  loadingSub.textContent = 'Инициализация WebGPU Nano3D + GPU BC3/ETC2 + CSM + Sky + GI + PostFX…';
+  loadingSub.textContent = 'Запускаем графику';
   const engine = await createEngine(canvas, {
     maxEntities: 16384,
     maxBones: 256,
     maxClustersPerFrame: 262144,
     texSize: 512,
-    maxTexLayers: 192, // Room for 31 Poly Haven terrain/road maps + 39 city/nature + 15 traffic + 19 supercars + driver and BMW dashboard
+    maxTexLayers: 192, // Room for 31 Poly Haven terrain/road maps + 39 city/nature + 15 traffic + 19 supercars + driver, BMW dashboard and race gates
     enableInput: false,
     lodErrorPx: 2.3,
     camera: { fov: 60, near: 0.2, far: 1650, mode: 'fps' },
   });
 
-  let manualDRSOverride = false;
+  let menu = null;
   let syncWeatherFn = null;
-  const syncQualityUI = (st) => {
-    if (!st) return;
-    syncWeatherFn?.();
-    const presetMeta = QUALITY_PRESETS[st.preset] || QUALITY_PRESETS.auto;
-    const resolvedMeta = QUALITY_PRESETS[st.resolvedPreset] || QUALITY_PRESETS.balanced;
-    const scalePct = Math.round(st.renderScale * 100);
-
-    document.querySelectorAll('[data-quality-preset]').forEach((btn) => {
-      const active = btn.dataset.qualityPreset === st.preset;
-      btn.setAttribute('aria-checked', String(active));
-      btn.dataset.active = String(active);
-    });
-
-    const badge = $('optQualityBadge');
-    if (badge) {
-      badge.dataset.mode = st.resolvedPreset;
-      const drsMode = manualDRSOverride ? 'Ручной' : (st.adaptiveDRS ? 'Авто DRS' : 'Фикс');
-      const fpsTag = st.targetFps >= 110 ? ' · 120 FPS' : '';
-      const presetLabel = st.preset === 'auto' ? `Авто (${resolvedMeta.label})` : presetMeta.label;
-      badge.textContent = `${presetLabel} · ${scalePct}% · ${drsMode}${fpsTag}`;
-    }
-
-    const summary = $('optQualitySummary');
-    if (summary) {
-      const dprText = st.isHiDPI ? `HiDPI ${st.dpr.toFixed(1).replace(/\.0$/, '')}×` : `Стандарт ${st.dpr.toFixed(1).replace(/\.0$/, '')}×`;
-      const shaderText = st.fastMode ? 'быстрый GI (1/4) + 3-tap PCF + 2-step GTAO' : '48-шаговый GI (1/2) + 5-окт. облака + полный GTAO';
-      const lodPx = engine.renderer.lodErrorPx.toFixed(1);
-      summary.textContent = `Экран ${dprText} · ${shaderText} · LOD ${lodPx} px`;
-    }
-
-    const drsInput = $('optDRS');
-    if (drsInput) {
-      if (st.minScale) drsInput.min = String(st.minScale);
-      drsInput.value = String(st.renderScale);
-    }
-    const drsVal = $('optDRSVal');
-    if (drsVal) drsVal.textContent = `${scalePct}%`;
-    const adaptiveChk = $('optAdaptiveDRS');
-    if (adaptiveChk) adaptiveChk.checked = st.adaptiveDRS;
-    const fps120Chk = $('opt120Fps');
-    if (fps120Chk) fps120Chk.checked = st.targetFps >= 110;
-  };
+  const syncQualityUI = () => { syncWeatherFn?.(); menu?.sync(); };
 
   // Register QualityPlugin FIRST so renderScale & fastMode apply before screen-sized GPU targets are allocated!
   const storedPreset = readStoredString(QUALITY_PRESET_KEY, 'auto');
-  const initialPreset = QUALITY_PRESETS[storedPreset] ? storedPreset : 'auto';
+  const initialPreset = QUALITY_PRESETS.includes(storedPreset) ? storedPreset : 'auto';
   const storedAdaptive = readStoredString(ADAPTIVE_DRS_KEY, '1');
   const initialAdaptiveDRS = storedAdaptive !== '0';
   const qualityPlugin = await engine.use(new QualityPlugin({
@@ -473,7 +397,7 @@ async function main() {
   const speedFx = new SpeedLinesFX(speedFxCanvas);
 
   // 2. Load Photoreal Poly Haven World + CAD Buildings + Botanical Trees + Watertight Cliffs/Palms/Props + 4 Studio Garage Cars + Spinning-Wheel Traffic!
-  loadingSub.textContent = 'Загрузка мира (Poly Haven PBR) + 4 студийных суперкара (Ferrari / Aventador / Porsche 911 / BMW M4) + трафик…';
+  loadingSub.textContent = 'Загружаем остров и машины';
   const [asset, archAsset, urbanAsset, treesAsset, propsAsset, ferrariAsset, aventadorAsset, porscheAsset, bmwm4Asset, fleetAsset, roadsideAsset, driverAsset, dashAsset, carsMeta, driverMeta] = await Promise.all([
     engine.loadAsset('./assets/horizon_world.n3d'),
     engine.loadAsset('./assets/arch_buildings.n3d'),
@@ -497,8 +421,6 @@ async function main() {
   const T = treesAsset.meshByName;
   const P = propsAsset.meshByName;
   const R = roadsideAsset.meshByName;
-  const totalAssetsBytes = asset.byteLength + archAsset.byteLength + urbanAsset.byteLength + treesAsset.byteLength + propsAsset.byteLength
-    + ferrariAsset.byteLength + aventadorAsset.byteLength + porscheAsset.byteLength + bmwm4Asset.byteLength + fleetAsset.byteLength + roadsideAsset.byteLength + driverAsset.byteLength + dashAsset.byteLength;
 
   // Normalize foliage palette before baking 8x8 Hemi-Octahedral GPU Impostors so 3D crowns and impostors match 1:1
   applyNaturalFoliageTint(engine.renderer);
@@ -560,30 +482,22 @@ async function main() {
   const garageCars = [
     {
       id: 'ferrari',
-      name: 'Ferrari 458 Italia',
-      short: 'Ferrari 458',
-      info: `${(ferrariMeta.triangles / 1000).toFixed(0)}k полигонов · 4.5L Flat-Plane V8 · 9 000 об/мин`,
+      make: 'Ferrari', model: '458 Italia', short: 'Ferrari 458',
       rig: spawnGarageRig(ferrariAsset.meshByName, 'ferrari', ferrariMeta.wheels),
     },
     {
       id: 'aventador',
-      name: 'Lamborghini Aventador',
-      short: 'Aventador V12',
-      info: `${(aventadorMeta.triangles / 1000).toFixed(0)}k полигонов · 6.5L Атмо V12 · отстрелы ISR`,
+      make: 'Lamborghini', model: 'Aventador', short: 'Aventador',
       rig: spawnGarageRig(aventadorAsset.meshByName, 'aventador', aventadorMeta.wheels),
     },
     {
       id: 'porsche',
-      name: 'Porsche 911 (930) Turbo',
-      short: 'Porsche 911',
-      info: `${(porscheMeta.triangles / 1000).toFixed(0)}k полигонов · 3.0L Boxer-6 Air-Cooled · KKK Turbo`,
+      make: 'Porsche', model: '911 Turbo', short: 'Porsche 911',
       rig: spawnGarageRig({ ...porscheAsset.meshByName, ...dashAsset.meshByName }, 'porsche', porscheMeta.wheels),
     },
     {
       id: 'bmwm4',
-      name: 'BMW M4 Competition',
-      short: 'BMW M4',
-      info: `${(bmwm4Meta.triangles / 1000).toFixed(0)}k полигонов · 3.0L S58 Bi-Turbo I6 · M-Burble`,
+      make: 'BMW M4', model: 'Competition', short: 'BMW M4',
       rig: spawnGarageRig({ ...bmwm4Asset.meshByName, ...dashAsset.meshByName }, 'bmwm4', bmwm4Meta.wheels),
     },
   ];
@@ -594,9 +508,15 @@ async function main() {
     for (const id of rigEntityIds(rig)) engine.scene.setVisible(id, vis);
   }
 
-  const checkpointEntId = engine.spawn(M.checkpoint_ring, {
-    position: [0, -100, 0], visible: false, castShadow: false,
+  // Race gates stand on the whole track during a race, the light tubes move to the next one
+  const GATE_LEG = 12.6; // Legs to the left and right of the road centre, same as GATE_X in race-gate.mjs
+  const gateIds = RACE_CHECKPOINTS.flatMap((cp, i) => {
+    const at = { position: [cp.x, cp.y, cp.z], euler: [0, cp.yaw, 0], visible: false };
+    return [engine.spawn(R.gate_frame, at), engine.spawn(R[i === RACE_CHECKPOINTS.length - 1 ? 'gate_finish' : `gate_${i + 1}`], at)];
   });
+  const gateLightsId = engine.spawn(R.gate_lights, { position: [0, -100, 0], visible: false, castShadow: false });
+  const gateLegs = RACE_CHECKPOINTS.flatMap((cp) => [-1, 1].map((s) => ({ x: cp.x + s * GATE_LEG * cp.tz, z: cp.z - s * GATE_LEG * cp.tx, radius: 0.75 })));
+  let gatesUp = false;
 
   // 5-Vehicle Studio CC-BY-4.0 City Traffic Fleet — EVERY NPC car has 4 independently spinning & corner-steering wheels!
   const FM = fleetAsset.meshByName;
@@ -626,7 +546,7 @@ async function main() {
   const LIGHT_TAIL     = engine.addPointLight([0, 3, 270], [1.0, 0.10, 0.06], 11, 20);
   const LIGHT_NITRO    = engine.addPointLight([0, 3, 270], [0.18, 0.74, 1.0], 0, 16);
   const LIGHT_BACKFIRE = engine.addPointLight([0, 3, 270], [1.0, 0.45, 0.12], 0, 14);
-  const LIGHT_CP       = engine.addPointLight([0, -100, 0], [0.15, 0.92, 1.0], 0, 34);
+  const LIGHT_CP       = engine.addPointLight([0, -100, 0], [1.0, 0.62, 0.18], 0, 34);
   const LIGHT_HEAD_R   = engine.addPointLight([0, 4, 270], [1.0, 0.95, 0.86], 26, 72, { dir: [0, -0.045, 1], innerCos: 0.94, outerCos: 0.74, softBias: 9.5 });
 
   const trafficLightPairs = traffic.cars.map(() => ({
@@ -741,7 +661,6 @@ async function main() {
       if (half) solidBox(u, -half[0] * u.sc, half[0] * u.sc, -half[1] * u.sc, half[1] * u.sc, 1.3);
       else if (u.kind === 'urban_lamp' || u.kind === 'urban_hydrant') solidPole(u, 0.14);
     }
-    if (character) character.solids = walkSolids;
 
     if (neonArchLightIndices.length === 0) {
       pl.arches.forEach((a) => {
@@ -768,15 +687,27 @@ async function main() {
         }
       }
     }
-    if (car) Object.assign(car, { colliders: worldColliders, rails: worldRails, railEnds: worldRailEnds });
+    if (car) syncSolids();
+  }
+
+  /** What stops the car and the person on foot, with the gate legs while the gates stand */
+  function syncSolids() {
+    const legs = gatesUp ? gateLegs : [];
+    Object.assign(car, { colliders: [...worldColliders, ...legs], rails: worldRails, railEnds: worldRailEnds });
+    if (character) character.solids = { ...walkSolids, circles: [...walkSolids.circles, ...legs] };
   }
 
   let character = null;
   const car = new PlayerVehicle([]);
+  {
+    const p = MAIN_LOOP[12], lane = 4.5; // The game starts in the car's own lane, not on the centre line
+    car.x = p.x + p.nx * lane; car.z = p.z + p.nz * lane;
+    car.y = getWorldSurface(car.x, car.z).y + 0.08;
+  }
   populateWorldProps(currentDensity);
-  Object.assign(car, { colliders: worldColliders, rails: worldRails, railEnds: worldRailEnds });
+  syncSolids();
 
-  function selectGarageCar(idx, announce = true) {
+  function selectGarageCar(idx) {
     setRigVisible(carIds, false);
     garageIdx = ((idx % garageCars.length) + garageCars.length) % garageCars.length;
     const entry = garageCars[garageIdx];
@@ -785,12 +716,9 @@ async function main() {
     racingAudio.setCarProfile(entry.id);
     setRigVisible(carIds, true);
     car.syncSceneEntities(engine.scene, carIds);
-    $('btnGarageLabel').textContent = entry.short;
-    const elRpmMax = $('hudRpmMax');
-    if (elRpmMax) elRpmMax.textContent = `${(car.spec.redlineRpm / 1000).toFixed(1)}k`;
-    if (announce) showBanner(entry.name, entry.info, 2.1);
+    csmPlugin.invalidate();
   }
-  selectGarageCar(0, false);
+  selectGarageCar(0);
 
   character = new Character({
     engine, asset: driverAsset, meta: driverMeta, car,
@@ -804,7 +732,7 @@ async function main() {
       else if (type === 'left') { character.camYaw = character.yaw; taaPlugin.resetHistory(); }
     },
   });
-  character.solids = walkSolids;
+  syncSolids();
   character.traffic = traffic.cars;
 
   // Under-chassis soft contact shadow + zero-GC tyre marks, lit smoke, wet spray, twin exhaust flames & sparks
@@ -852,10 +780,12 @@ async function main() {
     skyShaderWGSL: getSkyShaderWGSL(),
     skySource: skyPlugin,
     getAnchor: () => { const o = character.onFoot ? character : car; return [o.x, o.y + 0.8, o.z]; },
-    getDynamicEntityIds: () => [...collectVehicleIds(), character.id],
+    getDynamicEntityIds: () => [...collectVehicleIds(), character.id, ...gateIds, gateLightsId],
     restoreAfterBake: () => {
       for (let i = 0; i < garageCars.length; i++) setRigVisible(garageCars[i].rig, i === garageIdx);
       character.setVisible(true);
+      for (const id of gateIds) engine.scene.setVisible(id, gatesUp);
+      engine.scene.setVisible(gateLightsId, raceState.active);
     },
     skipDuringBake: [taaPlugin, postfx, ssrPlugin, giPlugin, carOcclusion, roadFx, wheelBlur, dof],
     spotShadowsMode: 'ultra',
@@ -952,7 +882,7 @@ async function main() {
       environmentPlugin.bakeSkyLayer();
     }
     taaPlugin.resetHistory();
-    $('btnTimeLabel').textContent = tp.label;
+    menu?.sync();
   }
   applyTimePreset(0);
 
@@ -968,14 +898,22 @@ async function main() {
     bannerTimer = holdSec;
   }
 
-  function placeCheckpointEntity(idx) {
-    const cp = RACE_CHECKPOINTS[idx];
-    engine.scene.setVisible(checkpointEntId, true);
-    engine.scene.setPosition(checkpointEntId, cp.x, cp.y, cp.z);
-    engine.scene.setRotationEuler(checkpointEntId, 0, cp.yaw, 0);
-    const l = engine.renderer.lights[LIGHT_CP];
-    l.position[0] = cp.x; l.position[1] = cp.y + 4.5; l.position[2] = cp.z;
-    l.intensity = 34;
+  function setGates(up) {
+    gatesUp = up;
+    for (const id of gateIds) engine.scene.setVisible(id, up);
+    syncSolids();
+    csmPlugin.invalidate();
+  }
+  /** Turns the light tubes on at one gate, or off with null */
+  function lightGate(idx) {
+    const cp = RACE_CHECKPOINTS[idx] ?? null, l = engine.renderer.lights[LIGHT_CP];
+    engine.scene.setVisible(gateLightsId, !!cp);
+    l.intensity = cp ? 12 : 0;
+    if (cp) {
+      engine.scene.setPosition(gateLightsId, cp.x, cp.y, cp.z);
+      engine.scene.setRotationEuler(gateLightsId, 0, cp.yaw, 0);
+      l.position[0] = cp.x - cp.tx * 1.5; l.position[1] = cp.y + 4.6; l.position[2] = cp.z - cp.tz * 1.5;
+    }
     engine.renderer._lightsDirty = true;
   }
 
@@ -993,22 +931,31 @@ async function main() {
       showBanner(character.firstPerson ? 'От первого лица' : 'От третьего лица', '', 1.1);
       return;
     }
-    camIdx = (camIdx + 1) % CAMERA_MODES.length;
+    setCamera(camIdx + 1);
+    showBanner(`Камера: ${CAMERA_MODES[camIdx].label.toLowerCase()}`, CAMERA_MODES[camIdx].id === 'orbit' ? 'Мышь поворачивает, колесо приближает' : '', 1.3);
+  }
+  function setCamera(i) {
+    camIdx = i % CAMERA_MODES.length;
     orbitYawOff = 0;
     if (CAMERA_MODES[camIdx].id === 'cine') cineDirector.resetSequence();
-    $('btnCamLabel').textContent = CAMERA_MODES[camIdx].label;
-    showBanner(`Камера: ${CAMERA_MODES[camIdx].label}`, camIdx === 2 ? 'ЛКМ орбита · Колесо зум' : '', 1.3);
+    taaPlugin.resetHistory();
+  }
+
+  function endRace() {
+    raceState.active = false;
+    lightGate(null);
+    $('hudRace').hidden = true;
+  }
+  function syncRaceDashes() {
+    $('hudRaceDashes').innerHTML = RACE_CHECKPOINTS.map((_, i) => `<i data-state="${i < raceState.cpIndex ? 'done' : i === raceState.cpIndex ? 'next' : ''}"></i>`).join('');
+    $('hudRaceCp').textContent = `${raceState.cpIndex + 1} из ${RACE_CHECKPOINTS.length}`;
   }
 
   function toggleRace(forceStart = false) {
     if (raceState.active && !forceStart) {
-      raceState.active = false;
-      engine.scene.setVisible(checkpointEntId, false);
-      engine.renderer.lights[LIGHT_CP].intensity = 0;
-      engine.renderer._lightsDirty = true;
-      $('racePill').hidden = true;
-      $('btnRaceLabel').textContent = 'Гонка';
-      showBanner('Свободная езда', 'Исследуй весь остров Горизонта', 1.8);
+      endRace();
+      setGates(false);
+      showBanner('Свободная езда', '', 1.8);
       return;
     }
     const sp = MAIN_LOOP[0];
@@ -1021,11 +968,14 @@ async function main() {
     car.yaw = Math.atan2(sp.tx, sp.tz);
     car.yawRate = 0; car.nitro = 100;
     raceState.active = true; raceState.cpIndex = 0; raceState.elapsed = 0;
-    placeCheckpointEntity(0);
-    $('racePill').hidden = false;
-    $('btnRaceLabel').textContent = 'Стоп';
-    showBanner('ГРАН-ТУР — СТАРТ!', '14 чекпоинтов вокруг острова · 2.65 км', 2.4);
-    racingAudio.playCheckpoint();
+    setGates(true);
+    lightGate(0);
+    wantsOut = false; car.parked = false;
+    $('hudRace').hidden = false;
+    $('hudRecordRow').hidden = !raceState.bestLap;
+    syncRaceDashes();
+    showBanner('Гран-тур', `${RACE_CHECKPOINTS.length} чекпоинтов, ${trackKm()} км`, 2.4);
+    racingAudio.playUi('start');
   }
 
   car.onEvent = (type, p) => {
@@ -1038,35 +988,30 @@ async function main() {
     } else if (type === 'trafficWhoosh') {
       racingAudio.playDopplerWhoosh(p.pos, p.speedKmh);
     } else if (type === 'nearMiss') {
-      showBanner('БЛИЗКИЙ ОБГОН!', `+${p.points} · ${p.speedKmh} км/ч · +12% Нитро`, 1.4);
-      racingAudio.playNearMiss();
+      showBanner('Близкий обгон', `+${p.points} очков, нитро +12%`, 1.4);
+      racingAudio.playUi('nearMiss');
     } else if (type === 'driftBank') {
-      showBanner(`ДРИФТ +${p.points}`, `Комбо ×${p.combo}`, 1.5);
+      showBanner(`Занос +${p.points.toLocaleString('ru-RU')}`, p.combo > 1 ? `Серия ×${p.combo}` : '', 1.5);
     } else if (type === 'impact') {
       roadFx.sparks(p.pos, p.intensity);
       racingAudio.playImpact(p.intensity);
     } else if (type === 'scrape') {
       roadFx.sparks(p.pos, 0, 6);
     } else if (type === 'waterReset') {
-      showBanner('ВОЗВРАТ НА ТРАССУ', 'Осторожнее у океана!', 1.5);
+      showBanner('Вернули на дорогу', '', 1.5);
     }
   };
 
   // 6. Controls
-  let mutedBeforePhoto = false;
+  let soundOn = true;
+  const applySound = () => { racingAudio.uiOn = soundOn; racingAudio.setMuted(!soundOn || photo.on || photo.frozen); };
   const photo = createPhotoMode({
     engine, dof,
     getCar: () => (character.onFoot ? character : car),
     groundY: (x, z) => getWorldSurface(x, z).y,
     onToggle: (on) => {
-      if (on) {
-        titleIntro.cancel();
-        mutedBeforePhoto = racingAudio.muted;
-        racingAudio.setMuted(true);
-      } else {
-        racingAudio.setMuted(mutedBeforePhoto);
-        taaPlugin.resetHistory();
-      }
+      if (on) titleIntro.cancel(); else taaPlugin.resetHistory();
+      applySound();
       document.body.dataset.photo = String(on);
       $('photoPanel').hidden = !on;
     },
@@ -1074,7 +1019,6 @@ async function main() {
   $('photoFov').addEventListener('input', (e) => { photo.fov = Number(e.target.value); });
   $('photoBlur').addEventListener('input', (e) => { dof.strength = Number(e.target.value); });
   $('btnPhotoExit').addEventListener('click', () => photo.toggle(false));
-  $('btnPhoto').addEventListener('click', () => photo.toggle(true));
 
   const keys = new Set();
   const touchCtrl = { gas: false, brake: false, left: false, right: false, handbrake: false, nitro: false };
@@ -1082,9 +1026,8 @@ async function main() {
 
   window.addEventListener('keydown', (e) => {
     onFirstInteraction();
-    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
-      if (document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'SELECT') e.preventDefault();
-    }
+    if (menu.open) { menu.key(e); return; }
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code) && document.activeElement?.tagName !== 'INPUT') e.preventDefault();
     keys.add(e.code);
     if (e.repeat) return;
     if (e.code === 'KeyP' || (photo.on && e.code === 'Escape')) {
@@ -1092,31 +1035,28 @@ async function main() {
       return;
     }
     if (photo.on) return;
-    if (e.code === 'KeyC') {
+    if (e.code === 'Escape') {
+      e.preventDefault();
+      menu.show('pause');
+    } else if (e.code === 'KeyC') {
       nextCamera();
     } else if (e.code === 'KeyF') {
       useCar();
     } else if (e.code === 'KeyT') {
       applyTimePreset(timeIdx + 1);
-      showBanner(`Время суток: ${TIME_PRESETS[timeIdx].label}`, '', 1.3);
+      showBanner(`Время суток: ${TIME_PRESETS[timeIdx].label.toLowerCase()}`, '', 1.3);
     } else if (e.code === 'KeyE') {
       toggleRace(false);
     } else if (e.code === 'KeyR') {
-      titleIntro.cancel();
-      chaseCam.reset();
-      roadFx.clear();
-      sitInCar();
-      car.parked = false;
-      car.resetToRoad();
-      showBanner('СБРОС НА ДОРОГУ', '', 1.1);
+      backToRoad();
     } else if (e.code === 'KeyG') {
-      if (character.inCar) selectGarageCar(garageIdx + 1, true);
+      if (character.inCar) menu.show('garage');
     } else if (e.code === 'KeyH') {
       if (character.inCar) racingAudio.playHorn();
     } else if (e.code === 'KeyM') {
-      racingAudio.setMuted(!racingAudio.muted);
-      $('btnMute').setAttribute('aria-pressed', String(racingAudio.muted));
-      $('btnMuteLabel').textContent = racingAudio.muted ? 'Без звука' : 'Звук';
+      soundOn = !soundOn;
+      applySound();
+      showBanner(soundOn ? 'Звук включён' : 'Звук выключен', '', 1.1);
     }
   });
   window.addEventListener('keyup', (e) => keys.delete(e.code));
@@ -1157,125 +1097,173 @@ async function main() {
     btn.addEventListener('pointerleave', set(false));
   });
 
-  $('btnRace').addEventListener('click', () => { onFirstInteraction(); toggleRace(false); });
-  $('btnGarage').addEventListener('click', () => { onFirstInteraction(); if (character.inCar) selectGarageCar(garageIdx + 1, true); });
-  $('btnTime').addEventListener('click', () => { onFirstInteraction(); applyTimePreset(timeIdx + 1); });
-  $('btnCam').addEventListener('click', () => {
-    nextCamera();
-  });
   $('btnUse').addEventListener('click', () => { onFirstInteraction(); useCar(); });
-  $('btnMute').addEventListener('click', () => {
-    onFirstInteraction();
-    racingAudio.setMuted(!racingAudio.muted);
-    $('btnMute').setAttribute('aria-pressed', String(racingAudio.muted));
-    $('btnMuteLabel').textContent = racingAudio.muted ? 'Без звука' : 'Звук';
+  $('btnMenu').addEventListener('click', () => { onFirstInteraction(); menu.show('pause'); });
+  // On foot the browser takes the first Escape to release the mouse, so losing the mouse is the sign to pause
+  document.addEventListener('pointerlockchange', () => {
+    if (!document.pointerLockElement && character.onFoot && !menu.open && !photo.on) menu.show('pause');
   });
-  $('btnInspector').addEventListener('click', () => inspector.toggle());
 
-  $('optDensity').addEventListener('change', (e) => {
-    currentDensity = DENSITY_OPTIONS[e.target.value] || 'high';
-    populateWorldProps(currentDensity);
-    showBanner(`Мир: ${engine.scene.count.toLocaleString('ru-RU')} объектов`, 'QEM Cluster-LOD + 8×8 Impostors', 1.8);
-  });
   const setWeather = (name, opts = {}) => {
     const st = weather.setWeather(name, opts);
-    const sel = $('optWeather');
-    if (sel && sel.value !== st.mode) sel.value = st.mode;
     syncWeatherToPlugins();
     if (opts.instant && roadProbes.live) {
       roadProbes.bakeForKey(probeKey());
     }
     taaPlugin.resetHistory();
-    if (opts.notify) {
-      showBanner(`Погода: ${st.label}`, `Влажность дороги ${Math.round(st.wetness * 100)}%`, 1.7);
-    }
+    menu.sync();
     return st;
   };
 
-  $('optGI').addEventListener('change', (e) => { giPlugin.enabled = e.target.checked; });
-  $('optBloom').addEventListener('change', (e) => { postfx.bloom = e.target.checked; });
-  if ($('optTonemap')) {
-    $('optTonemap').value = postfx.tonemap === 1 ? 'aces' : 'agx';
-    $('optTonemap').addEventListener('change', (e) => { postfx.tonemap = e.target.value === 'aces' ? 1 : 0; });
-  }
-  $('optGTAO').addEventListener('change', (e) => { postfx.gtao = e.target.checked; postfx.contactShadows = e.target.checked; });
-  $('optGrass')?.addEventListener('change', (e) => { grassField.enabled = e.target.checked; });
-  $('optWeather')?.addEventListener('change', (e) => { setWeather(e.target.value, { instant: false, notify: true }); });
-  $('optOcean')?.addEventListener('change', (e) => { oceanWater.enabled = e.target.checked; });
-  $('optDebug').addEventListener('change', (e) => { engine.renderer.debugMode = Number(e.target.value) || 0; });
-  // Quality presets & Adaptive DRS controls powered by `@iamsopradayou/nano3d/quality`
-  const setQualityPreset = (preset, notify = false) => {
-    const valid = QUALITY_PRESETS[preset] ? preset : 'auto';
-    manualDRSOverride = false;
+  // Quality presets and adaptive resolution are powered by `@iamsopradayou/nano3d/quality`
+  const setQualityPreset = (preset) => {
+    const valid = QUALITY_PRESETS.includes(preset) ? preset : 'auto';
     writeStoredString(QUALITY_PRESET_KEY, valid);
-    const st = qualityPlugin.setPreset(valid);
-    if (notify) {
-      const meta = QUALITY_PRESETS[valid];
-      showBanner(meta.banner, `DRS ${Math.round(st.renderScale * 100)}% · ${meta.desc}`, 2.1);
-    }
-    return st;
+    return qualityPlugin.setPreset(valid);
   };
-  const setAdaptiveDRS = (enabled, notify = false) => {
-    const next = !!enabled;
-    if (next) manualDRSOverride = false;
-    writeStoredString(ADAPTIVE_DRS_KEY, next ? '1' : '0');
-    qualityPlugin.setAdaptiveDRS(next);
-    const st = qualityPlugin.getState();
-    syncQualityUI(st);
-    if (notify) {
-      showBanner(
-        next ? 'Адаптивный DRS: ВКЛ' : 'Адаптивный DRS: ВЫКЛ',
-        next ? `Автоподстройка масштаба под ${st.targetFps} FPS` : `Зафиксирован масштаб ${Math.round(st.renderScale * 100)}%`,
-        1.8,
-      );
-    }
-    return st;
+  const setAdaptiveDRS = (enabled) => {
+    writeStoredString(ADAPTIVE_DRS_KEY, enabled ? '1' : '0');
+    qualityPlugin.setAdaptiveDRS(!!enabled);
+    syncQualityUI();
+    return qualityPlugin.getState();
   };
-  const applyHighOptimization = (enabled, notify = false) => setQualityPreset(enabled ? 'balanced' : 'ultra', notify);
-
-  const set120FpsMode = (enabled, notify = false) => {
-    const next = !!enabled;
-    manualDRSOverride = false;
-    const st = qualityPlugin.setTargetFps(next ? 120 : 60);
+  const setSharpness = (scale) => {
+    setAdaptiveDRS(false);
+    engine.renderer.setRenderScale(scale);
+    syncQualityUI();
+  };
+  const applyHighOptimization = (enabled) => setQualityPreset(enabled ? 'balanced' : 'ultra');
+  const set120FpsMode = (enabled) => {
+    const st = qualityPlugin.setTargetFps(enabled ? 120 : 60);
     taaPlugin.resetHistory();
-    syncQualityUI(st);
-    if (notify) {
-      showBanner(
-        next ? 'Режим 120 FPS: ВКЛ' : 'Режим 120 FPS: ВЫКЛ (60 FPS)',
-        next ? '960×540 → 2240×1260 TSR · 1 каскад теней/кадр' : `1600×900 → ${engine.renderer.width}×${engine.renderer.height} TSR · 60 FPS`,
-        2.1,
-      );
-    }
+    syncQualityUI();
     return st;
   };
+  let displayHz = 60;
+  engine.onDisplayHz((hz) => { displayHz = hz; menu.sync(); });
 
-  // Offer 120 FPS opt-in toggle ONLY when measured requestAnimationFrame refresh rate reaches >= 110 Hz
-  engine.onDisplayHz((hz) => {
-    const row = $('row120Fps');
-    if (!row) return;
-    if (hz >= 110) {
-      row.hidden = false;
-      const lbl = $('optDisplayHz');
-      if (lbl) lbl.textContent = `${hz} Гц`;
-    } else if (qualityPlugin.targetFps < 110) {
-      row.hidden = true;
-    }
-  });
+  // 6b. Menu: the scene behind it is live on the main and finish screens and frozen in a pause
+  const START = { x: car.x, z: car.z, yaw: car.yaw };
+  const GARAGE_VIEWS = [[6.9, 2.9], [-6.9, 2.9], [6.9, -2.9], [-6.9, -2.9], [2.9, 6.9], [-2.9, 6.9]]; // Car space, metres
+  let garageView = null; // Camera position while the garage is open
+  let viewBefore = null;
+  const copyView = ({ position, target, up, fov }) => ({ position: [...position], target: [...target], up: [...up], fov });
+  const setView = (v) => {
+    const c = engine.camera;
+    c.position.set(v.position); c.target.set(v.target); c.up.set(v.up); c.fov = v.fov;
+  };
+  function findGarageView() {
+    const sin = Math.sin(car.yaw), cos = Math.cos(car.yaw);
+    const tall = canvas.height > canvas.width, far = tall ? 1.3 : 1; // A phone held upright: the whole car, in the middle
+    const at = ([lx, lz]) => {
+      const x = lx * far, z = lz * far, wx = car.x + cos * x + sin * z, wz = car.z - sin * x + cos * z;
+      return [wx, Math.max(car.y + 1.15, getWorldSurface(wx, wz).y + 0.6), wz];
+    };
+    const places = GARAGE_VIEWS.map(at);
+    const free = places.find((p) => [0.4, 0.6, 0.8, 1, 1.1].every((k) => !character._cameraHits([car.x + (p[0] - car.x) * k, p[1], car.z + (p[2] - car.z) * k])));
+    const position = free ?? places[0], dx = position[0] - car.x, dz = position[2] - car.z, side = tall ? 0 : 1 / Math.hypot(dx, dz);
+    // Looks 1 m to the left of the car: the list of its figures is on the left
+    return { position, target: [car.x - dz * side, car.y + 0.6, car.z + dx * side], up: [0, 1, 0], fov: tall ? 60 : 38 };
+  }
+  function backToRoad() {
+    titleIntro.cancel();
+    chaseCam.reset();
+    roadFx.clear();
+    sitInCar();
+    car.parked = false;
+    car.resetToRoad();
+    showBanner('Вернули на дорогу', '', 1.1);
+  }
+  function goToStart() {
+    if (raceState.active) endRace();
+    sitInCar();
+    roadFx.clear();
+    car.resetToRoad();
+    Object.assign(car, START, { y: getWorldSurface(START.x, START.z).y });
+    car.syncSceneEntities(engine.scene, carIds);
+    chaseCam.reset();
+    titleIntro.start();
+    csmPlugin.invalidate();
+  }
 
-  document.querySelectorAll('[data-quality-preset]').forEach((btn) => {
-    btn.addEventListener('click', () => setQualityPreset(btn.dataset.qualityPreset, true));
+  const toggleRow = (label, get, set) => ({ label, options: ['Выкл.', 'Вкл.'], get: () => (get() ? 1 : 0), set: (i) => set(i === 1) });
+  const settings = [
+    ['Графика', [
+      { label: 'Качество', options: ['Авто', 'Быстро', 'Баланс', 'Ультра'], get: () => QUALITY_PRESETS.indexOf(qualityPlugin.preset), set: (i) => setQualityPreset(QUALITY_PRESETS[i]) },
+      toggleRow('Держать 60 кадров', () => qualityPlugin.adaptiveDRS, setAdaptiveDRS),
+      { ...toggleRow('До 120 кадров', () => qualityPlugin.targetFps >= 110, set120FpsMode), hidden: () => displayHz < 110 && qualityPlugin.targetFps < 110 },
+      {
+        label: 'Чёткость', options: SHARPNESS.map((s) => `${Math.round(s * 100)}%`),
+        // While the game picks the sharpness itself, the value is often between the options
+        get: () => SHARPNESS.findIndex((s) => Math.abs(s - engine.renderer.renderScale) < 0.02),
+        set: (i) => setSharpness(SHARPNESS[i]),
+      },
+      { label: 'Деревья и детали', options: ['Меньше', 'Больше', 'Максимум'], get: () => DENSITIES.indexOf(currentDensity), set: (i) => { currentDensity = DENSITIES[i]; populateWorldProps(currentDensity); } },
+      toggleRow('Отражённый свет', () => giPlugin.enabled, (on) => { giPlugin.enabled = on; }),
+      toggleRow('Мягкие тени', () => postfx.gtao, (on) => { postfx.gtao = postfx.contactShadows = on; }),
+      toggleRow('Свечение огней', () => postfx.bloom, (on) => { postfx.bloom = on; }),
+      toggleRow('Трава', () => grassField.enabled, (on) => { grassField.enabled = on; }),
+      toggleRow('Волны', () => oceanWater.enabled, (on) => { oceanWater.enabled = on; }),
+      { label: 'Цвет', options: ['Мягкий', 'Кино'], get: () => (postfx.tonemap === 1 ? 1 : 0), set: (i) => { postfx.tonemap = i; } },
+    ]],
+    ['Игра', [
+      { label: 'Время суток', options: TIME_PRESETS.map((t) => t.label), get: () => timeIdx, set: applyTimePreset },
+      { label: 'Погода', options: ['Меняется', 'Ясно', 'Дождь'], get: () => WEATHERS.indexOf(weather.mode), set: (i) => setWeather(WEATHERS[i], { instant: photo.frozen }) },
+      { label: 'Камера', options: CAMERA_MODES.map((m) => m.label), get: () => camIdx, set: setCamera },
+      toggleRow('Звук', () => soundOn, (on) => { soundOn = on; applySound(); }),
+    ]],
+  ];
+
+  menu = createMenu({
+    root: $('menu'),
+    game: {
+      cars: garageCars.map((c) => ({ make: c.make, model: c.model, short: c.short, spec: CAR_PHYSICS_SPECS[c.id] })),
+      carIndex: () => garageIdx,
+      pickCar: (i) => { sitInCar(); selectGarageCar(i); taaPlugin.resetHistory(); },
+      racing: () => raceState.active,
+      place: () => {
+        const o = character.inCar ? car : character;
+        return { x: o.x, z: o.z, yaw: o.yaw, district: getDistrictName(o.x, o.z), time: TIME_PRESETS[timeIdx].label };
+      },
+      settings,
+      sound: (name) => racingAudio.playUi(name),
+      run(act) {
+        if (act === 'race') toggleRace(true);
+        else if (act === 'quit') toggleRace();
+        else if (act === 'reset') backToRoad();
+        else if (act === 'photo') photo.toggle(true);
+      },
+      onScreen(screen, previous) {
+        if (previous === null) {
+          keys.clear(); dragging = false; wantsOut = false;
+          for (const k in touchCtrl) touchCtrl[k] = false;
+          if (document.pointerLockElement) document.exitPointerLock();
+          bannerEl.dataset.visible = 'false';
+          photo.frozen = screen === 'pause' || screen === 'garage';
+        }
+        if (previous === 'finish') setGates(false); // The finish gate stays behind the result
+        if (previous === 'garage') {
+          garageView = null;
+          if (screen) setView(viewBefore);
+          else { sitInCar(); titleIntro.cancel(); chaseCam.reset(); setView(viewBefore); }
+          taaPlugin.resetHistory();
+        }
+        if (screen === 'garage') { viewBefore = copyView(engine.camera); garageView = findGarageView(); taaPlugin.resetHistory(); }
+        else if (screen === 'main') { if (photo.frozen) goToStart(); photo.frozen = false; }
+        else if (screen === null) {
+          photo.frozen = false;
+          if (character.inCar) car.parked = false;
+          if (CAMERA_MODES[camIdx].id === 'cockpit') titleIntro.cancel(); else titleIntro.go();
+          if (!shownKeys) { shownKeys = true; showBanner('Свободная езда', COARSE ? '' : 'W A S D ехать, Space занос, Shift нитро, F выйти из машины', 4); }
+        }
+        document.body.toggleAttribute('data-menu', screen !== null);
+        applySound();
+      },
+    },
   });
-  $('optAdaptiveDRS')?.addEventListener('change', (e) => setAdaptiveDRS(e.target.checked, true));
-  $('opt120Fps')?.addEventListener('change', (e) => set120FpsMode(e.target.checked, true));
-  $('optDRS').addEventListener('input', (e) => {
-    const s = Number(e.target.value);
-    manualDRSOverride = true;
-    writeStoredString(ADAPTIVE_DRS_KEY, '0');
-    qualityPlugin.setAdaptiveDRS(false);
-    engine.renderer.setRenderScale(s);
-    syncQualityUI(qualityPlugin.getState());
-  });
-  syncQualityUI(qualityPlugin.getState());
+  const COARSE = matchMedia('(pointer: coarse)').matches;
+  let shownKeys = false;
+  menu.show('main');
 
   const syncSizes = () => {
     engine.resize();
@@ -1286,22 +1274,24 @@ async function main() {
 
   const minimap = new MinimapRenderer($('minimapCanvas'));
   const elUseHint = $('useHint');
-  const elSpeed = $('hudSpeed'), elGear = $('hudGear');
-  const elRpmFill = $('hudRpmFill'), elNitroFill = $('hudNitroFill'), elNitroVal = $('hudNitroVal');
-  const elDistrict = $('hudDistrict'), elScore = $('hudScore');
+  const elSpeed = $('hudSpeed'), elGear = $('hudGear'), elNitroFill = $('hudNitroFill');
+  const elRevs = $('hudRevs');
+  elRevs.innerHTML = '<i></i>'.repeat(18);
+  const elPlace = $('hudPlace'), elPlaceSub = $('hudPlaceSub');
   const elDriftLive = $('hudDriftLive'), elDriftPts = $('hudDriftPts'), elDriftCombo = $('hudDriftCombo');
-  const elRaceTime = $('hudRaceTime'), elRaceCp = $('hudRaceCp'), elBestLap = $('hudBestLap');
-  const elPerfFps = $('hudPerfFps'), elPerfObj = $('hudPerfObj'), elPerfDraws = $('hudPerfDraws');
-
+  const elRaceTime = $('hudRaceTime'), elBestLap = $('hudBestLap');
   if (raceState.bestLap) elBestLap.textContent = formatTime(raceState.bestLap);
 
   // 7. Main Frame Update Loop
-  let hudAccum = 0;
-  let lastBestHint = 0;
+  let hudAccum = 1;
+  let revsShown = -1;
 
   engine.onUpdate((dt, elapsed) => {
     if (roadProbes.probing) return;
     if (photo.on) { photo.update(); return; }
+    // The seat camera moves after the animation step and would win over the menu and the intro
+    character.freeCamera = !!garageView || titleIntro.on;
+    if (photo.frozen) { if (garageView) setView(garageView); return; }
     const ctrl = {
       gas: keys.has('KeyW') || keys.has('ArrowUp') || touchCtrl.gas,
       brake: keys.has('KeyS') || keys.has('ArrowDown') || touchCtrl.brake,
@@ -1310,10 +1300,6 @@ async function main() {
       handbrake: keys.has('Space') || touchCtrl.handbrake,
       nitro: keys.has('ShiftLeft') || keys.has('ShiftRight') || touchCtrl.nitro,
     };
-    if (titleIntro.on && titleIntro.u < 0 && (ctrl.gas || ctrl.brake || ctrl.left || ctrl.right || ctrl.handbrake || ctrl.nitro)) {
-      titleIntro.go();
-    }
-
     traffic.step(dt, character.onFoot ? [car, { x: character.x, z: character.z }] : [car]);
     weather.step(dt);
     syncWeatherToPlugins();
@@ -1322,7 +1308,7 @@ async function main() {
       wantsOut = false;
       if (!character.interact()) car.parked = false;
     }
-    if (!character.inCar) car.parked = true;
+    if (!character.inCar || menu.open) car.parked = true;
     car.engineOff = !character.inCar;
     car.syncSceneEntities(engine.scene, carIds);
     character.cockpit = CAMERA_MODES[camIdx].id === 'cockpit';
@@ -1345,30 +1331,33 @@ async function main() {
     if (raceState.active) {
       raceState.elapsed += dt;
       const cp = RACE_CHECKPOINTS[raceState.cpIndex];
-      engine.scene.setPosition(checkpointEntId, cp.x, cp.y + Math.sin(elapsed * 4.0) * 0.25, cp.z);
-      if ((car.x - cp.x) ** 2 + (car.z - cp.z) ** 2 < cp.radius * cp.radius) {
-        particles.burst([cp.x, cp.y + 3.5, cp.z], 95, [0.16, 0.78, 1.15], 11.0);
+      const dx = car.x - cp.x, dz = car.z - cp.z, along = dx * cp.tx + dz * cp.tz, across = dx * cp.tz - dz * cp.tx;
+      // The nose crosses the line between the legs, a wheel on the pavement still counts
+      if (along > -2 && along < 16 && Math.abs(across) < GATE_LEG + 1.5) {
+        for (const s of [-1, 1]) particles.burst([cp.x + s * GATE_LEG * cp.tz, cp.y + 7, cp.z - s * GATE_LEG * cp.tx], 48, [1.15, 0.72, 0.16], 8);
         car.nitro = Math.min(100, car.nitro + 22);
         raceState.cpIndex++;
         if (raceState.cpIndex >= RACE_CHECKPOINTS.length) {
           const lapTime = raceState.elapsed;
           const isBest = !raceState.bestLap || lapTime < raceState.bestLap;
+          const previous = raceState.bestLap;
           if (isBest) {
             raceState.bestLap = lapTime;
             localStorage.setItem(BEST_LAP_KEY, lapTime.toFixed(2));
             elBestLap.textContent = formatTime(lapTime);
           }
-          raceState.active = false;
-          engine.scene.setVisible(checkpointEntId, false);
-          engine.renderer.lights[LIGHT_CP].intensity = 0;
-          engine.renderer._lightsDirty = true;
-          $('btnRaceLabel').textContent = 'Гонка';
-          racingAudio.playFinish();
-          showBanner(`ФИНИШ — ${formatTime(lapTime)}`, isBest ? 'НОВЫЙ РЕКОРД КРУГА!' : `Рекорд: ${formatTime(raceState.bestLap)}`, 4.0);
+          endRace();
+          racingAudio.playUi('finish');
+          menu.show('finish', {
+            time: formatTime(lapTime), best: isBest,
+            previous: previous ? formatTime(previous) : '',
+            diff: previous ? Math.abs(lapTime - previous).toFixed(2).replace('.', ',') : '',
+          });
         } else {
-          racingAudio.playCheckpoint();
-          placeCheckpointEntity(raceState.cpIndex);
-          showBanner(`ЧЕКПОИНТ ${raceState.cpIndex} / ${RACE_CHECKPOINTS.length}`, `${formatTime(raceState.elapsed)} · +22% Нитро`, 1.15);
+          racingAudio.playUi('checkpoint');
+          lightGate(raceState.cpIndex);
+          syncRaceDashes();
+          showBanner(`Чекпоинт ${raceState.cpIndex}`, 'Нитро +22%', 1.15);
         }
       }
     }
@@ -1481,6 +1470,7 @@ async function main() {
       engine.camera.target.set([car.x, car.y + 0.85, car.z]);
     }
     titleIntro.apply(dt);
+    if (garageView) setView(garageView);
 
     audio3d.setListener(engine.camera);
     speedFx.draw(dt, car.speedKmh, car.nitroActive);
@@ -1494,10 +1484,12 @@ async function main() {
     elSpeed.textContent = String(Math.round(car.speedKmh));
     elGear.textContent = car.gear === 0 ? 'R' : String(car.gear);
     const rpmFrac = clamp((car.rpm - 1150) / (car.spec.redlineRpm - 1150), 0.04, 1.0);
-    elRpmFill.style.transform = `scaleX(${rpmFrac.toFixed(3)})`;
-    elRpmFill.dataset.redline = rpmFrac > 0.84 ? 'true' : 'false';
+    const revs = Math.round(rpmFrac * 18);
+    if (revs !== revsShown) {
+      revsShown = revs;
+      for (let i = 0; i < 18; i++) elRevs.children[i].dataset.on = String(i < revs);
+    }
     elNitroFill.style.transform = `scaleX(${clamp(car.nitro / 100, 0, 1).toFixed(3)})`;
-    elNitroVal.textContent = `${Math.round(car.nitro)}%`;
 
     if (car.driftPoints >= 60) {
       elDriftLive.hidden = false;
@@ -1507,10 +1499,7 @@ async function main() {
       elDriftLive.hidden = true;
     }
 
-    if (raceState.active) {
-      elRaceTime.textContent = formatTime(raceState.elapsed);
-      elRaceCp.textContent = `${raceState.cpIndex + 1} / ${RACE_CHECKPOINTS.length}`;
-    }
+    if (raceState.active) elRaceTime.textContent = formatTime(raceState.elapsed);
 
     if (character.onFoot) minimap.draw({ x: character.x, z: character.z, yaw: character.camYaw }, [...traffic.cars, car], raceState);
     else minimap.draw(car, traffic.cars, raceState);
@@ -1521,21 +1510,19 @@ async function main() {
     hudAccum += dt;
     if (hudAccum >= 0.2) {
       hudAccum = 0;
-      const st = engine.getStats();
-      elDistrict.textContent = car.district;
-      elScore.textContent = car.totalScore.toLocaleString('ru-RU');
-      elPerfFps.textContent = `${Math.round(st.fps || 60)} FPS`;
-      elPerfObj.textContent = `${st.entities.toLocaleString('ru-RU')} об.`;
-      elPerfDraws.textContent = `${st.drawCalls}+${st.shadowDrawCalls}sh dc`;
-      if (lastBestHint === 0) {
-        lastBestHint = 1;
-        $('optPackStats').textContent = `Мир (Poly Haven PBR + 13 20k моделей) + 4 суперкара + 5 трафик-авто (${(totalAssetsBytes / 1048576).toFixed(2)} МБ) · VRAM: ${st.vramTexturesMB} МБ (${st.texFormat}, −${st.vramSavedMB} МБ)`;
+      if (raceState.active) {
+        const cp = RACE_CHECKPOINTS[raceState.cpIndex];
+        elPlace.textContent = 'Гран-тур';
+        elPlaceSub.textContent = `До чекпоинта ${Math.round(Math.hypot(car.x - cp.x, car.z - cp.z))} м`;
+      } else {
+        elPlace.textContent = character.onFoot ? getDistrictName(character.x, character.z) : car.district;
+        elPlaceSub.textContent = `Очки ${car.totalScore.toLocaleString('ru-RU')}`;
       }
     }
   });
 
   // 8. Loading-Screen Road Probe Bake, GPU Pipeline & Canvas2D Warmup
-  loadingSub.textContent = 'Запекание 40 HDR кубокарт отражений трассы и прогрев WebGPU пайплайнов…';
+  loadingSub.textContent = 'Готовим отражения на дороге';
   speedFx.prewarm();
   await roadProbes.bakeAll(probeKey());
   {
@@ -1564,7 +1551,6 @@ async function main() {
 
   engine.start();
   loadingOverlay.hidden = true;
-  showBanner('FERRARI 458 ITALIA · NANO HORIZON', 'WASD езда · Space дрифт · Shift нитро · G гараж (4 авто) · H сигнал · E гонка', 3.8);
 
   let calibSphereMesh = -1;
   let calibMatWhite = -1;
@@ -1705,17 +1691,13 @@ async function main() {
     setQualityPreset,
     setAdaptiveDRS,
     set120FpsMode,
-    selectGarageCar,
-    setCameraMode: (i) => {
-      titleIntro.cancel();
-      camIdx = i % CAMERA_MODES.length;
-      if (CAMERA_MODES[camIdx].id === 'cine') cineDirector.resetSequence();
-      taaPlugin.resetHistory();
-      $('btnCamLabel').textContent = CAMERA_MODES[camIdx].label;
-    },
-    startRace: () => toggleRace(true),
+    menu,
+    selectGarageCar: (i) => { menu.hide(); selectGarageCar(i); },
+    setCameraMode: (i) => { menu.hide(); titleIntro.cancel(); setCamera(i); },
+    startRace: () => { menu.hide(); toggleRace(true); },
     setDensity: (d) => { currentDensity = d; populateWorldProps(d); },
     teleportTo: (x, z, yaw = 0) => {
+      menu.hide();
       titleIntro.cancel();
       car.x = x; car.z = z; car.y = getWorldSurface(x, z).y; car.yaw = yaw;
       car.vx = 0; car.vy = 0; car.vz = 0; car.yawRate = 0; car.speedKmh = 0;
@@ -1730,6 +1712,7 @@ async function main() {
       taaPlugin.resetHistory();
     },
     driveDemo: (gas, steer, nitro, handbrake) => {
+      menu.hide();
       touchCtrl.gas = !!gas; touchCtrl.left = steer > 0; touchCtrl.right = steer < 0;
       touchCtrl.nitro = !!nitro; touchCtrl.handbrake = !!handbrake;
     },
@@ -1746,7 +1729,7 @@ async function main() {
       longG: car.longG,
       fov: engine.camera.fov,
       totalScore: car.totalScore,
-      activeCar: garageCars[garageIdx].name,
+      activeCar: `${garageCars[garageIdx].make} ${garageCars[garageIdx].model}`,
       audioLoaded: Object.keys(racingAudio._buffers).length,
       assetKb: +(asset.byteLength / 1024).toFixed(1),
     }),
@@ -1756,5 +1739,5 @@ async function main() {
 main().catch((err) => {
   console.error(err);
   const sub = document.getElementById('loadingSub');
-  if (sub) sub.textContent = `Ошибка запуска: ${err.message}`;
+  if (sub) sub.textContent = `Игра не запустилась: ${err.message}`;
 });

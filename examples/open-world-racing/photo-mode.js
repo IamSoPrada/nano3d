@@ -198,6 +198,6 @@ export function createPhotoMode({ engine, dof, getCar, groundY, onToggle }) {
       dof.focus = Math.hypot(x - c.x, y - c.y - 0.6, z - c.z);
     },
   };
-  engine.step = (dt) => step(photo.on ? Math.min(dt, PAUSED_DT) : dt);
+  engine.step = (dt) => step(photo.on || photo.frozen ? Math.min(dt, PAUSED_DT) : dt);
   return photo;
 }

@@ -162,11 +162,11 @@ export const RACE_CHECKPOINTS = (() => {
   const out = [];
   for (let i = 0; i < count; i++) {
     const idx = Math.floor(((i + 0.5) / count) * MAIN_LOOP.length) % MAIN_LOOP.length;
-    const p = MAIN_LOOP[idx];
-    out.push({
-      index: i, x: p.x, y: p.y, z: p.z,
-      yaw: Math.atan2(p.tx, p.tz), tx: p.tx, tz: p.tz, radius: 15.5,
-    });
+    const p = MAIN_LOOP[idx], q = MAIN_LOOP[(idx - 1 + MAIN_LOOP.length) % MAIN_LOOP.length];
+    // 5.5 m before the loop point, between the lamps, arches and trees that stand on the points themselves
+    const t = 5.5 / Math.hypot(p.x - q.x, p.z - q.z), at = (k) => p[k] + (q[k] - p[k]) * t;
+    const len = Math.hypot(at('tx'), at('tz')), tx = at('tx') / len, tz = at('tz') / len;
+    out.push({ index: i, x: at('x'), y: at('y'), z: at('z'), yaw: Math.atan2(tx, tz), tx, tz });
   }
   return out;
 })();

@@ -79,6 +79,7 @@ export class Character {
     this.x = car.x; this.y = car.y; this.z = car.z; this.yaw = car.yaw;
     this.vx = 0; this.vz = 0; this.speed = 0;
     this.camYaw = car.yaw; this.camPitch = 0.12; this.firstPerson = false; this.boom = 3;
+    this.freeCamera = false;                // The game holds the camera: menu shots
     this.spot = [...DOOR_SPOT]; this.spotYaw = DOOR_YAW;
     this.footLift = { L: 0, R: 0 }; this.pelvisDrop = 0; this.headBob = 0;
     this.solids = { circles: [], boxes: [], rails: [] };
@@ -375,7 +376,7 @@ export class Character {
     for (let k = 0; k < this.n; k++) scene.setBoneRotation(rig, k, ...this.lq[k]);
     scene.setBonePosition(rig, 0, ...this.lp[0]);
     this._fk();
-    if (this.firstPerson && this.state !== 'drive' || this.cockpit && this.state === 'drive') this._eyes(dt);
+    if (!this.freeCamera && (this.firstPerson && this.state !== 'drive' || this.cockpit && this.state === 'drive')) this._eyes(dt);
   }
 
   _poseWalk(dt) {

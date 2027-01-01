@@ -1258,4 +1258,39 @@ export const regressions = [
       assert.deepEqual(left.pos, mid.pos, `${prefix}: the centre of the wheel moves`);
     }
   }],
+  ['racing: every race gate is a mesh of the pack and its legs stand clear of lamps, trees and the road', async () => {
+    const { RACE_CHECKPOINTS, generateWorldPlacement, getWorldSurface } = await import('../examples/open-world-racing/world-data.mjs');
+    const { GATE_X } = await import('../examples/open-world-racing/race-gate.mjs');
+    const raw = fs.readFileSync(new URL('../examples/open-world-racing/assets/roadside.n3d', import.meta.url));
+    const names = new Set((await decodeN3D(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length))).meshes.map((m) => m.name));
+    const banners = RACE_CHECKPOINTS.map((_, i) => i === RACE_CHECKPOINTS.length - 1 ? 'gate_finish' : `gate_${i + 1}`);
+    for (const name of ['gate_frame', 'gate_lights', ...banners]) assert.ok(names.has(name), `roadside.n3d has no ${name}`);
+    const game = fs.readFileSync(new URL('../examples/open-world-racing/game.js', import.meta.url), 'utf8');
+    assert.equal(+game.match(/const GATE_LEG = ([\d.]+)/)[1], GATE_X, 'the solid legs and the drawn legs differ');
+
+    const world = generateWorldPlacement('high');
+    const solid = ['lamps', 'trafficLights', 'oaks', 'spruces', 'palms'].flatMap((k) => { assert.ok(world[k]?.length, `no ${k} in the world`); return world[k].map((o) => [k, o]); });
+    RACE_CHECKPOINTS.forEach((cp, i) => {
+      for (const side of [1, -1]) {
+        const x = cp.x + side * GATE_X * cp.tz, z = cp.z - side * GATE_X * cp.tx;
+        for (const [kind, o] of solid) assert.ok(Math.hypot(o.x - x, o.z - z) > 1, `gate ${i + 1}: a leg stands in ${kind}`);
+        const step = getWorldSurface(x, z).y - cp.y;
+        assert.ok(Math.abs(step) < 0.6, `gate ${i + 1}: the ground is ${step.toFixed(2)} m from the foot of a leg`);
+      }
+    });
+  }],
+  ['racing: menu and race sounds are loud enough, do not clip and do not click at the ends', async () => {
+    const { renderUiSounds } = await import('../examples/open-world-racing/ui-sounds.js');
+    const sounds = renderUiSounds();
+    assert.deepEqual(Object.keys(sounds).sort(), ['back', 'checkpoint', 'finish', 'move', 'nearMiss', 'select', 'start']);
+    for (const [name, channels] of Object.entries(sounds)) {
+      assert.equal(channels.length, 2, `${name} is not stereo`);
+      for (const b of channels) {
+        let peak = 0;
+        for (const v of b) { assert.ok(Number.isFinite(v), `${name} has a broken sample`); peak = Math.max(peak, Math.abs(v)); }
+        assert.ok(peak > 0.04 && peak < 0.9, `${name}: peak ${peak.toFixed(3)}`);
+        assert.ok(Math.abs(b[0]) < 0.01 && Math.abs(b[b.length - 1]) < 0.01, `${name} starts or ends with a click`);
+      }
+    }
+  }],
 ];

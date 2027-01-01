@@ -2,7 +2,7 @@
 /**
  * Real Google Chrome (Apple Metal WebGPU) Verification Suite for NANO HORIZON Open-World Racing.
  * Drives the supercar, tests Nitro, Drift, Checkpoint Race, Neon Night GI, Ultra Density (~9.8k objects),
- * F1 GPU Profiler, Native <dialog>, Responsive HUD (320/393/728/1280), and saves visual screenshots!
+ * F1 GPU Profiler, menu screens, pause, responsive layout (320/393/728/1280), and saves visual screenshots!
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -190,70 +190,73 @@ async function main() {
       lod0: telUltra.stats.lod0, lod1: telUltra.stats.lod1, lod2: telUltra.stats.lod2, impostors: telUltra.stats.impostors,
     }));
 
-    // 6. Native <dialog>, QualityPlugin Presets / Adaptive DRS & Responsive Viewport Sweep (320, 393, 728, 1280)
-    await evalJS('window.__NANO_HORIZON__.inspector.toggle(false); document.getElementById("settingsDialog").showModal();');
+    // 6. Menu screens, pause, QualityPlugin settings & responsive sweep
+    await evalJS('window.__NANO_HORIZON__.inspector.toggle(false); window.__NANO_HORIZON__.menu.show("pause");');
     await new Promise((r) => setTimeout(r, 250));
-    const dlgOpen = await evalJS('document.getElementById("settingsDialog").open');
+    const pauseOk = await evalJS(`(async () => {
+      const H = window.__NANO_HORIZON__, at = () => [H.car.x, H.car.z, H.traffic.cars[0].x, H.traffic.cars[0].z].join();
+      const before = at();
+      await new Promise((r) => setTimeout(r, 300));
+      const frozen = H.photo.frozen && at() === before && document.activeElement?.dataset.do === 'play';
+      document.activeElement.click();
+      return frozen && !H.menu.open && !H.photo.frozen && document.getElementById('menu').hidden;
+    })()`);
 
     const qualityCheck = await evalJS(`(() => {
       const H = window.__NANO_HORIZON__;
       const q = H.qualityPlugin;
       const allFast = () => [H.giPlugin, H.postfx, H.terrainRoad, H.grassField, H.skyPlugin, H.oceanWater].every((p) => p.fastMode);
-      const allFull = () => [H.giPlugin, H.postfx, H.terrainRoad, H.grassField, H.skyPlugin, H.oceanWater].every((p) => !p.fastMode);
+      // GI keeps its quarter resolution trace on ultra (fastAtNativeRes)
+      const allFull = () => H.giPlugin.fastMode && [H.postfx, H.terrainRoad, H.grassField, H.skyPlugin, H.oceanWater].every((p) => !p.fastMode);
+      H.menu.show('settings');
+      const radios = (label) => [...document.querySelectorAll('#menu .menu-row')].find((r) => r.firstElementChild.textContent === label).querySelectorAll('[role="radio"]');
+      const pick = (label, option) => [...radios(label)].find((b) => b.textContent === option).click();
+      const chosen = (label) => [...radios(label)].find((b) => b.getAttribute('aria-checked') === 'true')?.textContent;
 
       const initSt = q.getState();
-      const initFastOk = initSt.preset === 'auto' && initSt.fastMode === true && initSt.adaptiveDRS === true && allFast();
+      const initFastOk = initSt.preset === 'auto' && initSt.fastMode === true && initSt.adaptiveDRS === true && allFast() && chosen('Качество') === 'Авто';
 
-      document.querySelector('[data-quality-preset="performance"]').click();
+      pick('Качество', 'Быстро');
       const perfSt = q.getState();
-      const perfOk = perfSt.preset === 'performance' && perfSt.fastMode === true && Math.abs(H.engine.renderer.lodErrorPx - 3.2) < 0.01 && allFast();
+      const perfOk = perfSt.preset === 'performance' && perfSt.fastMode === true && Math.abs(H.engine.renderer.lodErrorPx - 4.5) < 0.01 && allFast() && chosen('Качество') === 'Быстро';
 
-      document.querySelector('[data-quality-preset="ultra"]').click();
+      pick('Качество', 'Ультра');
       const ultraSt = q.getState();
-      const ultraOk = ultraSt.preset === 'ultra' && ultraSt.fastMode === false && Math.abs(ultraSt.renderScale - 1.0) < 0.01 && allFull();
+      const ultraOk = ultraSt.preset === 'ultra' && ultraSt.fastMode === false && Math.abs(ultraSt.renderScale - 1.0) < 0.01 && allFull() && chosen('Качество') === 'Ультра';
 
-      const drsEl = document.getElementById('optDRS');
-      drsEl.value = '0.8';
-      drsEl.dispatchEvent(new Event('input', { bubbles: true }));
+      pick('Чёткость', '85%');
       const manualSt = q.getState();
-      const badgeText = document.getElementById('optQualityBadge')?.textContent || '';
-      const manualOk = manualSt.adaptiveDRS === false
-        && Math.abs(manualSt.renderScale - 0.8) < 0.01
-        && document.getElementById('optAdaptiveDRS')?.checked === false
-        && badgeText.includes('80%') && badgeText.includes('Ручной');
+      const manualOk = manualSt.adaptiveDRS === false && Math.abs(manualSt.renderScale - 0.85) < 0.01
+        && chosen('Чёткость') === '85%' && chosen('Держать 60 кадров') === 'Выкл.';
 
       // Restore default Auto + Adaptive DRS
-      document.querySelector('[data-quality-preset="auto"]').click();
+      pick('Качество', 'Авто');
       H.setAdaptiveDRS(true, false);
-      return { initFastOk, perfOk, ultraOk, manualOk, badgeText, restored: q.getState() };
+      return { initFastOk, perfOk, ultraOk, manualOk, restored: q.getState() };
     })()`);
 
     const overflowIssues = [];
     for (const vw of [320, 393, 728, 1280]) {
       await cdp.send('Emulation.setDeviceMetricsOverride', { width: vw, height: 800, deviceScaleFactor: 1, mobile: vw < 500 });
-      await new Promise((r) => setTimeout(r, 150));
-      const ov = await evalJS(`(() => {
-        const dlgBody = document.querySelector('#settingsDialog .race-dialog-body');
-        return {
-          sw: document.documentElement.scrollWidth,
-          cw: document.documentElement.clientWidth,
-          dsw: dlgBody ? dlgBody.scrollWidth : 0,
-          dcw: dlgBody ? dlgBody.clientWidth : 0,
-        };
-      })()`);
-      if (ov.sw > ov.cw) overflowIssues.push(`vw=${vw}: scrollWidth=${ov.sw} > clientWidth=${ov.cw}`);
-      if (ov.dsw > ov.dcw + 1) overflowIssues.push(`vw=${vw} dialog: scrollWidth=${ov.dsw} > clientWidth=${ov.dcw}`);
+      for (const screen of ['main', 'garage', 'settings', 'finish', 'pause', null]) {
+        await evalJS(screen
+          ? `window.__NANO_HORIZON__.menu.show('${screen}', { time: '01:48.40', best: true, previous: '02:10.00', diff: '21,60' })`
+          : 'window.__NANO_HORIZON__.menu.hide()');
+        await new Promise((r) => setTimeout(r, 120));
+        const out = await evalJS(`[...document.querySelectorAll('${screen ? '#menu' : '#hud'} *')].filter((e) => {
+          const r = e.getBoundingClientRect();
+          return !e.closest('svg') && r.width && r.height && (r.right > innerWidth + 1 || r.left < -1);
+        }).map((e) => e.className || e.tagName).slice(0, 3).join()`);
+        if (out) overflowIssues.push(`vw=${vw} ${screen ?? 'driving'}: ${out}`);
+      }
     }
 
-    await evalJS('document.getElementById("settingsDialog").close();');
-    const dlgClosed = await evalJS('!document.getElementById("settingsDialog").open');
-
-    console.log('6) QualityPlugin, Dialog & Responsive Sweep:', { dlgOpen, dlgClosed, qualityCheck, overflowIssues, errors });
+    console.log('6) Menu, QualityPlugin & Responsive Sweep:', { pauseOk, qualityCheck, overflowIssues, errors });
     console.log('Screenshots saved:', [shot1, shot2, shot3, shot4]);
 
     if (errors.length > 0) throw new Error(`Runtime/WebGPU errors:\n${errors.join('\n')}`);
     if (telSunset.speedKmh < 120) throw new Error(`Supercar did not accelerate properly (${telSunset.speedKmh} km/h)`);
-    if (!dlgOpen || !dlgClosed) throw new Error('Settings <dialog> open/close failed');
+    if (!pauseOk) throw new Error('The pause menu did not stop the game or did not resume it');
     if (!qualityCheck.initFastOk || !qualityCheck.perfOk || !qualityCheck.ultraOk || !qualityCheck.manualOk) {
       throw new Error(`QualityPlugin UI/sync check failed: ${JSON.stringify(qualityCheck)}`);
     }
