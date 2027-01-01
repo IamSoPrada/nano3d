@@ -5,6 +5,7 @@
  *
  * - `bmwm4_dash`  : padded top, stitched edge, steering column and the long curved display, in car space
  * - `bmwm4_steer` : steering wheel around its own centre, already tilted like the one in cabins.mjs
+ * - `porsche_steer` : the same for the Porsche, whose model has only the upper half of a rim
  *
  * Car space: +x = driver's side, +y = up, +z = forward.
  */
@@ -17,7 +18,7 @@ import { Mesh, writeGLB, textured } from './mesh-tools.mjs';
 import { CABINS } from './cabins.mjs';
 
 const OUT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'assets');
-const { wheel: WHEEL, wheelRadius: R, tilt: TILT = 0.42 } = CABINS.bmwm4;
+const { wheel: WHEEL, wheelRadius: R, tilt: TILT } = CABINS.bmwm4;
 
 // ---------------------------------------------------------------- textures
 
@@ -161,6 +162,24 @@ function steer() {
   return m;
 }
 
+function porscheSteer() {
+  const { wheelRadius: r0, tilt } = CABINS.porsche, m = new Mesh(), c = Math.cos(tilt), s = Math.sin(tilt);
+  const X = [1, 0, 0], V = [0, c, s], at = (x, v, w) => [x, v * c - w * s, v * s + w * c];
+  const NR = 56, NT = 14;
+  loft(m, LEATHER, NR, NT, (i, j) => {
+    const a = i / NR * Math.PI * 2, b = j / NT * Math.PI * 2, r = r0 + Math.cos(b) * 0.014;
+    return at(Math.cos(a) * r, Math.sin(a) * r, Math.sin(b) * 0.0135);
+  }, (i, j) => [i / NR * 7, j / NT * 0.6], { loopI: true, loopJ: true, flip: true });
+  // Wide cover with a round badge, four spokes from its corners
+  bar(m, LEATHER, [[0.034, 0], [0.034, 0.9], [0.020, 1], [0.002, 1], [-0.006, 0.95], [-0.011, 0.84], [-0.013, 0.5], [-0.014, 0]].map(([w, k]) => ({ c: at(0, 0, w), x: X, y: V, w: 0.078 * k, h: 0.050 * k })), 32, 5, 0.16, true);
+  bar(m, ALU, [[-0.010, 0], [-0.010, 1], [-0.0155, 1], [-0.0165, 0.9], [-0.0165, 0]].map(([w, k]) => ({ c: at(0, 0, w), x: X, y: V, w: 0.016 * k, h: 0.016 * k })), 28, 2);
+  for (const a of [0.20, -0.62, Math.PI - 0.20, Math.PI + 0.62]) {
+    const u = [Math.cos(a), Math.sin(a)], side = at(-u[1], u[0], 0);
+    bar(m, LEATHER, [[0.050, 0.017, 0.012], [0.085, 0.015, 0.010], [0.130, 0.014, 0.008], [r0 - 0.004, 0.016, 0.006]].map(([d, h, w]) => ({ c: at(u[0] * d, u[1] * d, w), x: side, y: at(0, 0, 1), w: h, h: 0.007 })), 16);
+  }
+  return m;
+}
+
 // ---------------------------------------------------------------- output
 
 const plain = (name, c, rough, metal) => ({ name, pbrMetallicRoughness: { baseColorFactor: [...c, 1], roughnessFactor: rough, metallicFactor: metal } });
@@ -169,7 +188,7 @@ const materials = [
   textured('dash_screen', 3, { emissiveFactor: [0.55, 0.55, 0.55], emissiveTexture: { index: 3 } }),
   plain('dash_gloss', [0.012, 0.012, 0.013], 0.24, 0), plain('dash_alu', [0.55, 0.56, 0.58], 0.34, 1), plain('dash_stitch', [0.30, 0.022, 0.014], 0.75, 0),
 ];
-const meshes = Object.entries({ bmwm4_dash: dash, bmwm4_steer: steer }).map(([name, build]) => ({ name, prims: build().prims() }));
+const meshes = Object.entries({ bmwm4_dash: dash, bmwm4_steer: steer, porsche_steer: porscheSteer }).map(([name, build]) => ({ name, prims: build().prims() }));
 for (const m of meshes) console.log(`  + ${m.name.padEnd(12)} ${m.prims.reduce((s, p) => s + p.data.indices.length / 3, 0)} triangles`);
 const glb = path.join(OUT_DIR, '_dashboard_tmp.glb'), images = [...leatherMaps, ...screenMaps];
 writeGLB(glb, meshes, materials, images);

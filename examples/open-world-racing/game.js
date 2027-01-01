@@ -544,13 +544,13 @@ async function main() {
     // The driver's door: the panel and, on closed cars, its window
     door: ['door', 'door_glass'].map((k) => meshMap[`${prefix}_${k}`]).filter((id) => id !== undefined)
       .map((id, i) => engine.spawn(id, { position: [0, 3, 270], visible: false, castShadow: i === 0, noMotionBlur: true })),
-    // Dashboard and steering wheel for a car whose model came without them
+    // The steering wheel turns. Only the BMW has a dashboard of its own, the others have it in the body
     ...Object.fromEntries(['dash', 'steer'].map((k) => [k, meshMap[`${prefix}_${k}`] === undefined ? -1
       : engine.spawn(meshMap[`${prefix}_${k}`], { position: [0, 3, 270], visible: false, castShadow: false, noMotionBlur: true })])),
     cabin: CABINS[prefix],
     wheelSpec,
   });
-  const rigEntityIds = (rig) => [rig.body, ...(rig.glass >= 0 ? [rig.glass] : []), ...rig.wheels, ...rig.calipers, ...rig.door, ...(rig.dash >= 0 ? [rig.dash, rig.steer] : [])];
+  const rigEntityIds = (rig) => [rig.body, ...(rig.glass >= 0 ? [rig.glass] : []), ...rig.wheels, ...rig.calipers, ...rig.door, ...[rig.dash, rig.steer].filter((id) => id >= 0)];
 
   const ferrariMeta   = carsMeta.cars.find((c) => c.id === 'ferrari');
   const aventadorMeta = carsMeta.cars.find((c) => c.id === 'aventador');
@@ -577,7 +577,7 @@ async function main() {
       name: 'Porsche 911 (930) Turbo',
       short: 'Porsche 911',
       info: `${(porscheMeta.triangles / 1000).toFixed(0)}k полигонов · 3.0L Boxer-6 Air-Cooled · KKK Turbo`,
-      rig: spawnGarageRig(porscheAsset.meshByName, 'porsche', porscheMeta.wheels),
+      rig: spawnGarageRig({ ...porscheAsset.meshByName, ...dashAsset.meshByName }, 'porsche', porscheMeta.wheels),
     },
     {
       id: 'bmwm4',

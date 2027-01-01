@@ -413,9 +413,9 @@ export class Character {
     }
 
     // Hands: the outer handle, then the door from inside, then the wheel. The wheel plane leans toward the driver
-    const turn = this.state === 'drive' ? car.handTurn : 0, tilt = cab.tilt ?? 0.42;
+    const turn = this.state === 'drive' ? car.handTurn : 0, { tilt, grip: hold } = cab;
     for (const s of ['L', 'R']) {
-      const sx = s === 'L' ? 1 : -1, a = (s === 'L' ? 0.2 : Math.PI - 0.2) - turn, r = cab.wheelRadius;
+      const sx = s === 'L' ? 1 : -1, a = (s === 'L' ? hold : Math.PI - hold) - turn, r = cab.wheelRadius;
       const rim = add(cab.wheel, [Math.cos(a) * r, Math.sin(a) * r * Math.cos(tilt), Math.sin(a) * r * Math.sin(tilt)]);
       const wrist = add(rim, [sx * 0.028, -0.02, -0.085]);
       if (s === 'L' && K.pull > 0) this._reach(J.L.arm, this._onDoor([cab.hinge[0] - 0.13, 0.74, -0.05]), [0.6, -0.8, -0.3], K.pull);

@@ -1,7 +1,7 @@
 /**
- * Moves the driver's door of each garage car into its own mesh (`<prefix>_door`, `<prefix>_door_glass`), so the game
- * can swing it open. Vertices keep the quantisation grid, normals and uvs of the packed file: nothing is re-encoded
- * with loss. Cars that already have a door are skipped.
+ * Moves the driver's door and the steering wheel of each garage car into their own meshes (`<prefix>_door`,
+ * `<prefix>_door_glass`, `<prefix>_steer`), so the game can move them. Vertices keep the quantisation grid, normals and
+ * uvs of the packed file: nothing is re-encoded with loss. Parts that a car already has are skipped.
  *
  *   [IN_DIR=dir] [OUT_DIR=dir] node split-doors.mjs
  */
@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { decodeN3D } from '../../src/engine/format.js';
 import { serializeN3D } from '../../src/converter/cli.mjs';
 import { encodeOct8, decodeOct8 } from '../../src/converter/geom-pack.mjs';
+import { CABINS } from './cabins.mjs';
 
 const ASSETS = path.join(path.dirname(fileURLToPath(import.meta.url)), 'assets');
 const IN = process.env.IN_DIR ?? ASSETS, OUT = process.env.OUT_DIR ?? ASSETS;
@@ -29,11 +30,20 @@ const inPoly = (poly, z, y) => {
   }
   return c;
 };
+// Pieces of the steering wheel, by their bounds around its axis: [distance from the axis, depth along it]. Paddles and
+// stalks start deeper, they belong to the column and stay in the body
+const steerPiece = (b) => b.mx[0] < 0.2 && b.mn[1] > -0.06 && b.mn[1] < 0.03;
+const aroundAxis = ({ wheel, tilt }) => (x, y, z) => {
+  const dx = x - wheel[0], dy = y - wheel[1], dz = z - wheel[2], c = Math.cos(tilt), s = Math.sin(tilt);
+  return [Math.hypot(dx, dy * c + dz * s), dz * c - dy * s, 0];
+};
 const DOORS = [
-  { file: 'ferrari_458', prefix: 'ferrari', piece: (b) => inside(b, 0.67, 0.23, 0.95, -0.57, 0.74) && !(b.mn[2] > 0.46 && b.mx[0] < 0.74),
+  { file: 'ferrari_458', prefix: 'ferrari', steer: true, steerMaterials: { 1: 14 }, // Its red buttons shared the glowing tail light material
+    piece: (b) => inside(b, 0.67, 0.23, 0.95, -0.57, 0.74) && !(b.mn[2] > 0.46 && b.mx[0] < 0.74),
     tri: (x, y, z, mat) => mat === 13 && x > 0.72 && y > 0.8 && y < 0.95 && z > -0.46 && z < 0.6 }, // Window seal
-  { file: 'aventador', prefix: 'aventador', piece: (b) => inside(b, 0.67, 0.27, 0.98, -0.45, 0.9) && b.mn[2] < 0.78, glass: (b) => inside(b, 0.6, 0.7, 1.1, -0.3, 0.7) },
-  { file: 'porsche_911', prefix: 'porsche', piece: (b) => inside(b, 0.54, 0.28, 1.19, -0.6, 0.73) && b.mn[2] < 0.5, glass: (b) => inside(b, 0.54, 0.8, 1.2, -0.6, 0.45) },
+  { file: 'aventador', prefix: 'aventador', steer: true, piece: (b) => inside(b, 0.67, 0.27, 0.98, -0.45, 0.9) && b.mn[2] < 0.78, glass: (b) => inside(b, 0.6, 0.7, 1.1, -0.3, 0.7) },
+  { file: 'porsche_911', prefix: 'porsche', piece: (b) => inside(b, 0.54, 0.28, 1.19, -0.6, 0.73) && b.mn[2] < 0.5, glass: (b) => inside(b, 0.54, 0.8, 1.2, -0.6, 0.45),
+    drop: (b) => inside(b, 0.1, 0.76, 0.96, 0.29, 0.42) && b.mx[0] < 0.5 && b.mx[0] - b.mn[0] > 0.37 }, // Half a rim: build-dashboard.mjs makes a whole wheel
   {
     file: 'bmw_m4', prefix: 'bmwm4', seam: { x: BMW_X, outline: BMW_SEAM },
     piece: (b) => inside(b, 0.68, 0.36, 1.05, -0.5, 0.67),
@@ -98,7 +108,7 @@ function cutAlong(m, { x, outline }, quantBits) {
   return { ...m, physPositions: Float32Array.from(P), physCount: P.length / 4, cornersU32, cornerCount: C.length, clusters };
 }
 
-function pickTriangles(m, piece, tri) {
+function pickTriangles(m, piece, tri, space = (x, y, z) => [x, y, z]) {
   const P = m.physPositions, first = new Map(), id = new Int32Array(m.physCount), up = new Int32Array(m.physCount);
   for (let i = 0; i < m.physCount; i++) {
     const k = [0, 1, 2].map((q) => Math.round(P[i * 4 + q] * 2500)).join();
@@ -112,7 +122,7 @@ function pickTriangles(m, piece, tri) {
   each((v) => {
     const r = root(id[v[0]]); let b = box.get(r);
     if (!b) box.set(r, (b = { mn: [9, 9, 9], mx: [-9, -9, -9] }));
-    for (const p of v) for (let q = 0; q < 3; q++) { b.mn[q] = Math.min(b.mn[q], P[p * 4 + q]); b.mx[q] = Math.max(b.mx[q], P[p * 4 + q]); }
+    for (const p of v) space(P[p * 4], P[p * 4 + 1], P[p * 4 + 2]).forEach((e, q) => { b.mn[q] = Math.min(b.mn[q], e); b.mx[q] = Math.max(b.mx[q], e); });
   });
   const taken = new Set();
   each((v, ci, i) => {
@@ -122,8 +132,9 @@ function pickTriangles(m, piece, tri) {
   return (ci, i) => taken.has(ci * 1000 + i);
 }
 
-// One mesh in the packed layout, from the triangles that `keep` accepts
-function repack(m, name, quantBits, keep) {
+// One mesh in the packed layout, from the triangles that `keep` accepts. `origin` becomes its zero point, `materials`
+// replaces material numbers
+function repack(m, name, quantBits, keep, origin = [0, 0, 0], materials = {}) {
   const qMax = (1 << quantBits) - 1, newP = new Map(), newC = new Map(), clusters = [], f32 = new Float32Array(m.cornersU32.buffer);
   let triCount = 0;
   m.clusters.forEach((c, ci) => {
@@ -142,7 +153,7 @@ function repack(m, name, quantBits, keep) {
     let hwm = 0;
     const hwmIndices = Int32Array.from(idx, (v) => { const e = hwm - v; if (v >= hwm) hwm = v + 1; return e; });
     triCount += idx.length / 3;
-    clusters.push({ ...c, triCount: idx.length / 3, aabbMin: mn, aabbMax: mx, hwmIndices });
+    clusters.push({ ...c, materialIdx: materials[c.materialIdx] ?? c.materialIdx, triCount: idx.length / 3, aabbMin: mn.map((v, q) => v - origin[q]), aabbMax: mx.map((v, q) => v - origin[q]), hwmIndices });
   });
   const phys = [...newP.keys()], corners = [...newC.keys()];
   const delta = (T, n, at) => { const out = new T(n); let prev = 0; for (let i = 0; i < n; i++) { const v = at(i); out[i] = v - prev; prev = v; } return out; };
@@ -159,7 +170,7 @@ function repack(m, name, quantBits, keep) {
   const uv = (k) => delta(Int16Array, corners.length, (i) => Math.round(((f32[corners[i] * 4 + 2 + k] - uvMin[k]) / Math.max(1e-6, uvMax[k] - uvMin[k])) * 4095));
   const byte = (T, shift) => T.from(corners, (c) => (m.cornersU32[c * 4 + 1] >>> shift) & 255);
   return {
-    name, quantBits, predictor: 0, isSkinned: false, skinIdx: -1, bboxMin: m.bboxMin, bboxMax: m.bboxMax, uvMin, uvMax,
+    name, quantBits, predictor: 0, isSkinned: false, skinIdx: -1, bboxMin: Array.from(m.bboxMin, (v, q) => v - origin[q]), bboxMax: Array.from(m.bboxMax, (v, q) => v - origin[q]), uvMin, uvMax,
     physCount: phys.length, cornerCount: corners.length, triCount, lodTriCounts: [triCount], clusters, posStreams,
     physIdxDelta: delta(Int32Array, corners.length, (i) => newP.get(m.cornersU32[corners[i] * 4])),
     octNx: byte(Int8Array, 0), octNy: byte(Int8Array, 8), tanByte: byte(Uint8Array, 16), uvDeltaU: uv(0), uvDeltaV: uv(1),
@@ -169,14 +180,18 @@ function repack(m, name, quantBits, keep) {
 for (const d of DOORS) {
   const raw = fs.readFileSync(path.join(IN, `${d.file}.n3d`));
   const a = await decodeN3D(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length));
-  if (a.meshes.some((m) => m.name === `${d.prefix}_door`)) { console.log(`${d.file}: already split`); continue; }
+  const has = (part) => a.meshes.some((m) => m.name === `${d.prefix}_${part}`);
+  const needDoor = !has('door'), needSteer = d.steer && !has('steer');
+  if (!needDoor && !needSteer) { console.log(`${d.file}: already split`); continue; }
   const meshes = [], doors = [];
   for (let m of a.meshes) {
-    const part = m.name.slice(d.prefix.length + 1), rule = part === 'body' ? d.piece : part === 'glass' ? d.glass : null;
-    if (d.seam && part === 'body') m = cutAlong(m, d.seam, 12);
+    const part = m.name.slice(d.prefix.length + 1), rule = !needDoor ? null : part === 'body' ? d.piece : part === 'glass' ? d.glass : null;
+    if (needDoor && d.seam && part === 'body') m = cutAlong(m, d.seam, 12);
     const picked = rule ? pickTriangles(m, rule, part === 'body' ? d.tri : null) : () => false;
     const dropped = d.drop && part === 'body' ? pickTriangles(m, d.drop) : () => false;
-    meshes.push(repack(m, m.name, 12, (c, i) => !picked(c, i) && !dropped(c, i)));
+    const cabin = CABINS[d.prefix], steer = needSteer && part === 'body' ? pickTriangles(m, steerPiece, null, aroundAxis(cabin)) : () => false;
+    meshes.push(repack(m, m.name, 12, (c, i) => !picked(c, i) && !dropped(c, i) && !steer(c, i)));
+    if (needSteer && part === 'body') doors.push(repack(m, `${d.prefix}_steer`, 12, steer, cabin.wheel, d.steerMaterials)); // Turns around its own zero point
     if (rule) doors.push(repack(m, `${d.prefix}_door${part === 'glass' ? '_glass' : ''}`, 12, picked));
   }
   const n = meshes.length;

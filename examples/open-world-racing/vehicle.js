@@ -592,8 +592,10 @@ export class PlayerVehicle {
     if (carIds.dash >= 0) {
       scene.setPosition(carIds.dash, this.x, by, this.z);
       scene.setRotationQuat(carIds.dash, q[0], q[1], q[2], q[3]);
+    }
+    if (carIds.steer >= 0) {
       // The steering wheel is modelled around its own centre and turns in its tilted plane, together with the driver's hands
-      const { wheel, tilt = 0.42 } = carIds.cabin;
+      const { wheel, tilt } = carIds.cabin;
       quatFromAxisAngle(this._qTmp, 0, -Math.sin(tilt), Math.cos(tilt), -this.handTurn);
       quatMul(this._qWheel, q, this._qTmp);
       rotateVecByQuat(this._vTmp, wheel, q);

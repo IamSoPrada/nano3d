@@ -1229,4 +1229,33 @@ export const regressions = [
       assert.ok(passed.size >= 8, `${where}: only ${passed.size} of 28 traffic cars came past`);
     }
   }],
+  ['racing: the steering wheel of every garage car is its own mesh and turns with the hands', async () => {
+    const { PlayerVehicle } = await import('../examples/open-world-racing/vehicle.js');
+    const { CABINS } = await import('../examples/open-world-racing/cabins.mjs');
+    const meshes = new Map();
+    for (const file of ['ferrari_458', 'aventador', 'bmw_dashboard']) {
+      const raw = fs.readFileSync(new URL(`../examples/open-world-racing/assets/${file}.n3d`, import.meta.url));
+      for (const m of (await decodeN3D(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length))).meshes) meshes.set(m.name, m);
+    }
+    for (const [prefix, cabin] of Object.entries(CABINS)) {
+      const m = meshes.get(`${prefix}_steer`);
+      assert.ok(m, `${prefix} has no steering wheel mesh`);
+      // The rim must lie around the zero point of the mesh in the tilted plane, otherwise the wheel wobbles when it turns
+      const c = Math.cos(cabin.tilt), s = Math.sin(cabin.tilt), reach = [0, 0, 0, 0];
+      for (let i = 0; i < m.physCount; i++) {
+        const x = m.physPositions[i * 4], up = m.physPositions[i * 4 + 1] * c + m.physPositions[i * 4 + 2] * s;
+        reach[0] = Math.max(reach[0], x); reach[1] = Math.max(reach[1], -x); reach[2] = Math.max(reach[2], up); reach[3] = Math.max(reach[3], -up);
+      }
+      for (const r of reach) assert.ok(Math.abs(r - cabin.wheelRadius) < 0.03, `${prefix}: the rim reaches ${reach.map((v) => v.toFixed(3))} m, hands hold it at ${cabin.wheelRadius}`);
+
+      const pos = {}, rot = {}, car = new PlayerVehicle([]);
+      const scene = { setPosition: (id, ...v) => { pos[id] = v; }, setRotationQuat: (id, ...v) => { rot[id] = v; } };
+      const ids = { body: 0, glass: -1, dash: -1, steer: 1, door: [], wheels: [], calipers: [], cabin };
+      const pose = (angle) => { car.steerAngle = angle; car.syncSceneEntities(scene, ids); return { pos: pos[1], rot: rot[1] }; };
+      const mid = pose(0), left = pose(0.4), right = pose(-0.4);
+      const turned = (a, b) => 2 * Math.acos(Math.min(1, Math.abs(a.rot.reduce((t, v, i) => t + v * b.rot[i], 0))));
+      assert.ok(turned(mid, left) > 0.4 && turned(mid, right) > 0.4 && turned(left, right) > 0.8, `${prefix}: the wheel does not turn`);
+      assert.deepEqual(left.pos, mid.pos, `${prefix}: the centre of the wheel moves`);
+    }
+  }],
 ];
