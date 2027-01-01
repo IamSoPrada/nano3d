@@ -329,7 +329,7 @@ export class GIPlugin {
     this.fastMode = !!opts.fastMode;
     // Fast mode traces on a quarter-res grid: at a native 3200x1800 canvas that is the 800x450 grid the
     // half-res trace uses at 1600x900. Measured on moving frames at ultra: 55-56 dB PSNR to the full trace, 12-15 ms cheaper.
-    // QualityPlugin keeps fast mode on in 'ultra' while this is true.
+    // QualityPlugin keeps fast mode on in 'high' and 'ultra' while this is true.
     this.fastAtNativeRes = opts.fastAtNativeRes !== false;
     // true: composite before the blended draws. Fog and water then cover the bounce light and the composite shares
     // their render pass, but particles and OIT surfaces no longer bounce light themselves.

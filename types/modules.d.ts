@@ -235,10 +235,10 @@ export declare class GIPlugin implements Nano3DPlugin {
   dispose(): void;
 }
 
-export type QualityPreset = 'auto' | 'performance' | 'balanced' | 'ultra';
+export type QualityPreset = 'auto' | 'performance' | 'balanced' | 'high' | 'ultra';
 export interface QualityState {
   preset: QualityPreset;
-  resolvedPreset: 'performance' | 'balanced' | 'ultra';
+  resolvedPreset: 'performance' | 'balanced' | 'high' | 'ultra';
   degradeLevel: number;
   isHiDPI: boolean;
   dpr: number;
@@ -270,7 +270,7 @@ export interface QualityOptions {
 }
 export declare class QualityPlugin implements Nano3DPlugin {
   preset: QualityPreset;
-  resolvedPreset: 'performance' | 'balanced' | 'ultra';
+  resolvedPreset: 'performance' | 'balanced' | 'high' | 'ultra';
   degradeLevel: number;
   adaptiveDRS: boolean;
   targetFps: number;

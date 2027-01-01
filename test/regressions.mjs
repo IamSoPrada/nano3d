@@ -941,6 +941,25 @@ export const regressions = [
     assert.ok(vol.fogSteps >= 22);
     assert.equal(taa.motionBlur, 0.65);
 
+    // High preset: the pixels of balanced with the steps and mesh detail of ultra
+    quality.setPreset('high');
+    assert.equal(quality.resolvedPreset, 'high');
+    assert.equal(quality.fastMode, false);
+    assert.equal(mockEngine.renderer.renderScale, 0.5);
+    assert.equal(mockEngine.renderer.lodErrorPx, 1.5);
+    assert.equal(ssr.maxSteps, 36);
+    assert.equal(ssr.resolutionScale, 1.0);
+    assert.equal(vol.fogSteps, 24);
+    assert.equal(vol.cloudSteps, 36);
+    assert.equal(taa.motionBlur, 0.65);
+    // Plugins that keep their fast mode on ultra keep it here too, the others run in full
+    const fastKept = { fastAtNativeRes: true, fastMode: false };
+    const fastDropped = { fastMode: true };
+    quality._applyFastModeToPlugin(fastKept, quality.fastMode);
+    quality._applyFastModeToPlugin(fastDropped, quality.fastMode);
+    assert.equal(fastKept.fastMode, true);
+    assert.equal(fastDropped.fastMode, false);
+
     // 3. Balanced preset + 5-rung step-down ladder (SSR steps -> SSR res -> lamp count -> fog/cloud steps -> resolution)
     quality.setPreset('balanced');
     assert.equal(mockEngine.renderer.renderScale, 0.5);

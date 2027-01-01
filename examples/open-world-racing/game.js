@@ -132,7 +132,7 @@ const CAMERA_MODES = [
 ];
 
 const DENSITIES = ['standard', 'high', 'ultra'];
-const QUALITY_PRESETS = ['auto', 'performance', 'balanced', 'ultra'];
+const QUALITY_PRESETS = ['auto', 'performance', 'balanced', 'high', 'ultra'];
 const SHARPNESS = [0.5, 0.7, 0.85, 1];
 const WEATHERS = ['auto', 'clear', 'rain'];
 const BEST_LAP_KEY = 'nano_horizon_best_lap_s';
@@ -1190,7 +1190,7 @@ async function main() {
   const toggleRow = (label, get, set) => ({ label, options: ['Выкл.', 'Вкл.'], get: () => (get() ? 1 : 0), set: (i) => set(i === 1) });
   const settings = [
     ['Графика', [
-      { label: 'Качество', options: ['Авто', 'Быстро', 'Баланс', 'Ультра'], get: () => QUALITY_PRESETS.indexOf(qualityPlugin.preset), set: (i) => setQualityPreset(QUALITY_PRESETS[i]) },
+      { label: 'Качество', options: ['Авто', 'Быстро', 'Баланс', 'Высокое', 'Ультра'], get: () => QUALITY_PRESETS.indexOf(qualityPlugin.preset), set: (i) => setQualityPreset(QUALITY_PRESETS[i]) },
       toggleRow('Держать 60 кадров', () => qualityPlugin.adaptiveDRS, setAdaptiveDRS),
       { ...toggleRow('До 120 кадров', () => qualityPlugin.targetFps >= 110, set120FpsMode), hidden: () => displayHz < 110 && qualityPlugin.targetFps < 110 },
       {

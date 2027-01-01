@@ -1415,7 +1415,7 @@ export class EnvironmentPlugin {
   // Stage 4: Shadowed Headlights & Cached Streetlamps Prototype (512x512x4)
   // ============================================================================
   setSpotShadowsMode(mode) {
-    this.spotShadowsMode = mode; // 'ultra' | 'on' | 'off'
+    this.spotShadowsMode = mode; // 'ultra' (presets high and ultra) | 'on' | 'off'
   }
 
   invalidateStaticLampCache() {
@@ -1570,7 +1570,7 @@ export class EnvironmentPlugin {
   _updateSpotShadows(dt) {
     if (this.probing || !this.pSpotOpaque || !this._bgSpotOpq) return;
     const qPlugin = this.engine.plugins?.find((p) => 'resolvedPreset' in p);
-    const wantOn = this.spotShadowsMode === 'on' || (this.spotShadowsMode === 'ultra' && qPlugin?.resolvedPreset === 'ultra');
+    const wantOn = this.spotShadowsMode === 'on' || (this.spotShadowsMode === 'ultra' && /high|ultra/.test(qPlugin?.resolvedPreset));
     if (!wantOn) {
       if (this.spotShadowsActive) {
         this.spotShadowsActive = false;

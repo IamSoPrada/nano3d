@@ -180,7 +180,7 @@ await engine.use(new PostFXPlugin({ gtao: true, contactShadows: true, bloom: tru
 ```
 
 ### `QualityPlugin` (`@iamsopradayou/nano3d/quality`)
-Pixel-budget smart presets (`'performance'` `<= 1280×720` with TAA + ClusteredLights and SSR/Volumetrics/MotionBlur disabled; `'balanced'` / `'auto'` `~1600×900` with all effects at budget steps; `'ultra'` native `1.0` with full steps, all floored at `960×540`) + hitch-free 5-rung proactive Adaptive Quality & DRS ladder (`SSR steps -> SSR resolution -> active lamp count -> fog/cloud steps -> internal resolution` above `14.5 ms` GPU, restoring internal resolution first below `12.0 ms` after `2.5 s` staggered onto cascade-0-only frames):
+Pixel-budget smart presets (`'performance'` `<= 1280×720` with TAA + ClusteredLights and SSR/Volumetrics/MotionBlur disabled; `'balanced'` / `'auto'` `~1600×900` with all effects at budget steps; `'high'` the same `~1600×900` with the full steps and mesh detail of `'ultra'`, rebuilt to the whole canvas by TAA; `'ultra'` native `1.0` with full steps, all floored at `960×540`) + hitch-free 5-rung proactive Adaptive Quality & DRS ladder (`SSR steps -> SSR resolution -> active lamp count -> fog/cloud steps -> internal resolution` above `14.5 ms` GPU, restoring internal resolution first below `12.0 ms` after `2.5 s` staggered onto cascade-0-only frames):
 ```js
 import { QualityPlugin } from '@iamsopradayou/nano3d/quality';
 const quality = await engine.use(new QualityPlugin({

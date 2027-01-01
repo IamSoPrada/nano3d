@@ -10,7 +10,7 @@
 
 export class QualityPlugin {
   constructor(opts = {}) {
-    this.preset = opts.preset ?? 'auto'; // 'auto' | 'performance' | 'balanced' | 'ultra'
+    this.preset = opts.preset ?? 'auto'; // 'auto' | 'performance' | 'balanced' | 'high' | 'ultra'
     this.adaptiveDRS = opts.adaptiveDRS !== false;
     this.targetFps = opts.targetFps ?? 60;
     this.minPixels = opts.minPixels ?? (960 * 540);
@@ -93,8 +93,8 @@ export class QualityPlugin {
 
   _applyFastModeToPlugin(p, enabled) {
     if (!p || p === this) return;
-    // A plugin whose fast mode is measured as indistinguishable at native resolution keeps it on in 'ultra' too
-    if (p.fastAtNativeRes && this.resolvedPreset === 'ultra') enabled = true;
+    // A plugin whose fast mode is measured as indistinguishable at native resolution keeps it on in 'high' and 'ultra' too
+    if (p.fastAtNativeRes && (this.resolvedPreset === 'ultra' || this.resolvedPreset === 'high')) enabled = true;
     if (typeof p.setFastMode === 'function') {
       p.setFastMode(enabled);
     } else if ('fastMode' in p) {
@@ -174,6 +174,7 @@ export class QualityPlugin {
     const plugins = this._engine?.plugins;
     if (!plugins) return;
     const eff = this.resolvedPreset;
+    const full = eff === 'ultra' || eff === 'high';
     const lv = this.degradeLevel;
     for (let i = 0; i < plugins.length; i++) {
       const p = plugins[i];
@@ -183,7 +184,7 @@ export class QualityPlugin {
           p.enabled = false;
         } else {
           p.enabled = true;
-          p.maxSteps = eff === 'ultra' ? (lv >= 1 ? 20 : 36) : (lv >= 1 ? 16 : 28);
+          p.maxSteps = full ? (lv >= 1 ? 20 : 36) : (lv >= 1 ? 16 : 28);
           p.resolutionScale = lv >= 2 ? 0.5 : 1.0;
         }
       } else if ('replacesCoreFog' in p && 'cloudSteps' in p) {
@@ -191,14 +192,14 @@ export class QualityPlugin {
           p.enabled = false;
         } else {
           p.enabled = true;
-          p.activeHaloLights = lv >= 3 ? (eff === 'ultra' ? 16 : 12) : p.maxHaloLights;
-          p.fogSteps = eff === 'ultra' ? (lv >= 4 ? 14 : 24) : (lv >= 4 ? 10 : 16);
-          p.cloudSteps = eff === 'ultra' ? (lv >= 4 ? 18 : 36) : (lv >= 4 ? 14 : 24);
-          p.cloudShadowSteps = eff === 'ultra' ? (lv >= 4 ? 2 : 4) : (lv >= 4 ? 2 : 3);
+          p.activeHaloLights = lv >= 3 ? (full ? 16 : 12) : p.maxHaloLights;
+          p.fogSteps = full ? (lv >= 4 ? 14 : 24) : (lv >= 4 ? 10 : 16);
+          p.cloudSteps = full ? (lv >= 4 ? 18 : 36) : (lv >= 4 ? 14 : 24);
+          p.cloudShadowSteps = full ? (lv >= 4 ? 2 : 4) : (lv >= 4 ? 2 : 3);
         }
       } else if ('maxActiveLights' in p && 'priorityCount' in p) {
         p.setEnabled?.(true);
-        p.maxActiveLights = (eff !== 'performance' && lv >= 3) ? (eff === 'ultra' ? 128 : 96) : p.maxLights;
+        p.maxActiveLights = (eff !== 'performance' && lv >= 3) ? (full ? 128 : 96) : p.maxLights;
       } else if ('onResolveTAA' in p && 'motionBlur' in p) {
         if (this._baseMotionBlur === null && p.motionBlur > 0) this._baseMotionBlur = p.motionBlur;
         p.enabled = true;
@@ -234,6 +235,12 @@ export class QualityPlugin {
       fast = false;
       scale = high120 ? this._scaleForPixels(this.balancedPixels) : 1.0;
       maxPreset = this.maxScale;
+      lodPx = 1.5;
+    } else if (eff === 'high') {
+      // Every effect at its 'ultra' step count, pixels of 'balanced': TAA rebuilds the full canvas
+      fast = false;
+      scale = this._scaleForPixels(high120 ? this.fps120Pixels : this.balancedPixels);
+      maxPreset = Math.min(this.maxScale, Math.max(scale, this._scaleForPixels(high120 ? this.perfPixels : this.balancedMaxPixels)));
       lodPx = 1.5;
     } else {
       // 'balanced' (default & 'auto'): ~1600x900 at 60 FPS, ~960x540 -> 2240x1260 TSR at 120 FPS

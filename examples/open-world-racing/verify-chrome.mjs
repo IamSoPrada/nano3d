@@ -220,6 +220,10 @@ async function main() {
       const perfSt = q.getState();
       const perfOk = perfSt.preset === 'performance' && perfSt.fastMode === true && Math.abs(H.engine.renderer.lodErrorPx - 4.5) < 0.01 && allFast() && chosen('Качество') === 'Быстро';
 
+      pick('Качество', 'Высокое');
+      const highSt = q.getState();
+      const highOk = highSt.preset === 'high' && highSt.fastMode === false && highSt.renderScale <= 1 && Math.abs(H.engine.renderer.lodErrorPx - 1.5) < 0.01 && allFull() && chosen('Качество') === 'Высокое';
+
       pick('Качество', 'Ультра');
       const ultraSt = q.getState();
       const ultraOk = ultraSt.preset === 'ultra' && ultraSt.fastMode === false && Math.abs(ultraSt.renderScale - 1.0) < 0.01 && allFull() && chosen('Качество') === 'Ультра';
@@ -232,7 +236,7 @@ async function main() {
       // Restore default Auto + Adaptive DRS
       pick('Качество', 'Авто');
       H.setAdaptiveDRS(true, false);
-      return { initFastOk, perfOk, ultraOk, manualOk, restored: q.getState() };
+      return { initFastOk, perfOk, highOk, ultraOk, manualOk, restored: q.getState() };
     })()`);
 
     const overflowIssues = [];
@@ -257,7 +261,7 @@ async function main() {
     if (errors.length > 0) throw new Error(`Runtime/WebGPU errors:\n${errors.join('\n')}`);
     if (telSunset.speedKmh < 120) throw new Error(`Supercar did not accelerate properly (${telSunset.speedKmh} km/h)`);
     if (!pauseOk) throw new Error('The pause menu did not stop the game or did not resume it');
-    if (!qualityCheck.initFastOk || !qualityCheck.perfOk || !qualityCheck.ultraOk || !qualityCheck.manualOk) {
+    if (!qualityCheck.initFastOk || !qualityCheck.perfOk || !qualityCheck.highOk || !qualityCheck.ultraOk || !qualityCheck.manualOk) {
       throw new Error(`QualityPlugin UI/sync check failed: ${JSON.stringify(qualityCheck)}`);
     }
     if (overflowIssues.length > 0) throw new Error(`Responsive overflow: ${overflowIssues.join(', ')}`);
