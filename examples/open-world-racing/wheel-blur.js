@@ -283,7 +283,7 @@ export class WheelBlurPlugin {
     for (let i = 0; i < cars.length && this._count < MAX_WHEELS; i++) {
       const c = cars[i];
       if ((c.x - cx) ** 2 + (c.z - cz) ** 2 > MAX_RANGE * MAX_RANGE) continue;
-      const arc = (Math.abs(c.speed) / c.wheelRadius) * this._dt * this.shutter;
+      const arc = (Math.abs(c.v) / c.wheelRadius) * this._dt * this.shutter;
       for (let w = 0; w < 4; w++) this._addWheel(c.wheelIds[w], Math.sign(c.wheelOffsets[w].x) || 1, c.wheelRadius, arc);
     }
   }

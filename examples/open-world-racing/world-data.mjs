@@ -371,12 +371,104 @@ export function getTerrainBiome(x, z, h = getTerrainHeight(x, z)) {
 }
 
 /**
- * Exact drivable surface height (max of terrain, paved asphalt, curbs, sidewalks, stunt ramps) + tactile surface metadata.
+ * The terrain as it is drawn: GROUND_QUADS x GROUND_QUADS flat quads, 6.07 m each. A quad with slope relief is split
+ * GROUND_SPLIT x GROUND_SPLIT (1.5 m). The terrain mesh, the car and the walking driver share these numbers,
+ * so nothing sinks into the ground or floats above it. Points of the fine grid are computed once, on first use.
+ */
+export const GROUND_QUADS = 224;
+export const GROUND_SPLIT = 4;
+const GROUND_FINE = GROUND_QUADS * GROUND_SPLIT;
+const GROUND_CELL = (WORLD_HALF * 2) / GROUND_FINE;
+const groundY = new Float32Array((GROUND_FINE + 1) ** 2).fill(NaN);
+const groundEdge = new Float32Array(groundY.length), groundRelief = new Float32Array(groundY.length);
+const groundSplit = new Uint8Array(GROUND_QUADS * GROUND_QUADS); // 0 = not known yet, 1 = whole, 2 = split
+
+/** Index of a fine grid point in the ground arrays, after its height is known. */
+function groundPoint(gx, gz) {
+  gx = Math.max(0, Math.min(GROUND_FINE, gx)); gz = Math.max(0, Math.min(GROUND_FINE, gz));
+  const k = gz * (GROUND_FINE + 1) + gx;
+  if (groundY[k] === groundY[k]) return k;
+  const x = gx * GROUND_CELL - WORLD_HALF, z = gz * GROUND_CELL - WORLD_HALF, r = queryRoad(x, z);
+  let y = getTerrainHeight(x, z, r);
+  // The ground is lowered under every road and under the plaza, so hills never poke through the asphalt
+  if (r.dist < r.halfWidth + 3.4) {
+    const cut = 1.0 - smoothstep(r.halfWidth - 0.2, r.halfWidth + 3.2, r.dist);
+    y = Math.min(y, r.roadY - 0.36) * cut + y * (1.0 - cut);
+  }
+  const rad = Math.hypot(x, z);
+  if (rad < 52) {
+    const cut = 1.0 - smoothstep(48, 52, rad);
+    y = Math.min(y, 3.02) * cut + y * (1.0 - cut);
+  }
+  groundEdge[k] = r.dist - r.halfWidth;
+  groundRelief[k] = slopeReliefAmount(r, y);
+  groundY[k] = y;
+  return k;
+}
+
+/** Height of the drawn ground at a fine grid point. */
+export function groundHeightAt(gx, gz) { return groundY[groundPoint(gx, gz)]; }
+
+/** Distance from a fine grid point to the edge of the nearest road, negative on the road. */
+export function groundRoadEdgeAt(gx, gz) { return groundEdge[groundPoint(gx, gz)]; }
+
+/** Whether the ground quad is split because one of its corners has slope relief. */
+export function isGroundSplit(ix, iz) {
+  if (ix < 0 || iz < 0 || ix >= GROUND_QUADS || iz >= GROUND_QUADS) return false;
+  const q = iz * GROUND_QUADS + ix;
+  if (groundSplit[q] === 0) {
+    groundSplit[q] = 1;
+    for (const [cx, cz] of [[ix, iz], [ix + 1, iz], [ix, iz + 1], [ix + 1, iz + 1]]) {
+      if (groundRelief[groundPoint(cx * GROUND_SPLIT, cz * GROUND_SPLIT)] >= 0.02) groundSplit[q] = 2;
+    }
+  }
+  return groundSplit[q] === 2;
+}
+
+/** Height of the drawn terrain triangles under (x, z). */
+function visibleGround(x, z) {
+  const S = GROUND_SPLIT, H = groundHeightAt, end = GROUND_FINE - 1e-6;
+  const fx = Math.max(0, Math.min(end, (x + WORLD_HALF) / GROUND_CELL)), fz = Math.max(0, Math.min(end, (z + WORLD_HALF) / GROUND_CELL));
+  const ix = Math.floor(fx / S), iz = Math.floor(fz / S), split = isGroundSplit(ix, iz), X = ix * S, Z = iz * S;
+  const left = !split && isGroundSplit(ix - 1, iz), right = !split && isGroundSplit(ix + 1, iz);
+  const up = !split && isGroundSplit(ix, iz - 1), down = !split && isGroundSplit(ix, iz + 1);
+  if (left || right || up || down) {
+    // A fan around the middle of the quad: go from the middle through the point to the rim
+    const half = S / 2, dx = fx - X - half, dz = fz - Z - half, t = Math.max(Math.abs(dx), Math.abs(dz)) / half;
+    const mid = H(X + half, Z + half);
+    if (t < 1e-6) return mid;
+    const alongZ = Math.abs(dx) >= Math.abs(dz), step = (alongZ ? (dx < 0 ? left : right) : (dz < 0 ? up : down)) ? 1 : S;
+    const u = half + (alongZ ? dz : dx) / t, u0 = Math.min(S - step, Math.floor(u / step) * step);
+    const rim = (v) => (alongZ ? H(dx < 0 ? X : X + S, Z + v) : H(X + v, dz < 0 ? Z : Z + S));
+    const a = rim(u0), edge = a + (rim(u0 + step) - a) * (u - u0) / step;
+    return mid + (edge - mid) * t;
+  }
+  const w = split ? 1 : S, gx = Math.floor(fx / w) * w, gz = Math.floor(fz / w) * w, u = (fx - gx) / w, v = (fz - gz) / w;
+  const a = H(gx, gz), d = H(gx + w, gz + w);
+  if (v > u) { const c = H(gx, gz + w); return a + (c - a) * v + (d - c) * u; }
+  const b = H(gx + w, gz);
+  return a + (b - a) * u + (d - b) * v;
+}
+
+/** Gravel strip beside the ring roads: [metres from the road edge, metres above the road centre line] at both edges. */
+export const SHOULDER_PROFILE = [[0, 0.055], [0.95, -0.14]];
+
+/** Downtown has sidewalks instead of gravel, and junction mouths stay open. */
+export function hasShoulder(x, z, segId) {
+  if (segId === 'main_loop') {
+    if (z > 142 && Math.abs(x) < 278) return false;
+  } else if (segId !== 'roundabout' || Math.abs(x) < 12 || Math.abs(z) < 12) return false;
+  return !((Math.abs(x) < 16 && z > 245) || (Math.abs(x - 42) < 18 && z < -320)
+    || (x < -335 && Math.abs(z - 15) < 18) || (x > 355 && Math.abs(z + 45) < 18));
+}
+
+/**
+ * Exact drivable surface height (max of the drawn terrain, gravel shoulders, paved asphalt, curbs, sidewalks, stunt ramps) + tactile surface metadata.
  */
 export function getWorldSurface(x, z) {
   const road = queryRoad(x, z);
-  let y = getTerrainHeight(x, z);
-  const biome = getTerrainBiome(x, z, y);
+  let y = visibleGround(x, z);
+  const biome = getTerrainBiome(x, z, getTerrainHeight(x, z, road));
   let surface = biome === 'urban' ? 'concrete' : (biome === 'sand' ? 'sand' : 'offroad');
 
   if (road.onRoad) {
@@ -386,6 +478,9 @@ export function getWorldSurface(x, z) {
   } else if (Math.hypot(x, z) < 49) {
     y = Math.max(y, 3.24);
     surface = 'asphalt';
+  } else if (road.dist < road.halfWidth + SHOULDER_PROFILE[1][0] && hasShoulder(x, z, road.segId)) {
+    const [[, h0], [w, h1]] = SHOULDER_PROFILE;
+    y = Math.max(y, road.roadY + h0 + (h1 - h0) * (road.dist - road.halfWidth) / w);
   }
   const walk = sidewalkAt(x, z);
   if (walk && walk.y > y) {

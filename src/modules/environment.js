@@ -334,7 +334,7 @@ struct PhysVert { x: f32, y: f32, z: f32, joints: u32, weights: u32 }
 struct ClusterMeta { aabbMinTri: vec4f, aabbMaxMat: vec4f, counts: vec4u, extra: vec4u }
 struct InstanceData { model: mat4x4f, info: vec4u }
 struct MaterialData { baseColor: vec4f, emissiveRough: vec4f, pbrParams: vec4f, texLayers: vec4i }
-struct MaterialBlock { items: array<MaterialData, 128> }
+struct MaterialBlock { items: array<MaterialData, 256> }
 struct MaskOut {
   @builtin(position) pos: vec4f,
   @location(0) uv: vec2f,
@@ -394,7 +394,7 @@ fn spot_mask_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32
 
 @fragment
 fn spot_mask_fs(inp: MaskOut) {
-  let mat = materials.items[min(inp.matId, 127u)];
+  let mat = materials.items[min(inp.matId, 255u)];
   var alpha = mat.baseColor.a;
   if (mat.texLayers.x >= 0) {
     alpha *= textureSampleLevel(texArray, texSampler, inp.uv, mat.texLayers.x, 1.0).a;

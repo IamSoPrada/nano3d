@@ -18,7 +18,7 @@ struct BakeUniforms {
 struct PhysVert { x: f32, y: f32, z: f32, joints: u32, weights: u32 }
 struct ClusterMeta { aabbMinTri: vec4f, aabbMaxMat: vec4f, coneAndOff: vec4u, extra: vec4u }
 struct MaterialData { baseColor: vec4f, emissiveRough: vec4f, pbrParams: vec4f, texLayers: vec4i }
-struct MaterialBlock { items: array<MaterialData, 128> }
+struct MaterialBlock { items: array<MaterialData, 256> }
 
 @group(0) @binding(0) var<uniform> bake: BakeUniforms;
 @group(0) @binding(1) var<storage, read> megaPhys: array<PhysVert>;
@@ -76,7 +76,7 @@ struct BakeFrag {
 fn bake_fs(inp: BakeOut) -> BakeFrag {
   let duvDx = dpdx(inp.uv);
   let duvDy = dpdy(inp.uv);
-  let mat = materials.items[min(inp.matIdx, 127u)];
+  let mat = materials.items[min(inp.matIdx, 255u)];
   var col = mat.baseColor.rgb;
   var alpha = mat.baseColor.a;
   if (mat.texLayers.x >= 0) {

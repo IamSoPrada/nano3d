@@ -19,7 +19,8 @@
  * - Full 3-Cascade Vogel-Disk PCF CSM Shadows + 64 Dynamic Point Lights!
  */
 import {
-  WORLD_HALF, ROAD_SEGMENTS, KERB_INNER, KERB_PROFILE, SIDEWALKS, SIDEWALK_PROFILE, hasKerb, roadCrown, queryRoad, getTerrainHeight, slopeReliefAmount, smoothstep,
+  WORLD_HALF, ROAD_SEGMENTS, KERB_INNER, KERB_PROFILE, SIDEWALKS, SIDEWALK_PROFILE, hasKerb, roadCrown, getTerrainHeight, smoothstep,
+  GROUND_QUADS, GROUND_SPLIT, groundHeightAt, groundRoadEdgeAt, isGroundSplit, SHOULDER_PROFILE, hasShoulder,
 } from './world-data.mjs';
 import { SKY_PRESETS } from './sky-atmosphere.js';
 import { WGSL_LIGHTING, WGSL_OCT_NORMAL } from '../../src/engine/shaders.wgsl.js';
@@ -705,46 +706,11 @@ fn road_mrt_fs(inp: RVOut) -> SurfMRT {
 // CPU Geometry Builders (Smooth Splat Terrain + 3D Crowned Highway)
 // ============================================================================
 export function buildSmoothSplatTerrainGeo() {
-  const N = 224; // coarse quads per side, 6.07 m each
-  const S = 4;   // a quad with slope relief is split S x S (1.5 m), the others stay whole
-  const F = N * S, st = F + 1, cell = (WORLD_HALF * 2) / F;
-  const height = new Float32Array(st * st).fill(NaN), edge = new Float32Array(st * st), slot = new Int32Array(st * st).fill(-1);
-  const relief = new Float32Array(st * st);
+  // The grid and its heights live in world-data.mjs, because the car and the driver stand on the same ground
+  const N = GROUND_QUADS, S = GROUND_SPLIT, F = N * S, st = F + 1, cell = (WORLD_HALF * 2) / F;
+  const heightAt = groundHeightAt, isSplit = isGroundSplit;
+  const slot = new Int32Array(st * st).fill(-1);
   const verts = [], indices = [];
-
-  // Visible ground height at a point of the fine grid, computed once per point
-  const heightAt = (gx, gz) => {
-    gx = Math.max(0, Math.min(F, gx)); gz = Math.max(0, Math.min(F, gz));
-    const k = gz * st + gx;
-    if (height[k] === height[k]) return height[k];
-    const x = gx * cell - WORLD_HALF, z = gz * cell - WORLD_HALF, r = queryRoad(x, z);
-    let y = getTerrainHeight(x, z, r);
-    // Depress roadbed cleanly beneath ALL road segments & Central Arena so curved hills/canyons NEVER poke through asphalt!
-    if (r.dist < r.halfWidth + 3.4) {
-      const cut = 1.0 - smoothstep(r.halfWidth - 0.2, r.halfWidth + 3.2, r.dist);
-      y = Math.min(y, r.roadY - 0.36) * cut + y * (1.0 - cut);
-    }
-    const rad = Math.hypot(x, z);
-    if (rad < 52) {
-      const pCut = 1.0 - smoothstep(48, 52, rad);
-      y = Math.min(y, 3.02) * pCut + y * (1.0 - pCut);
-    }
-    edge[k] = r.dist - r.halfWidth;
-    relief[k] = slopeReliefAmount(r, y);
-    return (height[k] = y);
-  };
-
-  const split = new Uint8Array(N * N);
-  for (let iz = 0; iz <= N; iz++) {
-    for (let ix = 0; ix <= N; ix++) {
-      heightAt(ix * S, iz * S);
-      if (relief[iz * S * st + ix * S] < 0.02) continue;
-      for (const [qx, qz] of [[ix - 1, iz - 1], [ix, iz - 1], [ix - 1, iz], [ix, iz]]) {
-        if (qx >= 0 && qz >= 0 && qx < N && qz < N) split[qz * N + qx] = 1;
-      }
-    }
-  }
-  const isSplit = (ix, iz) => ix >= 0 && iz >= 0 && ix < N && iz < N && split[iz * N + ix] === 1;
 
   // Vertex stride: 12 floats (pos3 + nrm3 + splat4 + extra2 = 48 bytes)
   const vertex = (gx, gz) => {
@@ -777,7 +743,7 @@ export function buildSmoothSplatTerrainGeo() {
     const wGrass = Math.max(0, 1.0 - Math.min(1.0, wUrban + wSand + wCanyon));
 
     // Sleek narrow roadside crushed gravel verge hugging every non-downtown highway!
-    const gravelCollar = (1.0 - smoothstep(0.15, 1.55, edge[k])) * (1 - wUrban);
+    const gravelCollar = (1.0 - smoothstep(0.15, 1.55, groundRoadEdgeAt(gx, gz))) * (1 - wUrban);
 
     // Alpine Forest Floor Mud/Needles weight increases on shaded hills & northern pine forests
     const forestMud = smoothstep(-10, -180, z) * 0.65 + smoothstep(6.0, 16.0, y) * 0.35;
@@ -962,26 +928,19 @@ function buildAAARoadNetworkGeo() {
           const a = pts[i], b = pts[(i + 1) % n];
           // Skip gravel skirts inside Downtown (which has concrete sidewalks) & cross-road junctions!
           const midX = (a.x + b.x) * 0.5, midZ = (a.z + b.z) * 0.5;
-          if (seg.id === 'main_loop' && midZ > 142 && Math.abs(midX) < 278) continue;
-          const nearCross =
-            (Math.abs(midX) < 16 && midZ > 245) ||
-            (Math.abs(midX - 42) < 18 && midZ < -320) ||
-            (midX < -335 && Math.abs(midZ - 15) < 18) ||
-            (midX > 355 && Math.abs(midZ + 45) < 18) ||
-            (seg.id === 'roundabout' && (Math.abs(midX) < 12 || Math.abs(midZ) < 12));
-          if (nearCross) continue;
+          if (!hasShoulder(midX, midZ, seg.id)) continue;
 
-          const rIn = hw, rOut = hw + 0.95;
+          const [[, hIn], [wOut, hOut]] = SHOULDER_PROFILE, rIn = hw, rOut = hw + wOut;
           const axIn = a.x + a.nx * rIn * side, azIn = a.z + a.nz * rIn * side;
           const axOut = a.x + a.nx * rOut * side, azOut = a.z + a.nz * rOut * side;
           const bxIn = b.x + b.nx * rIn * side, bzIn = b.z + b.nz * rIn * side;
           const bxOut = b.x + b.nx * rOut * side, bzOut = b.z + b.nz * rOut * side;
-          const ayOut = Math.min(a.y - 0.14, getTerrainHeight(axOut, azOut) - 0.08);
-          const byOut = Math.min(b.y - 0.14, getTerrainHeight(bxOut, bzOut) - 0.08);
-          const v0 = pushV(axIn,  a.y + 0.055, azIn,  0, 1, 0, a.nx, 0, a.nz, 0, 0, 2);
+          const ayOut = Math.min(a.y + hOut, getTerrainHeight(axOut, azOut) - 0.08);
+          const byOut = Math.min(b.y + hOut, getTerrainHeight(bxOut, bzOut) - 0.08);
+          const v0 = pushV(axIn,  a.y + hIn,   azIn,  0, 1, 0, a.nx, 0, a.nz, 0, 0, 2);
           const v1 = pushV(axOut, ayOut,       azOut, 0, 1, 0, a.nx, 0, a.nz, 1, 0, 2);
           const v2 = pushV(bxOut, byOut,       bzOut, 0, 1, 0, b.nx, 0, b.nz, 1, 1, 2);
-          const v3 = pushV(bxIn,  b.y + 0.055, bzIn,  0, 1, 0, b.nx, 0, b.nz, 0, 1, 2);
+          const v3 = pushV(bxIn,  b.y + hIn,   bzIn,  0, 1, 0, b.nx, 0, b.nz, 0, 1, 2);
           if (side > 0) addQuad(v0, v1, v2, v3);
           else          addQuad(v0, v3, v2, v1);
         }

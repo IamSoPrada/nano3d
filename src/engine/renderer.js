@@ -8,7 +8,7 @@ import { mat4Invert, mat4LookAt, mat4Mul, mat4OrthoWebGPU } from './math.js';
 import { INSTANCE_STRIDE_F32 } from './scene-soa.js';
 import { SHADER_CORE } from './shaders.wgsl.js';
 
-const MAX_MATERIALS = 128, MAX_LIGHTS = 64, SHADOW_SIZE = 2048, FRAME_UBO_BYTES = 592;
+const MAX_MATERIALS = 256, MAX_LIGHTS = 64, SHADOW_SIZE = 2048, FRAME_UBO_BYTES = 592;
 const FMT_RGBA = 'rgba8unorm', FMT_DEPTH = 'depth32float', FMT_HDR = 'rgba16float';
 const F32 = Float32Array, U32 = Uint32Array;
 const _f32 = new F32(1), _u32 = new U32(_f32.buffer);

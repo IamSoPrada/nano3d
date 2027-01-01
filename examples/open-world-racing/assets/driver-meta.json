@@ -1,0 +1,120 @@
+{
+ "source": "Microsoft Rocketbox, Male_Adult_20, MIT License, Copyright (c) 2020 Microsoft",
+ "joints": [
+  "Bip01",
+  "Bip01_Pelvis",
+  "Bip01_Spine",
+  "Bip01_Spine1",
+  "Bip01_Spine2",
+  "Bip01_Neck",
+  "Bip01_Head",
+  "Bip01_REye",
+  "Bip01_MJaw",
+  "Bip01_MBottomLip",
+  "Bip01_MTongue",
+  "Bip01_LMouthBottom",
+  "Bip01_RMouthBottom",
+  "Bip01_LEye",
+  "Bip01_LMasseter",
+  "Bip01_RMasseter",
+  "Bip01_MUpperLip",
+  "Bip01_LOuterEyebrow",
+  "Bip01_MMiddleEyebrow",
+  "Bip01_ROuterEyebrow",
+  "Bip01_MNose",
+  "Bip01_RCaninus",
+  "Bip01_LCaninus",
+  "Bip01_REyeBlinkBottom",
+  "Bip01_LEyeBlinkBottom",
+  "Bip01_LUpperlip",
+  "Bip01_RUpperlip",
+  "Bip01_RMouthCorner",
+  "Bip01_LMouthCorner",
+  "Bip01_RCheek",
+  "Bip01_LEyeBlinkTop",
+  "Bip01_LCheek",
+  "Bip01_REyeBlinkTop",
+  "Bip01_RInnerEyebrow",
+  "Bip01_LInnerEyebrow",
+  "Bip01_L_Clavicle",
+  "Bip01_L_UpperArm",
+  "Bip01_L_Forearm",
+  "Bip01_L_Hand",
+  "Bip01_L_Finger0",
+  "Bip01_L_Finger01",
+  "Bip01_L_Finger02",
+  "Bip01_L_Finger1",
+  "Bip01_L_Finger11",
+  "Bip01_L_Finger12",
+  "Bip01_L_Finger2",
+  "Bip01_L_Finger21",
+  "Bip01_L_Finger22",
+  "Bip01_L_Finger4",
+  "Bip01_L_Finger41",
+  "Bip01_L_Finger42",
+  "Bip01_L_Finger3",
+  "Bip01_L_Finger31",
+  "Bip01_L_Finger32",
+  "Bip01_R_Clavicle",
+  "Bip01_R_UpperArm",
+  "Bip01_R_Forearm",
+  "Bip01_R_Hand",
+  "Bip01_R_Finger0",
+  "Bip01_R_Finger01",
+  "Bip01_R_Finger02",
+  "Bip01_R_Finger2",
+  "Bip01_R_Finger21",
+  "Bip01_R_Finger22",
+  "Bip01_R_Finger1",
+  "Bip01_R_Finger11",
+  "Bip01_R_Finger12",
+  "Bip01_R_Finger3",
+  "Bip01_R_Finger31",
+  "Bip01_R_Finger32",
+  "Bip01_R_Finger4",
+  "Bip01_R_Finger41",
+  "Bip01_R_Finger42",
+  "Bip01_R_Thigh",
+  "Bip01_R_Calf",
+  "Bip01_R_Foot",
+  "Bip01_R_Toe0",
+  "Bip01_L_Thigh",
+  "Bip01_L_Calf",
+  "Bip01_L_Foot",
+  "Bip01_L_Toe0"
+ ],
+ "clips": {
+  "idle": {
+   "seconds": 11.667,
+   "speed": 0
+  },
+  "walk": {
+   "seconds": 1.2,
+   "speed": 1.012
+  },
+  "walk_fast": {
+   "seconds": 1.067,
+   "speed": 1.495
+  },
+  "jog": {
+   "seconds": 0.733,
+   "speed": 2.879
+  },
+  "run": {
+   "seconds": 0.6,
+   "speed": 5.839
+  },
+  "sit": {
+   "seconds": 5,
+   "speed": 0
+  },
+  "sit_down": {
+   "seconds": 3.9,
+   "speed": 0.166
+  },
+  "stand_up": {
+   "seconds": 3.167,
+   "speed": 0.17
+  }
+ }
+}

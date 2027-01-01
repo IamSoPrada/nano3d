@@ -428,7 +428,7 @@ struct MeshMeta { lodStarts: vec4u, lodCounts: vec4u, lodRadii: vec4f, centerFla
 struct InstanceData { model: mat4x4f, info: vec4u }
 struct MaterialData { baseColor: vec4f, emissiveRough: vec4f, pbrParams: vec4f, texLayers: vec4i }
 struct PointLight { posRadius: vec4f, colorInt: vec4f }
-struct MaterialBuffer { items: array<MaterialData, 128> }
+struct MaterialBuffer { items: array<MaterialData, 256> }
 struct LightBuffer { items: array<PointLight, 64> }
 struct WorldAABB { minPos: vec3f, maxPos: vec3f }
 struct VisOut { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) visId: u32 }
@@ -821,7 +821,7 @@ fn vis_mask_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
 fn vis_mask_fs(inp: VisMaskOut) -> @location(0) u32 {
   let ddx = dpdx(inp.uv);
   let ddy = dpdy(inp.uv);
-  let mat = materials.items[min(inp.matId, 127u)];
+  let mat = materials.items[min(inp.matId, 255u)];
   var alpha = mat.baseColor.a;
   if (mat.texLayers.x >= 0) { alpha *= sampleTexGrad(inp.uv, mat.texLayers.x, ddx, ddy).a; }
   if (alpha < mat.pbrParams.z) { discard; }
@@ -846,7 +846,7 @@ fn shadow_mask_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u
 fn shadow_mask_fs(inp: VisMaskOut, @builtin(front_facing) frontFacing: bool) {
   let ddx = dpdx(inp.uv);
   let ddy = dpdy(inp.uv);
-  let mat = materials.items[min(inp.matId, 127u)];
+  let mat = materials.items[min(inp.matId, 255u)];
   if ((mat.texLayers.w & 4) == 0 && !frontFacing) { discard; }
   var alpha = mat.baseColor.a;
   if (mat.texLayers.x >= 0) { alpha *= sampleTexGrad(inp.uv, mat.texLayers.x, ddx, ddy).a; }
@@ -1005,7 +1005,7 @@ fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
   var T = normalize((inst.model * vec4f(lt0 * bary0 + lt1 * bary1 + lt2 * bary2, 0.0)).xyz);
   T = normalize(T - N * dot(N, T));
   let B = cross(N, T) * (tan0.w * detSign);
-  let mat = materials.items[min(select(inst.info.z, bitcast<u32>(cl.aabbMaxMat.w), inst.info.z == ~0u), 127u)];
+  let mat = materials.items[min(select(inst.info.z, bitcast<u32>(cl.aabbMaxMat.w), inst.info.z == ~0u), 255u)];
   var albedo = mat.baseColor.rgb;
   if (mat.texLayers.x >= 0) { albedo *= srgbToLinear(sampleTexGrad(uv, mat.texLayers.x, ddxUv, ddyUv).rgb); }
   if (mat.texLayers.y >= 0) {

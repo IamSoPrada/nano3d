@@ -594,13 +594,9 @@ export function compileMesh(mesh, skin, options = {}) {
     if (isSkinned && joints && weights) {
       const wsum = (weights[i * 4] + weights[i * 4 + 1] + weights[i * 4 + 2] + weights[i * 4 + 3]) || 1;
       jb = [joints[i * 4], joints[i * 4 + 1], joints[i * 4 + 2], joints[i * 4 + 3]];
-      wb = [
-        Math.round((weights[i * 4] / wsum) * 255),
-        Math.round((weights[i * 4 + 1] / wsum) * 255),
-        Math.round((weights[i * 4 + 2] / wsum) * 255),
-        0,
-      ];
-      wb[3] = Math.max(0, 255 - wb[0] - wb[1] - wb[2]);
+      wb = [0, 1, 2, 3].map((k) => Math.round((weights[i * 4 + k] / wsum) * 255));
+      // The bytes must add up to exactly 255: a sum of 256 scales the vertex by 0.4%, which opens cracks in the skin
+      wb[wb.indexOf(Math.max(...wb))] += 255 - wb[0] - wb[1] - wb[2] - wb[3];
       key += `|${jb[0]},${jb[1]},${jb[2]},${jb[3]}:${wb[0]},${wb[1]},${wb[2]}`;
     }
     let pid = physKeyMap.get(key);

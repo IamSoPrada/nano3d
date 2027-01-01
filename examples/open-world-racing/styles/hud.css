@@ -378,7 +378,22 @@
     line-height: 16px;
     color: var(--hy-label-secondary);
   }
-  .hud-hint-pill kbd {
+  .hud-use-prompt {
+    position: absolute;
+    left: 50%;
+    bottom: 22%;
+    translate: -50% 0;
+    padding: 8px 14px;
+    border-radius: var(--hy-r-control);
+    background: var(--hy-card-bg);
+    border: 0.5px solid var(--hy-hairline);
+    font-size: 14px;
+    color: var(--hy-label);
+  }
+  .hud-use-prompt[hidden],
+  body:not([data-onfoot="true"]) .hud-hint-foot,
+  body[data-onfoot="true"] :is(.hud-hint-drive, .hud-cluster, [data-touch="handbrake"]) { display: none; }
+  :is(.hud-hint-pill, .hud-use-prompt) kbd {
     display: inline-block;
     padding: 1px 5px;
     border-radius: 4px;

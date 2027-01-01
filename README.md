@@ -225,7 +225,7 @@ Measured on 2026-12-31. Each cell shows the slowest result of its runs. Two of t
 npm run racing   # Launches Nano Horizon at http://127.0.0.1:4173/racing
 ```
 
-- **Drive:** `W A S D` / Arrows · **Drift:** `Space` · **Nitro N2O:** `Shift` · **Swap Supercar (`4` cars):** `G` · **14-Checkpoint Grand Tour:** `E` · **Time of Day (Sunset / Neon Night / Noon):** `T` · **Camera (Chase / Hood / Orbit / Cinema):** `C` · **Horn:** `H` · **Audio:** `M` · **Live GPU Profiler:** `F1`
+- **Drive:** `W A S D` / Arrows · **Drift:** `Space` · **Nitro N2O:** `Shift` · **Swap Supercar (`4` cars):** `G` · **14-Checkpoint Grand Tour:** `E` · **Time of Day (Sunset / Neon Night / Noon):** `T` · **Camera (Chase / Hood / Orbit / Cinema / Cockpit):** `C` · **Get Out / Get In:** `F` · **On Foot:** `W A S D`, `Shift` to run, `C` for first or third person · **Horn:** `H` · **Audio:** `M` · **Live GPU Profiler:** `F1`
 
 ---
 

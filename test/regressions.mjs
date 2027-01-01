@@ -1171,4 +1171,62 @@ export const regressions = [
     }
     assert.ok(crash(guardrails[90], 1, 200, 90, []).nearest < 0, 'the test drive must cross the line when no rail is there');
   }],
+  ['skin weight bytes of every vertex add up to exactly 255', () => {
+    const n = 300, positions = new Float32Array(n * 3), normals = new Float32Array(n * 3), uvs = new Float32Array(n * 2), joints = new Uint16Array(n * 4), weights = new Float32Array(n * 4);
+    let seed = 7;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let i = 0; i < n; i++) {
+      for (let k = 0; k < 3; k++) positions[i * 3 + k] = rnd();
+      normals[i * 3 + 1] = 1;
+      for (let k = 0; k < 4; k++) { joints[i * 4 + k] = k; weights[i * 4 + k] = rnd(); }
+    }
+    weights.set([0.5, 0.5, 0, 0], 0); // 127.5 twice: plain rounding gave 128 + 128 = 256
+    const indices = Uint32Array.from({ length: n }, (_, i) => i), tangents = new Float32Array(n * 4).fill(1), triMaterials = new Uint16Array(n / 3);
+    const bytes = compileMesh({ name: 'skin', skinIdx: 0, isSkinned: true, positions, normals, uvs, tangents, joints, weights, indices, triMaterials }, chain(4), { quantBits: 12, lods: false }).physWeights;
+    assert.ok(bytes?.length >= n * 4, 'the compiled mesh has no weights');
+    for (let i = 0; i < bytes.length; i += 4) assert.equal(bytes[i] + bytes[i + 1] + bytes[i + 2] + bytes[i + 3], 255, `vertex ${i / 4}`);
+  }],
+  ['racing: a parked car ignores the throttle and stops', async () => {
+    const { PlayerVehicle } = await import('../examples/open-world-racing/vehicle.js');
+    const { getWorldSurface } = await import('../examples/open-world-racing/world-data.mjs');
+    const drive = (parked) => {
+      const car = new PlayerVehicle([]);
+      Object.assign(car, { x: 0, z: 232, yaw: 0, vx: 0, vz: 10, parked });
+      car.y = getWorldSurface(car.x, car.z).y;
+      for (let i = 0; i < 120; i++) car.step(1 / 60, { forward: true, KeyW: true, throttle: 1 });
+      return Math.hypot(car.vx, car.vz);
+    };
+    assert.ok(drive(true) < 0.05, `a parked car still moves at ${drive(true).toFixed(2)} m/s`);
+    assert.ok(drive(false) > 1, 'the same car must keep rolling when it is not parked');
+  }],
+  ['racing: traffic drives around a car left on the road', async () => {
+    const { TrafficSystem } = await import('../examples/open-world-racing/vehicle.js');
+    const { MAIN_LOOP } = await import('../examples/open-world-racing/world-data.mjs');
+    const offset = { x: 0.9, y: 0.3, z: 1.4, radius: 0.34, front: true };
+    const spec = [{ bodyMesh: 0, wheelMeshes: [0, 0, 0, 0], wheelOffsets: [offset, offset, offset, offset] }];
+    for (const [point, lat, turn] of [[40, 4.5, 0], [24, 4.5, Math.PI / 2], [150, -3, 0.8]]) {
+      let id = 0;
+      const scene = { spawn: () => id++, setPosition() {}, setRotationQuat() {} };
+      const p = MAIN_LOOP[point], left = { x: p.x + p.nx * lat, z: p.z + p.nz * lat, yaw: Math.atan2(p.tx, p.tz) + turn };
+      const traffic = new TrafficSystem({ scene }, spec, 28);
+      traffic.step(0);
+      for (const c of traffic.cars) if (Math.hypot(c.x - left.x, c.z - left.z) < 45) c.u = (c.u + 12) % MAIN_LOOP.length;
+      const still = traffic.cars.map(() => 0), passed = new Set(), where = `car at point ${point}, ${lat} m from the centre`;
+      for (let k = 0; k < 90 * 30; k++) {
+        traffic.step(1 / 30, [left]);
+        traffic.cars.forEach((c, i) => {
+          still[i] = Math.abs(c.v) < 0.3 ? still[i] + 1 / 30 : 0;
+          assert.ok(still[i] < 15, `${where}: traffic car ${i} stands for 15 s`);
+          const away = Math.hypot(c.x - left.x, c.z - left.z);
+          assert.ok(away > 1.9, `${where}: traffic car ${i} drives through it`);
+          if (away < 9) passed.add(i);
+          for (let j = 0; j < i; j++) {
+            const o = traffic.cars[j];
+            assert.ok(k < 60 || Math.hypot(c.x - o.x, c.z - o.z) > 1.8, `${where}: traffic cars ${i} and ${j} drive through each other`);
+          }
+        });
+      }
+      assert.ok(passed.size >= 8, `${where}: only ${passed.size} of 28 traffic cars came past`);
+    }
+  }],
 ];

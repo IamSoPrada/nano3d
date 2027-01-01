@@ -107,7 +107,17 @@
 
       <!-- Bottom Row: Controls Hint / Touch Deck (Left) + Speedometer & Nitro Cluster (Right) -->
       <footer class="hud-bottom">
-        <div class="hud-hint-pill" aria-label="Подсказка клавиш">
+        <div class="hud-hint-pill hud-hint-foot" aria-label="Клавиши пешком">
+          <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> ходьба
+          <span class="hud-dot" aria-hidden="true">·</span>
+          <kbd>Shift</kbd> бег
+          <span class="hud-dot" aria-hidden="true">·</span>
+          <kbd>C</kbd> 1 или 3 лицо
+          <span class="hud-dot" aria-hidden="true">·</span>
+          <kbd>F</kbd> машина
+        </div>
+        <div id="usePrompt" class="hud-use-prompt" role="status" hidden><kbd>F</kbd> <span id="useHint"></span></div>
+        <div class="hud-hint-pill hud-hint-drive" aria-label="Подсказка клавиш">
           <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> езда
           <span class="hud-dot" aria-hidden="true">·</span>
           <kbd>Space</kbd> дрифт
@@ -117,6 +127,8 @@
           <kbd>G</kbd> гараж
           <span class="hud-dot" aria-hidden="true">·</span>
           <kbd>H</kbd> сигнал
+          <span class="hud-dot" aria-hidden="true">·</span>
+          <kbd>F</kbd> выйти
           <span class="hud-dot" aria-hidden="true">·</span>
           <kbd>R</kbd> сброс
         </div>
@@ -132,6 +144,7 @@
             </button>
           </div>
           <div class="hud-touch-group">
+            <button type="button" id="btnUse" class="hud-touch-btn" aria-label="Сесть в машину или выйти">Дверь</button>
             <button type="button" class="hud-touch-btn" data-touch="handbrake" aria-label="Дрифт">Дрифт</button>
             <button type="button" class="hud-touch-btn hud-touch-nitro" data-touch="nitro" aria-label="Нитро">N2O</button>
             <button type="button" class="hud-touch-btn" data-touch="brake" aria-label="Тормоз">Стоп</button>

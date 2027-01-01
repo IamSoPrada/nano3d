@@ -479,7 +479,8 @@ export class RacingAudio {
     const rpmSpan = Math.max(1200, p.redlineRpm - p.idleRpm);
     const rpmNorm = clamp((car.rpm - p.idleRpm) / rpmSpan, 0, 1);
     const thr = clamp(car.throttle, 0, 1);
-    const muteScale = this.muted ? 0 : 1;
+    this._enginePower = (this._enginePower ?? 1) + ((car.engineOff ? 0 : 1) - (this._enginePower ?? 1)) * Math.min(1, dt * 5);
+    const muteScale = this.muted ? 0 : this._enginePower;
 
     // Momentary fuel/ignition cut during upshifts + subtle rev-limiter flutter above 98% redline
     const shiftCut = this._shiftCutTimer > 0 ? 0.20 : 1.0;
@@ -708,6 +709,31 @@ export class RacingAudio {
     filt.connect(g);
     g.connect(out);
     src.start(t, Math.random() * 0.5, 0.38);
+  }
+
+  /** One short burst of filtered noise, the base of footsteps and door sounds. */
+  _noiseHit(delay, type, freq, q, vol, dur) {
+    const ctx = this.audio.ctx;
+    if (this.muted || !ctx || !this._noiseBuf || ctx.state !== 'running') return;
+    const t = ctx.currentTime + delay, src = ctx.createBufferSource(), filt = ctx.createBiquadFilter(), g = ctx.createGain();
+    src.buffer = this._noiseBuf;
+    filt.type = type; filt.frequency.value = freq; filt.Q.value = q;
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    src.connect(filt); filt.connect(g); g.connect(this.audio.master);
+    src.start(t, Math.random() * Math.max(0, this._noiseBuf.duration - dur - 0.1)); src.stop(t + dur + 0.02);
+  }
+
+  playFootstep(speed, surface) {
+    const soft = surface === 'offroad' || surface === 'sand', vol = Math.min(0.3, 0.07 + speed * 0.035), vary = 0.88 + Math.random() * 0.24;
+    this._noiseHit(0, 'lowpass', (soft ? 320 : 210) * vary, 0.8, vol * 1.5, 0.09);
+    this._noiseHit(0.012, 'bandpass', (soft ? 900 : 2100) * vary, soft ? 0.6 : 1.1, vol * (soft ? 0.7 : 0.35), soft ? 0.13 : 0.05);
+  }
+
+  playDoor(shut) {
+    this._noiseHit(0, 'bandpass', 2600, 4, 0.22, 0.035);
+    this._noiseHit(shut ? 0.02 : 0.06, 'lowpass', shut ? 170 : 420, 0.9, shut ? 0.8 : 0.16, shut ? 0.2 : 0.1);
   }
 
   playLandingThump(impactVel = 6) {

@@ -29,6 +29,9 @@ export const CAR_PHYSICS_SPECS = {
   bmwm4:     { accel: 38.5, nitroPush: 26.5, maxSpeed: 83.0, nitroMax: 98.5, grip: 1.14, driftSnap: 1.10, redlineRpm: 7600 },
 };
 
+const NO_CONTROLS = {};
+const PARK_BRAKE = 14; // m/s²
+
 const GEAR_RATIOS = [0.18, 0.31, 0.46, 0.63, 0.81, 1.00];
 
 function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -98,6 +101,8 @@ export class PlayerVehicle {
     this.roll = 0;
     this.suspPitch = 0;
     this.suspRoll = 0;
+    this.doorOpen = 0; // 0 = shut, 1 = wide open
+    this.parked = false; // Nobody drives: the car brakes to a stop and stays
     this.suspSquat = 0;
     this.steerAngle = 0;
     this.wheelSpin = 0;
@@ -196,6 +201,13 @@ export class PlayerVehicle {
   }
 
   _substep(dt, ctrl, trafficCars) {
+    if (this.parked) {
+      ctrl = NO_CONTROLS;
+      if (this.grounded) {
+        const v = Math.hypot(this.vx, this.vz), k = v > 0 ? Math.max(0, v - PARK_BRAKE * dt) / v : 0;
+        this.vx *= k; this.vz *= k; this.yawRate *= k;
+      }
+    }
     const gas = ctrl.gas ? 1 : 0;
     const brake = ctrl.brake ? 1 : 0;
     const steerIn = (ctrl.left ? 1 : 0) - (ctrl.right ? 1 : 0);
@@ -411,7 +423,7 @@ export class PlayerVehicle {
       const tc = trafficCars[i];
       const dx = this.x - tc.x, dz = this.z - tc.z;
       const d2 = dx * dx + dz * dz;
-      const minD = 3.15;
+      const minD = this.parked ? 2.2 : 3.15; // Traffic passes a parked car closely, only contact may push it
       if (d2 < minD * minD && d2 > 1e-5) {
         const d = Math.sqrt(d2), nx = dx / d, nz = dz / d;
         this.x = tc.x + nx * minD; this.z = tc.z + nz * minD;
@@ -559,6 +571,9 @@ export class PlayerVehicle {
     }
   }
 
+  /** Angle of the steering wheel in the cabin, radians. As far as both hands can hold it */
+  get handTurn() { return Math.max(-0.5, Math.min(0.5, this.steerAngle * 1.1)); }
+
   syncSceneEntities(scene, carIds) {
     quatFromAxisAngle(this._qYaw, 0, 1, 0, this.yaw);
     quatFromAxisAngle(this._qPitch, 1, 0, 0, this.pitch + this.suspPitch);
@@ -573,6 +588,30 @@ export class PlayerVehicle {
     if (carIds.glass >= 0) {
       scene.setPosition(carIds.glass, this.x, by, this.z);
       scene.setRotationQuat(carIds.glass, q[0], q[1], q[2], q[3]);
+    }
+    if (carIds.dash >= 0) {
+      scene.setPosition(carIds.dash, this.x, by, this.z);
+      scene.setRotationQuat(carIds.dash, q[0], q[1], q[2], q[3]);
+      // The steering wheel is modelled around its own centre and turns in its tilted plane, together with the driver's hands
+      const { wheel, tilt = 0.42 } = carIds.cabin;
+      quatFromAxisAngle(this._qTmp, 0, -Math.sin(tilt), Math.cos(tilt), -this.handTurn);
+      quatMul(this._qWheel, q, this._qTmp);
+      rotateVecByQuat(this._vTmp, wheel, q);
+      scene.setPosition(carIds.steer, this.x + this._vTmp[0], by + this._vTmp[1], this.z + this._vTmp[2]);
+      scene.setRotationQuat(carIds.steer, this._qWheel[0], this._qWheel[1], this._qWheel[2], this._qWheel[3]);
+    }
+    if (carIds.door?.length) {
+      // The door turns around its hinge: place = hinge - turned(hinge), then the pose of the body
+      const { hinge, axis, open } = carIds.cabin;
+      quatFromAxisAngle(this._qTmp, axis[0], axis[1], axis[2], open * this.doorOpen);
+      rotateVecByQuat(this._vTmp, hinge, this._qTmp);
+      for (let k = 0; k < 3; k++) this._vTmp[k] = hinge[k] - this._vTmp[k];
+      rotateVecByQuat(this._vTmp, this._vTmp, q);
+      quatMul(this._qWheel, q, this._qTmp);
+      for (const id of carIds.door) {
+        scene.setPosition(id, this.x + this._vTmp[0], by + this._vTmp[1], this.z + this._vTmp[2]);
+        scene.setRotationQuat(id, this._qWheel[0], this._qWheel[1], this._qWheel[2], this._qWheel[3]);
+      }
     }
 
     // 4 independent articulated wheels (independent vertical suspension travel + steering + rolling spin!)
@@ -617,6 +656,8 @@ export class PlayerVehicle {
   }
 }
 
+const CAR_HW = 0.95, CAR_HL = 2.35; // Half width and half length of a car in traffic
+
 export class TrafficSystem {
   constructor(engine, specs, count = 28) {
     this.scene = engine.scene;
@@ -629,11 +670,11 @@ export class TrafficSystem {
     this._qLocal = new Float32Array(4);
     this._qWheel = new Float32Array(4);
     this._vTmp = new Float32Array(3);
+    this._near = [];
 
     for (let i = 0; i < count; i++) {
       const dir = (i & 1) ? 1 : -1;
       const laneOff = dir > 0 ? 4.5 : -4.5;
-      const sNorm = (i + 0.5) / count;
       const speed = 16.5 + ((i * 37) % 10) * 1.25;
       const spec = specs[i % specs.length];
       const entityId = this.scene.spawn(spec.bodyMesh, { position: [0, 2, 0] });
@@ -642,7 +683,10 @@ export class TrafficSystem {
       this.cars.push({
         entityId, wheelIds, wheelOffsets: spec.wheelOffsets, wheelRadius,
         wheelSpin: (i * 1.17) % (Math.PI * 2),
-        dir, laneOff, sNorm, speed,
+        dir, laneOff, speed, v: speed, // v = speed now, speed = cruising speed
+        u: (i + 0.5) / count * MAIN_LOOP.length, s: 0, // Place on the loop: point index with a fraction, and metres
+        lat: laneOff, goal: laneOff * dir, slope: 0, // Metres from the centre line, wanted place, sideways metres per metre
+        hw: CAR_HW, hl: CAR_HL, margin: 0.7, think: i * 0.007, wait: 0, back: false, steer: 0,
         x: 0, y: 2, z: 0, yaw: 0,
         nearMissCooldown: 0, whooshCooldown: 0,
       });
@@ -650,26 +694,140 @@ export class TrafficSystem {
     this.step(0);
   }
 
-  step(dt) {
-    const pts = MAIN_LOOP, n = pts.length, invLen = 1 / MAIN_LOOP_LENGTH;
-    const sc = this.scene;
+  /** Puts an obstacle ({ x, z, yaw?, vx?, vz? }: a car when it has a yaw, else a person) into road coordinates */
+  _onRoad(o) {
+    const pts = MAIN_LOOP, n = pts.length;
+    let best = 0, d2 = Infinity;
+    for (let i = 0; i < n; i++) {
+      const d = (pts[i].x - o.x) ** 2 + (pts[i].z - o.z) ** 2;
+      if (d < d2) { d2 = d; best = i; }
+    }
+    if (d2 > 400) return null;
+    const p = pts[best], h = Math.hypot(p.tx, p.tz), dx = o.x - p.x, dz = o.z - p.z, isCar = o.yaw != null;
+    const a = isCar ? o.yaw - Math.atan2(p.tx, p.tz) : 0, c = Math.abs(Math.cos(a)), q = Math.abs(Math.sin(a));
+    return {
+      s: p.s + (dx * p.tx + dz * p.tz) / h, lat: dx * p.nx + dz * p.nz, dir: 1,
+      v: ((o.vx || 0) * p.tx + (o.vz || 0) * p.tz) / h, guest: true, margin: isCar ? 0.8 : 1.1, pass: isCar ? 9 : 6,
+      hw: isCar ? q * CAR_HL + c * CAR_HW : 0.35, hl: isCar ? c * CAR_HL + q * CAR_HW : 0.35,
+    };
+  }
+
+  /**
+   * Chooses the place across the road (`goal`) and the speed of one car. Sideways values are measured from the
+   * centre line toward the car's own side, so its lane is at +4.5 and oncoming cars are at -4.5.
+   */
+  _plan(c, items, dt) {
+    const L = MAIN_LOOP_LENGTH, near = this._near, me = c.lat * c.dir, lane = c.laneOff * c.dir;
+    let n = 0;
+    for (const q of items) {
+      if (q === c) continue;
+      let d = (q.s - c.s) * c.dir;
+      d -= Math.round(d / L) * L;
+      const v = q.v * q.dir * c.dir;
+      if (d > 30 + c.v * 3.2 || d < -60 || (q.guest && v < -3)) continue; // The player racing at a car is the player's risk
+      const e = near[n] || (near[n] = {});
+      n++;
+      e.d = d; e.v = v; e.x = q.lat * c.dir; e.to = q.guest ? e.x : q.goal * q.dir * c.dir; e.w = q.hw + CAR_HW + q.margin; e.l = q.hl + CAR_HL; e.slack = q.margin * 0.55; e.pass = q.pass;
+      e.held = !q.guest && q.dir === c.dir && d > 0 && q.v < q.speed * 0.5 && Math.abs(me - e.x) < e.w - 0.3; // Waits for something ahead: nobody jumps the queue
+      e.back = e.held && q.back;
+      // Waits far enough from a standing obstacle to drive around it in one arc later
+      const way = Math.min(e.x - e.w < -3 ? 9 : me - e.x + e.w, e.x + e.w > 7.4 ? 9 : e.x + e.w - me) - e.slack;
+      e.room = Math.abs(v) < 0.5 && q.guest ? 4 + 2 * Math.max(0, way) : 3.5;
+    }
+
+    const aside = (e, x) => { // Metres still to go sideways on the way to `x` before `e` is clear. Aims for the full margin, drives on with half of it
+      const side = x < e.x ? -1 : 1;
+      return e.w - e.slack - side * (me - e.x) - 0.7 * Math.max(0, side * c.slope) * Math.max(0, e.d - e.l);
+    };
+    const free = (x) => { // Speed the road allows on the way to `x`
+      let v = c.speed;
+      for (let i = 0; i < n; i++) {
+        const e = near[i], gap = e.d - e.l;
+        if (e.d < 0) continue;
+        if (Math.abs(x - e.x) < e.w - 0.05 || (e.held && gap > 0)) {
+          const g = gap - e.room;
+          v = Math.min(v, e.v < -0.5 ? Math.sqrt(10 * Math.max(0, g / 2 - 5)) : g > 0 ? Math.sqrt(e.v * e.v + 10 * g) : Math.max(0, e.v + g * 0.5));
+        } else {
+          const left = aside(e, x);
+          if (left > 0.05) v = Math.min(v, Math.max(0, e.v + Math.max(0, gap - 0.4) * 0.85 / Math.sqrt(left)));
+        }
+      }
+      return v;
+    };
+    c.think -= dt;
+    if (c.think <= 0) {
+      c.think = 0.2;
+      const shut = (x) => { // Somebody is beside the car on the way to `x`, or comes up fast from behind
+        for (let i = 0; i < n; i++) {
+          const e = near[i], gap = Math.abs(e.d) - e.l, side = me < e.x ? -1 : 1, room = Math.min(side * (x - e.x), side * (x - e.to)) - e.w + 0.1;
+          if (room >= 0 || Math.abs(x - me) < 0.3) continue;
+          if (gap < 1.2 && Math.abs(me - e.x) > e.w * 0.6) return true;
+          const closing = e.d < 0 ? e.v - c.v : c.v - e.v;
+          if (Math.abs(me - e.x) > e.w - 0.3 && e.v > -0.5 && gap < 2 + Math.max(0, closing) * (e.d < 0 ? 1.8 : 0.6)) return true;
+        }
+        return false;
+      };
+      let best = -Infinity, goal = c.goal;
+      const offer = (x) => {
+        if (x < -3 || x > 7.4) return;
+        const v = free(x), score = v + 8 * Math.min(1, v) - 0.5 * Math.abs(x - lane) - 0.25 * Math.abs(x - c.goal) - (shut(x) ? 1000 : 0);
+        if (score > best) { best = score; goal = x; }
+      };
+      offer(lane); offer(c.goal);
+      for (let i = 0; i < n; i++) if (near[i].d > -near[i].l && !near[i].held) { offer(near[i].x - near[i].w); offer(near[i].x + near[i].w); }
+      c.goal = best > -500 ? goal : me;
+    }
+
+    let limit = free(c.goal), tight = false, give = false, shutBehind = false;
+    for (let i = 0; i < n; i++) {
+      const e = near[i], off = Math.abs(me - e.x), gap = e.d - e.l;
+      if (e.pass && Math.abs(e.d) < e.l + 14 && off < e.w + 1.5) limit = Math.min(limit, Math.max(e.pass, e.v + 6));
+      if (e.d < 0) { if (-gap - 2 * e.l < 1.5 && off < e.w) shutBehind = true; continue; }
+      if (e.held) { if (e.back && gap < 5 && off < e.w) tight = give = true; continue; } // The car ahead needs room to back up
+      const left = aside(e, c.goal);
+      if (Math.abs(e.v) < 0.5 && left > 0.05 && gap < Math.max(1, 2 * Math.sqrt(left / 0.17) - 1) + (c.back ? 2 : 0)) tight = true;
+    }
+    // Stands too close to steer out: wait a moment, then back up until there is room for the turn
+    c.wait = tight && Math.abs(c.v) < 0.3 && limit < 0.6 ? c.wait + dt : 0;
+    if (c.wait > 1.2 || give) c.back = true;
+    if (!tight) c.back = false;
+    if (c.back) limit = shutBehind ? 0 : -1.6;
+    c.v += clamp(limit - c.v, -16 * dt, 3.5 * dt);
+  }
+
+  step(dt, obstacles = []) {
+    const pts = MAIN_LOOP, n = pts.length, sc = this.scene;
+    if (dt > 0) {
+      const items = [...this.cars];
+      for (const o of obstacles) { const q = this._onRoad(o); if (q) items.push(q); }
+      for (const c of this.cars) this._plan(c, items, dt);
+    }
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
       if (c.nearMissCooldown > 0) c.nearMissCooldown -= dt;
       if (c.whooshCooldown > 0) c.whooshCooldown -= dt;
-      c.sNorm = (c.sNorm + c.dir * c.speed * invLen * dt + 1) % 1;
-      c.wheelSpin += (c.speed / c.wheelRadius) * dt;
+      const from = pts[Math.floor(c.u) % n], to = pts[(Math.floor(c.u) + 1) % n];
+      const span = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
+      c.u = (c.u + c.dir * c.v * dt / span + n) % n;
+      c.wheelSpin += (c.v / c.wheelRadius) * dt;
 
-      const fIdx = c.sNorm * n;
-      const i0 = Math.floor(fIdx) % n, i1 = (i0 + 1) % n, t = fIdx - Math.floor(fIdx);
+      // Steer toward the wanted place: the wheels turn a real car along an arc, it never slides sideways
+      const way = Math.abs(c.v) * dt, bend = Math.min(0.17, 3 / (c.v * c.v + 0.01)), gone = c.goal - c.lat * c.dir;
+      const want = c.v < 0 ? 0 : clamp(Math.sign(gone) * Math.min(Math.sqrt(1.5 * bend * Math.abs(gone)), Math.abs(gone) * 0.5), -0.5, 0.5);
+      const turn = clamp(want - c.slope, -bend * way, bend * way);
+      c.slope += turn;
+      c.lat += c.slope * c.v * dt * c.dir;
+
+      const i0 = Math.floor(c.u) % n, i1 = (i0 + 1) % n, t = c.u - Math.floor(c.u);
       const a = pts[i0], b = pts[i1];
+      c.s = a.s + ((i1 ? b.s : MAIN_LOOP_LENGTH) - a.s) * t;
       const cx = a.x + (b.x - a.x) * t, cy = a.y + (b.y - a.y) * t, cz = a.z + (b.z - a.z) * t;
       const nx = a.nx + (b.nx - a.nx) * t, nz = a.nz + (b.nz - a.nz) * t;
       const tx = (a.tx + (b.tx - a.tx) * t) * c.dir, ty = (a.ty + (b.ty - a.ty) * t) * c.dir, tz = (a.tz + (b.tz - a.tz) * t) * c.dir;
       const curv = (a.curv + (b.curv - a.curv) * t) * c.dir;
 
-      c.x = cx + nx * c.laneOff; c.y = cy + roadCrown(c.laneOff, MAIN_HALF_WIDTH); c.z = cz + nz * c.laneOff;
-      c.yaw = Math.atan2(tx, tz);
+      c.x = cx + nx * c.lat; c.y = cy + roadCrown(c.lat, MAIN_HALF_WIDTH); c.z = cz + nz * c.lat;
+      c.yaw = Math.atan2(tx + nx * c.slope * c.dir, tz + nz * c.slope * c.dir);
       const pitch = -Math.asin(clamp(ty, -0.45, 0.45));
 
       quatFromAxisAngle(this._qYaw, 0, 1, 0, c.yaw);
@@ -680,7 +838,7 @@ export class TrafficSystem {
       sc.setRotationQuat(c.entityId, this._qBody[0], this._qBody[1], this._qBody[2], this._qBody[3]);
 
       // Independently spin all 4 NPC wheels + subtly steer front wheels into highway curves!
-      const steer = clamp(-curv * 2.1, -0.32, 0.32);
+      c.steer += (clamp(-curv * 2.1 - (way > 1e-4 ? turn / way : 0) * 2.7, -0.5, 0.5) - c.steer) * Math.min(1, way * 1.5);
       quatFromAxisAngle(this._qSpin, 1, 0, 0, c.wheelSpin);
       for (let w = 0; w < 4; w++) {
         const wo = c.wheelOffsets[w];
@@ -689,7 +847,7 @@ export class TrafficSystem {
         sc.setPosition(c.wheelIds[w], c.x + this._vTmp[0], c.y + this._vTmp[1], c.z + this._vTmp[2]);
 
         if (wo.front) {
-          quatFromAxisAngle(this._qSteer, 0, 1, 0, steer);
+          quatFromAxisAngle(this._qSteer, 0, 1, 0, c.steer);
           quatMul(this._qLocal, this._qSteer, this._qSpin);
           quatMul(this._qWheel, this._qBody, this._qLocal);
         } else {

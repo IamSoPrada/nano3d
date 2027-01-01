@@ -36,6 +36,8 @@ import {
   getWorldSurface, generateWorldPlacement,
 } from './world-data.mjs';
 import { PlayerVehicle, TrafficSystem } from './vehicle.js';
+import { CABINS } from './cabins.mjs';
+import { Character } from './character.js';
 import { RacingAudio } from './audio-engine.js';
 import { SkyAtmospherePlugin, SKY_PRESETS, getSkyShaderWGSL } from './sky-atmosphere.js';
 import { TerrainRoadPlugin } from './terrain-road.js';
@@ -125,6 +127,7 @@ const CAMERA_MODES = [
   { id: 'hood',  label: 'Капот' },
   { id: 'orbit', label: 'Орбита' },
   { id: 'cine',  label: 'Кино' },
+  { id: 'cockpit', label: 'Из салона' },
 ];
 
 const DENSITY_OPTIONS = { standard: 'standard', high: 'high', ultra: 'ultra' };
@@ -349,7 +352,7 @@ async function main() {
     maxBones: 256,
     maxClustersPerFrame: 262144,
     texSize: 512,
-    maxTexLayers: 160, // Room for 31 Poly Haven terrain/road maps + 39 city/nature + 15 traffic + 19 supercars!
+    maxTexLayers: 192, // Room for 31 Poly Haven terrain/road maps + 39 city/nature + 15 traffic + 19 supercars + driver and BMW dashboard
     enableInput: false,
     lodErrorPx: 2.3,
     camera: { fov: 60, near: 0.2, far: 1650, mode: 'fps' },
@@ -471,7 +474,7 @@ async function main() {
 
   // 2. Load Photoreal Poly Haven World + CAD Buildings + Botanical Trees + Watertight Cliffs/Palms/Props + 4 Studio Garage Cars + Spinning-Wheel Traffic!
   loadingSub.textContent = 'Загрузка мира (Poly Haven PBR) + 4 студийных суперкара (Ferrari / Aventador / Porsche 911 / BMW M4) + трафик…';
-  const [asset, archAsset, urbanAsset, treesAsset, propsAsset, ferrariAsset, aventadorAsset, porscheAsset, bmwm4Asset, fleetAsset, roadsideAsset, carsMeta] = await Promise.all([
+  const [asset, archAsset, urbanAsset, treesAsset, propsAsset, ferrariAsset, aventadorAsset, porscheAsset, bmwm4Asset, fleetAsset, roadsideAsset, driverAsset, dashAsset, carsMeta, driverMeta] = await Promise.all([
     engine.loadAsset('./assets/horizon_world.n3d'),
     engine.loadAsset('./assets/arch_buildings.n3d'),
     engine.loadAsset('./assets/urban_props.n3d'),
@@ -483,7 +486,10 @@ async function main() {
     engine.loadAsset('./assets/bmw_m4.n3d'),
     engine.loadAsset('./assets/traffic_fleet.n3d'),
     engine.loadAsset('./assets/roadside.n3d'),
+    engine.loadAsset('./assets/driver.n3d'),
+    engine.loadAsset('./assets/bmw_dashboard.n3d'),
     fetch('./assets/cars-meta.json').then((r) => r.json()),
+    fetch('./assets/driver-meta.json').then((r) => r.json()),
   ]);
   const M = asset.meshByName;
   const B = archAsset.meshByName;
@@ -492,7 +498,7 @@ async function main() {
   const P = propsAsset.meshByName;
   const R = roadsideAsset.meshByName;
   const totalAssetsBytes = asset.byteLength + archAsset.byteLength + urbanAsset.byteLength + treesAsset.byteLength + propsAsset.byteLength
-    + ferrariAsset.byteLength + aventadorAsset.byteLength + porscheAsset.byteLength + bmwm4Asset.byteLength + fleetAsset.byteLength + roadsideAsset.byteLength;
+    + ferrariAsset.byteLength + aventadorAsset.byteLength + porscheAsset.byteLength + bmwm4Asset.byteLength + fleetAsset.byteLength + roadsideAsset.byteLength + driverAsset.byteLength + dashAsset.byteLength;
 
   // Normalize foliage palette before baking 8x8 Hemi-Octahedral GPU Impostors so 3D crowns and impostors match 1:1
   applyNaturalFoliageTint(engine.renderer);
@@ -535,9 +541,16 @@ async function main() {
     // Brake calipers steer with the wheel but do not spin, so they are entities of their own (only some cars have them)
     calipers: ['fl', 'fr', 'rl', 'rr'].map((k) => meshMap[`${prefix}_caliper_${k}`]).filter((id) => id !== undefined)
       .map((id) => engine.spawn(id, { position: [0, 3, 270], visible: false, castShadow: false, noMotionBlur: true })),
+    // The driver's door: the panel and, on closed cars, its window
+    door: ['door', 'door_glass'].map((k) => meshMap[`${prefix}_${k}`]).filter((id) => id !== undefined)
+      .map((id, i) => engine.spawn(id, { position: [0, 3, 270], visible: false, castShadow: i === 0, noMotionBlur: true })),
+    // Dashboard and steering wheel for a car whose model came without them
+    ...Object.fromEntries(['dash', 'steer'].map((k) => [k, meshMap[`${prefix}_${k}`] === undefined ? -1
+      : engine.spawn(meshMap[`${prefix}_${k}`], { position: [0, 3, 270], visible: false, castShadow: false, noMotionBlur: true })])),
+    cabin: CABINS[prefix],
     wheelSpec,
   });
-  const rigEntityIds = (rig) => [rig.body, ...(rig.glass >= 0 ? [rig.glass] : []), ...rig.wheels, ...rig.calipers];
+  const rigEntityIds = (rig) => [rig.body, ...(rig.glass >= 0 ? [rig.glass] : []), ...rig.wheels, ...rig.calipers, ...rig.door, ...(rig.dash >= 0 ? [rig.dash, rig.steer] : [])];
 
   const ferrariMeta   = carsMeta.cars.find((c) => c.id === 'ferrari');
   const aventadorMeta = carsMeta.cars.find((c) => c.id === 'aventador');
@@ -571,7 +584,7 @@ async function main() {
       name: 'BMW M4 Competition',
       short: 'BMW M4',
       info: `${(bmwm4Meta.triangles / 1000).toFixed(0)}k полигонов · 3.0L S58 Bi-Turbo I6 · M-Burble`,
-      rig: spawnGarageRig(bmwm4Asset.meshByName, 'bmwm4', bmwm4Meta.wheels),
+      rig: spawnGarageRig({ ...bmwm4Asset.meshByName, ...dashAsset.meshByName }, 'bmwm4', bmwm4Meta.wheels),
     },
   ];
   let garageIdx = 0;
@@ -603,6 +616,7 @@ async function main() {
   let dynamicPropIds = [];
   let worldColliders = [], worldRails = [], worldRailEnds = [];
   let buildingVolumes = [];
+  let walkSolids = { circles: [], boxes: [], rails: [] }; // What stops a person on foot
   let neonArchLightIndices = [];
   let streetLampLightIndices = [];
   let currentDensity = 'high';
@@ -628,6 +642,7 @@ async function main() {
 
     const pl = generateWorldPlacement(density);
     awningCloth.setBuildingInstances(pl.buildings);
+    walkSolids = { circles: [], boxes: [], rails: pl.guardrails };
     for (const b of pl.buildings) {
       const mId = B[b.kind];
       dynamicPropIds.push(engine.spawn(mId, {
@@ -641,6 +656,8 @@ async function main() {
           sx: b.sx, sy: b.sy, sz: b.sz,
           min: mInfo.bboxMin, max: mInfo.bboxMax,
         });
+        const lo = mInfo.bboxMin, hi = mInfo.bboxMax;
+        walkSolids.boxes.push({ x: b.x, z: b.z, yaw: b.yaw, x0: lo[0] * b.sx, x1: hi[0] * b.sx, z0: lo[2] * b.sz, z1: hi[2] * b.sz, top: b.y + hi[1] * b.sy });
       }
     }
     for (const a of pl.arches) {
@@ -705,6 +722,27 @@ async function main() {
       worldColliders.push({ x: cl.x, z: cl.z, radius: cl.radius });
     }
 
+    // Footprints of the props at walking height, measured on the models
+    const solidBox = (o, x0, x1, z0, z1, h) => walkSolids.boxes.push({ x: o.x, z: o.z, yaw: o.yaw, x0, x1, z0, z1, top: o.y + h });
+    const solidPole = (o, radius) => walkSolids.circles.push({ x: o.x, z: o.z, radius });
+    for (const a of pl.arches) { solidBox(a, -11.93, -9, -0.83, 0.83, 10); solidBox(a, 9, 11.93, -0.83, 0.83, 10); }
+    for (const b of pl.bridgePylons) { solidBox(b, -12.77, -9, -2, 2, 45); solidBox(b, 9, 12.77, -2, 2, 45); }
+    for (const b of pl.billboards) solidBox(b, -0.75, 0.75, -0.75, 0.75, 12);
+    for (const c of pl.chevrons) solidBox(c, -0.74, 0.74, -0.04, 0.04, 2.4);
+    for (const t of pl.trafficLights) solidPole(t, 0.33);
+    for (const l of pl.lamps) solidPole(l, 0.25);
+    for (const t of pl.spruces) solidPole(t, 0.3 * t.sc);
+    for (const t of pl.oaks) solidPole(t, 0.4 * t.sc);
+    for (const t of pl.palms) solidPole(t, 0.35 * t.sc);
+    for (const r of [...pl.boulders, ...pl.cliffs]) solidPole(r, r.radius);
+    const PROP_HALF = { urban_planter: [0.8, 0.46], urban_bench: [0.81, 0.35], urban_trash: [0.34, 0.29], urban_utility: [0.32, 0.27], urban_barrier: [1.05, 0.43] };
+    for (const u of pl.urbanProps ?? []) {
+      const half = PROP_HALF[u.kind];
+      if (half) solidBox(u, -half[0] * u.sc, half[0] * u.sc, -half[1] * u.sc, half[1] * u.sc, 1.3);
+      else if (u.kind === 'urban_lamp' || u.kind === 'urban_hydrant') solidPole(u, 0.14);
+    }
+    if (character) character.solids = walkSolids;
+
     if (neonArchLightIndices.length === 0) {
       pl.arches.forEach((a) => {
         // Warm overhead highway sign-wash floodlight illumination (replaces arcade pink/cyan glow!)
@@ -733,6 +771,7 @@ async function main() {
     if (car) Object.assign(car, { colliders: worldColliders, rails: worldRails, railEnds: worldRailEnds });
   }
 
+  let character = null;
   const car = new PlayerVehicle([]);
   populateWorldProps(currentDensity);
   Object.assign(car, { colliders: worldColliders, rails: worldRails, railEnds: worldRailEnds });
@@ -752,6 +791,21 @@ async function main() {
     if (announce) showBanner(entry.name, entry.info, 2.1);
   }
   selectGarageCar(0, false);
+
+  character = new Character({
+    engine, asset: driverAsset, meta: driverMeta, car,
+    ground: getWorldSurface,
+    cabin: () => carIds.cabin,
+    onEvent: (type, p) => {
+      if (type === 'step') racingAudio.playFootstep(p.speed, p.surface);
+      else if (type === 'doorOpen' || type === 'doorShut') racingAudio.playDoor(type === 'doorShut');
+      else if (type === 'blocked') showBanner('Дверь не открыть', 'С водительской стороны мало места', 1.6);
+      else if (type === 'seated') { car.parked = false; chaseCam.reset(); taaPlugin.resetHistory(); }
+      else if (type === 'left') { character.camYaw = character.yaw; taaPlugin.resetHistory(); }
+    },
+  });
+  character.solids = walkSolids;
+  character.traffic = traffic.cars;
 
   // Under-chassis soft contact shadow + zero-GC tyre marks, lit smoke, wet spray, twin exhaust flames & sparks
   const carOcclusion = await engine.use(new CarOcclusionPlugin(car, traffic));
@@ -797,10 +851,11 @@ async function main() {
     probes: loopProbes,
     skyShaderWGSL: getSkyShaderWGSL(),
     skySource: skyPlugin,
-    getAnchor: () => [car.x, car.y + 0.8, car.z],
-    getDynamicEntityIds: collectVehicleIds,
+    getAnchor: () => { const o = character.onFoot ? character : car; return [o.x, o.y + 0.8, o.z]; },
+    getDynamicEntityIds: () => [...collectVehicleIds(), character.id],
     restoreAfterBake: () => {
       for (let i = 0; i < garageCars.length; i++) setRigVisible(garageCars[i].rig, i === garageIdx);
+      character.setVisible(true);
     },
     skipDuringBake: [taaPlugin, postfx, ssrPlugin, giPlugin, carOcclusion, roadFx, wheelBlur, dof],
     spotShadowsMode: 'ultra',
@@ -924,6 +979,27 @@ async function main() {
     engine.renderer._lightsDirty = true;
   }
 
+  let wantsOut = false; // F was pressed while driving: brake first, then get out
+  const sitInCar = () => { wantsOut = false; if (!character.inCar) character.sitNow(); };
+  function useCar() {
+    titleIntro.cancel();
+    if (character.inCar) { wantsOut = !wantsOut; car.parked = wantsOut; } else character.interact();
+  }
+  function nextCamera() {
+    titleIntro.cancel();
+    taaPlugin.resetHistory();
+    if (!character.inCar) {
+      character.firstPerson = !character.firstPerson;
+      showBanner(character.firstPerson ? 'От первого лица' : 'От третьего лица', '', 1.1);
+      return;
+    }
+    camIdx = (camIdx + 1) % CAMERA_MODES.length;
+    orbitYawOff = 0;
+    if (CAMERA_MODES[camIdx].id === 'cine') cineDirector.resetSequence();
+    $('btnCamLabel').textContent = CAMERA_MODES[camIdx].label;
+    showBanner(`Камера: ${CAMERA_MODES[camIdx].label}`, camIdx === 2 ? 'ЛКМ орбита · Колесо зум' : '', 1.3);
+  }
+
   function toggleRace(forceStart = false) {
     if (raceState.active && !forceStart) {
       raceState.active = false;
@@ -937,6 +1013,7 @@ async function main() {
     }
     const sp = MAIN_LOOP[0];
     titleIntro.cancel();
+    sitInCar();
     chaseCam.reset();
     roadFx.clear();
     car.x = sp.x; car.y = sp.y + 0.14; car.z = sp.z;
@@ -979,7 +1056,7 @@ async function main() {
   let mutedBeforePhoto = false;
   const photo = createPhotoMode({
     engine, dof,
-    getCar: () => car,
+    getCar: () => (character.onFoot ? character : car),
     groundY: (x, z) => getWorldSurface(x, z).y,
     onToggle: (on) => {
       if (on) {
@@ -1016,13 +1093,9 @@ async function main() {
     }
     if (photo.on) return;
     if (e.code === 'KeyC') {
-      titleIntro.cancel();
-      camIdx = (camIdx + 1) % CAMERA_MODES.length;
-      orbitYawOff = 0;
-      if (CAMERA_MODES[camIdx].id === 'cine') cineDirector.resetSequence();
-      taaPlugin.resetHistory();
-      $('btnCamLabel').textContent = CAMERA_MODES[camIdx].label;
-      showBanner(`Камера: ${CAMERA_MODES[camIdx].label}`, camIdx === 2 ? 'ЛКМ орбита · Колесо зум' : '', 1.3);
+      nextCamera();
+    } else if (e.code === 'KeyF') {
+      useCar();
     } else if (e.code === 'KeyT') {
       applyTimePreset(timeIdx + 1);
       showBanner(`Время суток: ${TIME_PRESETS[timeIdx].label}`, '', 1.3);
@@ -1032,12 +1105,14 @@ async function main() {
       titleIntro.cancel();
       chaseCam.reset();
       roadFx.clear();
+      sitInCar();
+      car.parked = false;
       car.resetToRoad();
       showBanner('СБРОС НА ДОРОГУ', '', 1.1);
     } else if (e.code === 'KeyG') {
-      selectGarageCar(garageIdx + 1, true);
+      if (character.inCar) selectGarageCar(garageIdx + 1, true);
     } else if (e.code === 'KeyH') {
-      racingAudio.playHorn();
+      if (character.inCar) racingAudio.playHorn();
     } else if (e.code === 'KeyM') {
       racingAudio.setMuted(!racingAudio.muted);
       $('btnMute').setAttribute('aria-pressed', String(racingAudio.muted));
@@ -1051,10 +1126,14 @@ async function main() {
     onFirstInteraction();
     dragging = true; lastPtrX = e.clientX; lastPtrY = e.clientY;
     canvas.setPointerCapture?.(e.pointerId);
+    // On foot the mouse looks around without holding a button
+    if (character.onFoot && !photo.on && e.pointerType === 'mouse') canvas.requestPointerLock?.()?.catch?.(() => {});
   });
   canvas.addEventListener('pointermove', (e) => {
+    if (document.pointerLockElement === canvas) { if (!photo.on) character.look(e.movementX, e.movementY); return; }
     if (!dragging) return;
     if (photo.on) photo.drag(e.clientX - lastPtrX, e.clientY - lastPtrY);
+    else if (!character.inCar) character.look(e.clientX - lastPtrX, e.clientY - lastPtrY);
     else {
       orbitYawOff -= (e.clientX - lastPtrX) * 0.007;
       orbitPitch = clamp(orbitPitch + (e.clientY - lastPtrY) * 0.005, 0.06, 1.15);
@@ -1079,16 +1158,12 @@ async function main() {
   });
 
   $('btnRace').addEventListener('click', () => { onFirstInteraction(); toggleRace(false); });
-  $('btnGarage').addEventListener('click', () => { onFirstInteraction(); selectGarageCar(garageIdx + 1, true); });
+  $('btnGarage').addEventListener('click', () => { onFirstInteraction(); if (character.inCar) selectGarageCar(garageIdx + 1, true); });
   $('btnTime').addEventListener('click', () => { onFirstInteraction(); applyTimePreset(timeIdx + 1); });
   $('btnCam').addEventListener('click', () => {
-    titleIntro.cancel();
-    camIdx = (camIdx + 1) % CAMERA_MODES.length;
-    orbitYawOff = 0;
-    if (CAMERA_MODES[camIdx].id === 'cine') cineDirector.resetSequence();
-    taaPlugin.resetHistory();
-    $('btnCamLabel').textContent = CAMERA_MODES[camIdx].label;
+    nextCamera();
   });
+  $('btnUse').addEventListener('click', () => { onFirstInteraction(); useCar(); });
   $('btnMute').addEventListener('click', () => {
     onFirstInteraction();
     racingAudio.setMuted(!racingAudio.muted);
@@ -1210,6 +1285,7 @@ async function main() {
   syncSizes();
 
   const minimap = new MinimapRenderer($('minimapCanvas'));
+  const elUseHint = $('useHint');
   const elSpeed = $('hudSpeed'), elGear = $('hudGear');
   const elRpmFill = $('hudRpmFill'), elNitroFill = $('hudNitroFill'), elNitroVal = $('hudNitroVal');
   const elDistrict = $('hudDistrict'), elScore = $('hudScore');
@@ -1238,11 +1314,24 @@ async function main() {
       titleIntro.go();
     }
 
-    traffic.step(dt);
+    traffic.step(dt, character.onFoot ? [car, { x: character.x, z: character.z }] : [car]);
     weather.step(dt);
     syncWeatherToPlugins();
     car.step(dt, ctrl, traffic.cars);
+    if (wantsOut && character.inCar && car.grounded && car.speedMs < 0.3) {
+      wantsOut = false;
+      if (!character.interact()) car.parked = false;
+    }
+    if (!character.inCar) car.parked = true;
+    car.engineOff = !character.inCar;
     car.syncSceneEntities(engine.scene, carIds);
+    character.cockpit = CAMERA_MODES[camIdx].id === 'cockpit';
+    if (character.inCar && character.cockpit) {
+      if (!dragging) orbitYawOff *= Math.exp(-dt * 3);
+      character.camYaw = car.yaw + orbitYawOff; character.camPitch = 0.07 + car.pitch;
+    }
+    character.update(dt, { up: ctrl.gas, down: ctrl.brake, left: ctrl.left, right: ctrl.right, run: ctrl.nitro });
+    if (!character.onFoot && document.pointerLockElement === canvas) document.exitPointerLock();
     roadFx.step(dt);
     grassField.setCarState(car.x, car.y, car.z, car.vx, car.vz);
     awningCloth.setCarAndEnvironment(car.x, car.y, car.z, Math.hypot(car.vx, car.vz), 1.0 + weather.wetness * 0.45, timeIdx);
@@ -1364,7 +1453,11 @@ async function main() {
     const modeId = CAMERA_MODES[camIdx].id;
     const speedRatio = clamp(car.speedKmh / 335, 0, 1);
 
-    if (modeId === 'chase') {
+    if (!character.inCar) {
+      if (!character.firstPerson) character.thirdPersonCamera(dt);
+    } else if (modeId === 'cockpit') {
+      // The character places this camera at the driver's eyes after the animation step
+    } else if (modeId === 'chase') {
       if (!dragging && Math.abs(car.forwardSpeed) > 4) orbitYawOff *= Math.exp(-dt * 3.8);
       chaseCam.update(dt, car, engine, getWorldSurface, orbitYawOff);
     } else if (modeId === 'hood') {
@@ -1419,7 +1512,11 @@ async function main() {
       elRaceCp.textContent = `${raceState.cpIndex + 1} / ${RACE_CHECKPOINTS.length}`;
     }
 
-    minimap.draw(car, traffic.cars, raceState);
+    if (character.onFoot) minimap.draw({ x: character.x, z: character.z, yaw: character.camYaw }, [...traffic.cars, car], raceState);
+    else minimap.draw(car, traffic.cars, raceState);
+    document.body.dataset.onfoot = String(!character.inCar);
+    const hint = character.canEnter() ? 'Сесть в машину' : '';
+    if (elUseHint.textContent !== hint) { elUseHint.textContent = hint; $('usePrompt').hidden = !hint; }
 
     hudAccum += dt;
     if (hudAccum >= 0.2) {
@@ -1593,7 +1690,7 @@ async function main() {
 
   // Expose public telemetry & automation handle AFTER warmup and engine.start() so E.stop() in test harnesses stays stopped
   window.__NANO_HORIZON__ = {
-    engine, car, traffic, raceState, weather, terrainRoad, grassField, awningCloth, skyPlugin, oceanWater, ssrPlugin, volumetrics, giPlugin, taaPlugin, postfx, qualityPlugin, impostors, particles, carOcclusion, roadFx, wheelBlur, dof, photo, roadProbes, environmentPlugin, materialDirector, chaseCam, titleIntro, cineDirector, inspector, compressor, garageCars, racingAudio,
+    engine, car, character, traffic, raceState, weather, terrainRoad, grassField, awningCloth, skyPlugin, oceanWater, ssrPlugin, volumetrics, giPlugin, taaPlugin, postfx, qualityPlugin, impostors, particles, carOcclusion, roadFx, wheelBlur, dof, photo, roadProbes, environmentPlugin, materialDirector, chaseCam, titleIntro, cineDirector, inspector, compressor, garageCars, racingAudio,
     spawnCalibrationSpheres,
     clearCalibrationSpheres,
     bakeDowntownLightGrid: (opts = {}) => environmentPlugin.bakeLightGrid({

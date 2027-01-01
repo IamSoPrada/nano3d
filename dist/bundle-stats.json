@@ -3,16 +3,16 @@
   "minified_kb": 80.43,
   "gzip_bytes": 31744,
   "gzip_kb": 31,
-  "brotli_bytes": 28006,
-  "brotli_kb": 27.35,
+  "brotli_bytes": 27997,
+  "brotli_kb": 27.34,
   "wasm_bytes": 0,
   "modern_pack": {
     "minified_bytes": 280772,
     "minified_kb": 274.19,
-    "gzip_bytes": 93948,
-    "gzip_kb": 91.75,
-    "brotli_bytes": 77204,
-    "brotli_kb": 75.39
+    "gzip_bytes": 93946,
+    "gzip_kb": 91.74,
+    "brotli_bytes": 77255,
+    "brotli_kb": 75.44
   },
   "inspector_devtools": {
     "minified_bytes": 18917,
@@ -29,7 +29,7 @@
     },
     "transparent": {
       "gzip_kb": 4.01,
-      "brotli_kb": 3.7
+      "brotli_kb": 3.69
     },
     "particles": {
       "gzip_kb": 3.67,
@@ -81,7 +81,7 @@
     },
     "environment": {
       "gzip_kb": 11.56,
-      "brotli_kb": 10.32
+      "brotli_kb": 10.35
     },
     "inspector": {
       "gzip_kb": 6.57,

@@ -538,12 +538,12 @@ export class RoadFxPlugin {
         for (let i = 0; i < tCars.length; i++) {
           const t = tCars[i];
           const dx = t.x - c.x, dz = t.z - c.z;
-          if (dx * dx + dz * dz > 70 * 70 || !(t.speed > 6)) continue;
-          const k = Math.min(0.8, t.speed / 40) * wet;
+          if (dx * dx + dz * dz > 70 * 70 || !(t.v > 6)) continue;
+          const k = Math.min(0.8, t.v / 40) * wet;
           t._sp = (t._sp || 0) + trafficSprayRate * k * dt;
           while (t._sp >= 1) {
             t._sp -= 1;
-            this._emitSpray(t.x, t.y, t.z, Math.sin(t.yaw) * t.speed, Math.cos(t.yaw) * t.speed, t.yaw, k);
+            this._emitSpray(t.x, t.y, t.z, Math.sin(t.yaw) * t.v, Math.cos(t.yaw) * t.v, t.yaw, k);
           }
         }
       }
