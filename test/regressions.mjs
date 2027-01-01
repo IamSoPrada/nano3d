@@ -1146,4 +1146,29 @@ export const regressions = [
       globalThis.getComputedStyle = origGcs;
     }
   }],
+  ['racing: the car cannot drive through a guardrail', async () => {
+    const { PlayerVehicle } = await import('../examples/open-world-racing/vehicle.js');
+    const { generateWorldPlacement, getWorldSurface } = await import('../examples/open-world-racing/world-data.mjs');
+    const { guardrails, railEnds } = generateWorldPlacement('low');
+    assert.ok(guardrails.length > 100, `expected guardrails in the world, got ${guardrails.length}`);
+    const crash = (rail, side, kmh, deg, rails) => {
+      const a = (deg * Math.PI) / 180, v = kmh / 3.6, tx = Math.sin(rail.yaw), tz = Math.cos(rail.yaw), nx = tz * side, nz = -tx * side;
+      const dx = tx * Math.cos(a) - nx * Math.sin(a), dz = tz * Math.cos(a) - nz * Math.sin(a), car = new PlayerVehicle([]);
+      Object.assign(car, { rails, railEnds: rails.length ? railEnds : [], x: rail.x + nx * 4 - dx, z: rail.z + nz * 4 - dz, yaw: Math.atan2(dx, dz), vx: dx * v, vz: dz * v });
+      car.y = getWorldSurface(car.x, car.z).y;
+      let impacts = 0, nearest = Infinity;
+      car.onEvent = (type) => { if (type === 'impact') impacts++; };
+      for (let i = 0; i < 24; i++) {
+        car.step(1 / 60, {});
+        const along = (car.x - rail.x) * tx + (car.z - rail.z) * tz;
+        if (Math.abs(along) < rail.len / 2) nearest = Math.min(nearest, (car.x - rail.x) * nx + (car.z - rail.z) * nz);
+      }
+      return { impacts, nearest };
+    };
+    for (const rail of [guardrails[20], guardrails[90], guardrails[150]]) for (const side of [1, -1]) for (const [kmh, deg] of [[80, 90], [340, 90], [200, 45]]) {
+      const hit = crash(rail, side, kmh, deg, guardrails);
+      assert.ok(hit.impacts > 0 && hit.nearest > 0.8, `${kmh} km/h at ${deg} deg: ${hit.impacts} impacts, car centre came to ${hit.nearest.toFixed(2)} m`);
+    }
+    assert.ok(crash(guardrails[90], 1, 200, 90, []).nearest < 0, 'the test drive must cross the line when no rail is there');
+  }],
 ];

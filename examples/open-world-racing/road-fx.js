@@ -388,10 +388,9 @@ export class RoadFxPlugin {
     }
   }
 
-  sparks(pos, intensity) {
+  sparks(pos, intensity, n = Math.round(40 + 60 * intensity)) {
     const c = this.car;
     if (!c) return;
-    const n = Math.round(40 + 60 * intensity);
     for (let i = 0; i < n; i++) {
       const sx = this._rnd() * 2 - 1;
       const sy = this._rnd() * 2 - 1;

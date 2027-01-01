@@ -77,6 +77,9 @@ function pacejkaFactor(slipRad, driftMode) {
 export class PlayerVehicle {
   constructor(colliders = []) {
     this.colliders = colliders;
+    this.rails = [];      // guardrail pieces { x, y, z, yaw, len }, local +X faces the road
+    this.railEnds = [];   // free ends of the rails { x, y, z }
+    this._scrapeTimer = 0;
     const startPt = MAIN_LOOP[12];
     this.x = startPt.x;
     this.y = startPt.y + 0.08;
@@ -313,7 +316,7 @@ export class PlayerVehicle {
     }
 
     // Integrate 3D world position
-    const prevY = this.y;
+    const prevX = this.x, prevY = this.y, prevZ = this.z;
     this.x += this.vx * dt;
     this.z += this.vz * dt;
     this.y += this.vy * dt;
@@ -382,7 +385,7 @@ export class PlayerVehicle {
     this.pitch += (targetSlopePitch - this.pitch) * Math.min(1, dt * 9.5);
     this.roll += (targetSlopeRoll - this.roll) * Math.min(1, dt * 9.5);
 
-    // Collisions vs buildings, canyon mesas & guardrails
+    // Collisions vs buildings & canyon mesas
     const carRad = 1.65;
     for (let i = 0; i < this.colliders.length; i++) {
       const c = this.colliders[i];
@@ -435,6 +438,8 @@ export class PlayerVehicle {
       }
     }
 
+    this._collideRails(dt, prevX, prevZ);
+
     // Telemetry, Gearbox Upshift Kick & RPM
     this.forwardSpeed = vFwd;
     this.speedMs = Math.hypot(this.vx, this.vz);
@@ -483,6 +488,73 @@ export class PlayerVehicle {
           this.onEvent?.('driftBank', { points: banked, combo: this.driftCombo });
         }
         this.driftPoints = 0; this.driftCombo = 1;
+      }
+    }
+  }
+
+  /** Guardrails against the car's real outline: it slides along the rail, and a hit with a corner turns it. */
+  _collideRails(dt, prevX, prevZ) {
+    this._scrapeTimer -= dt;
+    const w = this.wheelOffsets;
+    const halfW = Math.max(Math.abs(w[0].x), Math.abs(w[2].x)) + 0.13;
+    const front = Math.max(w[0].z, w[1].z) + 0.97, rear = Math.min(w[2].z, w[3].z) - 0.97;
+    const inReach = (o) => this.y < o.y + 0.7 && this.y > o.y - 1.5;
+
+    for (const end of this.railEnds) {
+      const dx = end.x - this.x, dz = end.z - this.z;
+      if (dx * dx + dz * dz > 16 || !inReach(end)) continue;
+      const sinY = Math.sin(this.yaw), cosY = Math.cos(this.yaw);
+      const lx = dx * cosY - dz * sinY, lz = dx * sinY + dz * cosY;
+      const inX = halfW - Math.abs(lx), inZ = Math.min(front - lz, lz - rear);
+      if (inX <= 0 || inZ <= 0) continue;
+      const sx = inX < inZ ? -Math.sign(lx) : 0, sz = inX < inZ ? 0 : (front - lz < lz - rear ? -1 : 1);
+      this._railContact(sx * cosY + sz * sinY, sz * cosY - sx * sinY, Math.min(inX, inZ), dx, dz);
+    }
+
+    for (const rail of this.rails) {
+      const reach = rail.len * 0.5 + 3;
+      if (Math.abs(this.x - rail.x) > reach || Math.abs(this.z - rail.z) > reach || !inReach(rail)) continue;
+      const tx = Math.sin(rail.yaw), tz = Math.cos(rail.yaw);
+      // The side comes from the position before this step, so a fast car cannot end up behind the rail
+      const side = (prevX - rail.x) * tz - (prevZ - rail.z) * tx >= 0 ? 1 : -1;
+      const nx = tz * side, nz = -tx * side, face = side > 0 ? 0.083 : 0.285;   // beam in front, posts behind
+      const sinY = Math.sin(this.yaw), cosY = Math.cos(this.yaw);
+      let depth = 0, sum = 0, armX = 0, armZ = 0;   // the hit lands between the touching corners, nearer to the deeper one
+      for (const lx of [-halfW, halfW]) for (const lz of [rear, front]) {
+        const ax = lx * cosY + lz * sinY, az = lz * cosY - lx * sinY;
+        const dx = this.x + ax - rail.x, dz = this.z + az - rail.z;
+        if (Math.abs(dx * tx + dz * tz) > rail.len * 0.5) continue;
+        const d = face - (dx * nx + dz * nz);
+        // A corner that was already behind the rail came around its end, and the end handles it
+        if (d - (prevX - this.x) * nx - (prevZ - this.z) * nz > 0.5) continue;
+        if (d > 0) { depth = Math.max(depth, d); sum += d; armX += ax * d; armZ += az * d; }
+      }
+      if (depth > 0) this._railContact(nx, nz, depth, armX / sum, armZ / sum);
+    }
+  }
+
+  /** Push the car out along the normal and apply the hit at `arm`, the contact point relative to the car. */
+  _railContact(nx, nz, depth, armX, armZ) {
+    this.x += nx * depth; this.z += nz * depth;
+    const turnN = armZ * nx - armX * nz, turnT = armZ * nz + armX * nx;   // how strongly each direction turns the car
+    const gyration2 = 2.0;                                                 // yaw inertia / mass of a 4.5 x 2 m car, m^2
+    const vn = this.vx * nx + this.vz * nz + this.yawRate * turnN;
+    if (vn >= 0) return;
+    const hit = -vn * (vn < -3 ? 1.2 : 1) / (1 + turnN * turnN / gyration2);
+    const slide = this.vx * nz - this.vz * nx + this.yawRate * turnT;
+    const rub = clamp(-slide / (1 + turnT * turnT / gyration2), -0.3 * hit, 0.3 * hit);
+    this.vx += nx * hit + nz * rub; this.vz += nz * hit - nx * rub;
+    this.yawRate = clamp(this.yawRate + (turnN * hit + turnT * rub) / gyration2, -5, 5);
+
+    const pos = [this.x + armX, this.y + 0.6, this.z + armZ];
+    if (vn < -3) {
+      this.onEvent?.('impact', { pos, intensity: clamp(-vn / 28, 0.15, 1) });
+      this._scrapeTimer = 0.1;
+    } else if (Math.abs(slide) > 6) {
+      this.curbRumble = Math.max(this.curbRumble, 0.5);
+      if (this._scrapeTimer <= 0) {
+        this.onEvent?.('scrape', { pos });
+        this._scrapeTimer = 0.05;
       }
     }
   }

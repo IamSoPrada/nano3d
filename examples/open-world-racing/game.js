@@ -601,7 +601,7 @@ async function main() {
 
   // Dynamic Open-World Architecture, Highway Furniture & Organic Nature
   let dynamicPropIds = [];
-  let worldColliders = [];
+  let worldColliders = [], worldRails = [], worldRailEnds = [];
   let buildingVolumes = [];
   let neonArchLightIndices = [];
   let streetLampLightIndices = [];
@@ -656,6 +656,8 @@ async function main() {
       dynamicPropIds.push(engine.spawn(P.prop_traffic_light, { position: [tl.x, tl.y, tl.z], euler: [0, tl.yaw, 0], castShadow: false }));
     }
     const addRail = (mesh, o, upright, extra) => dynamicPropIds.push(engine.spawn(mesh, { position: [o.x, o.y, o.z], euler: [upright ? 0 : o.pitch, o.yaw, 0], ...extra }));
+    worldRails = pl.guardrails;
+    worldRailEnds = pl.railEnds;
     for (const o of pl.guardrails) {
       addRail(R.rail_beam, o, false, { scale: [1, 1, o.len] });
       addRail(R.rail_reflector, o, false, { castShadow: false });
@@ -728,12 +730,12 @@ async function main() {
         }
       }
     }
-    if (car) car.colliders = worldColliders;
+    if (car) Object.assign(car, { colliders: worldColliders, rails: worldRails, railEnds: worldRailEnds });
   }
 
   const car = new PlayerVehicle([]);
   populateWorldProps(currentDensity);
-  car.colliders = worldColliders;
+  Object.assign(car, { colliders: worldColliders, rails: worldRails, railEnds: worldRailEnds });
 
   function selectGarageCar(idx, announce = true) {
     setRigVisible(carIds, false);
@@ -966,6 +968,8 @@ async function main() {
     } else if (type === 'impact') {
       roadFx.sparks(p.pos, p.intensity);
       racingAudio.playImpact(p.intensity);
+    } else if (type === 'scrape') {
+      roadFx.sparks(p.pos, 0, 6);
     } else if (type === 'waterReset') {
       showBanner('ВОЗВРАТ НА ТРАССУ', 'Осторожнее у океана!', 1.5);
     }
