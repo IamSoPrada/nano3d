@@ -24,12 +24,13 @@ export const VEHICLE_MATERIALS = {
     5: [null, null, null, 0, 0.35],
     6: [[0.03, 0.024, 0.021], 0.62, 0, 0],
     7: [[0.018, 0.018, 0.02], 0.46, 0, 0],
-    8: [RUBBER, 0.88, 0, 0],
-    9: [GLASS, null, null, 0, 1, 0.42],
+    8: [[1, 1, 1], 1, 0, 0], // Tyre: colour and roughness come from its texture
+    9: [GLASS, null, null, 0.45, 1, 0.24], // Clearcoat on glass = mirrors the surroundings
     10: [CHROME, 0.1, 1, 0],
     13: [RUBBER, 0.75, 0, 0],
     14: [[0.56, 0.006, 0.006], 0.36, 0.35, 1],
     16: [[0.8, 0.5, 0.01], 0.4, 0, 0],
+    17: [null, null, null, 1, 1, 0.06], // Headlight cover
   },
   aventador: {
     1: [[0.8, 0.42, 0.008], 0.36, 0.25, 1],
@@ -42,8 +43,8 @@ export const VEHICLE_MATERIALS = {
     8: [null, null, null, 0, 0.35],
     9: [CHROME, 0.12, 1, 0],
     11: [CHROME, 0.12, 1, 0],
-    10: [GLASS, null, null, 0, 1, 0.42],
-    13: [GLASS, null, null, 0, 1, 0.42],
+    10: [GLASS, null, null, 0.45, 1, 0.42],
+    13: [GLASS, null, null, 0.45, 1, 0.42],
     14: [null, null, null, 0, 0.5],
     15: [null, null, null, 0, 0.5],
     16: [null, null, null, 0, 0.5],
@@ -58,7 +59,7 @@ export const VEHICLE_MATERIALS = {
     4: [null, null, null, 0, 0.42],
     5: [[0.56, 0.008, 0.008], 0.36, 0.35, 1],
     6: [[0.7, 0.7, 0.67], 0.55, 0, 0],
-    7: [GLASS, null, null, 0, 1, 0.42],
+    7: [GLASS, null, null, 0.45, 1, 0.42],
   },
   bmwm4: {
     0: [[0.62, 0.63, 0.66], 0.24, 1, 0],
@@ -68,7 +69,7 @@ export const VEHICLE_MATERIALS = {
     4: [null, null, null, 0, 0.3],
     5: [null, null, null, 0, 0.42],
     6: [[0.008, 0.19, 0.105], 0.34, 0.55, 1],
-    7: [GLASS, null, null, 0, 1, 0.42],
+    7: [GLASS, null, null, 0.45, 1, 0.42],
   },
   fleet: {
     0: [[0.8, 0.46, 0.012], 0.38, 0.1, 1],

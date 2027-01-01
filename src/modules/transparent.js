@@ -3,7 +3,10 @@
  *
  * Renders ALL alphaMode === 2 (glass, energy shields, water, holograms) over the Visibility Buffer's
  * Reverse-Z depth in 1 single drawIndirect + 1 OIT composite pass — ZERO CPU sorting!
+ *
+ * A transparent material with clearcoat > 0 also mirrors the environment (EnvironmentPlugin probes, otherwise the sky).
  */
+import { WGSL_ENV_CUBE } from '../engine/shaders.wgsl.js';
 
 const SHADER_OIT_CULL = /* wgsl */ `
 struct FrameUniforms {
@@ -70,7 +73,10 @@ struct MaterialBlock { items: array<MaterialData, 128> }
 @group(1) @binding(0) var<uniform> materials: MaterialBlock;
 @group(1) @binding(1) var texArray: texture_2d_array<f32>;
 @group(1) @binding(2) var texSampler: sampler;
-
+@group(1) @binding(3) var envSampler: sampler;
+@group(1) @binding(4) var envCube: texture_cube_array<f32>;
+@group(1) @binding(5) var<uniform> envP: array<vec4f, 108>;
+${WGSL_ENV_CUBE}
 struct TransOut {
   @builtin(position) pos: vec4f,
   @location(0) worldPos: vec3f,
@@ -152,12 +158,23 @@ fn oit_fs(inp: TransOut) -> OitFragOut {
   let spec = pow(max(dot(N, normalize(V + L)), 0.0), 48.0) * 1.4;
   // Energy-shield / glass Fresnel rim + HDR emissive radiance
   let lit = col * (0.35 + 0.65 * max(dot(N, L), 0.0)) + em * (0.65 + fresnel * 1.4) + vec3f(spec);
-  let a = clamp(alpha + fresnel * 0.42, 0.02, 0.96);
+  var a = clamp(alpha + fresnel * 0.42, 0.02, 0.96);
+  var premul = lit * a;
+  let coat = clamp(mat.pbrParams.w, 0.0, 1.0);
+  if (coat > 0.01) {
+    // A pane has two surfaces, so it reflects about 8% head-on. The reflection covers what is behind it, alpha or not
+    let Nf = select(-N, N, dot(N, V) >= 0.0);
+    let F = coat * (0.08 + 0.92 * pow(1.0 - clamp(dot(Nf, V), 0.0, 1.0), 5.0));
+    a = alpha;
+    premul = (col * (0.35 + 0.65 * max(dot(N, L), 0.0)) * a + em + vec3f(spec * a)) * (1.0 - F)
+      + evalEnvSpecular(inp.worldPos, reflect(-V, Nf), 0.0) * F;
+    a = 1.0 - (1.0 - a) * (1.0 - F);
+  }
 
   // McGuire-Bavoil depth weight adapted for Reverse-Z linear view distance
   let dist = length(frame.camPosTime.xyz - inp.worldPos);
   let w = clamp(a * max(0.01, 3000.0 / (1.0 + dist * dist * 0.02)), 0.01, 3000.0);
-  return OitFragOut(vec4f(lit * a * w, a * w), a);
+  return OitFragOut(vec4f(premul * w, a * w), a);
 }
 `;
 
@@ -252,7 +269,14 @@ export class TransparentPlugin {
       [0, this.r.matUbo],
       [1, this.r.texArray.createView({ dimension: '2d-array' })],
       [2, this.r.texSampler],
+      [3, this.r.envSampler],
+      [4, this.r.envTex.createView({ dimension: 'cube-array' })],
+      [5, this.r.envUbo],
     ]);
+  }
+
+  onEnvironmentRebuilt() {
+    this.onTextureArrayRebuilt();
   }
 
   _mkCompPipe(d, mod, format, entryPoint = 'comp_fs') {

@@ -46,6 +46,8 @@ import { WeatherSystem } from './weather.js';
 import { ChaseCamera } from './chase-camera.js';
 import { applyNaturalFoliageTint, createMaterialDirector } from './materials.js';
 import { CarOcclusionPlugin } from './car-occlusion.js';
+import { WheelBlurPlugin } from './wheel-blur.js';
+import { DepthOfFieldPlugin, createPhotoMode } from './photo-mode.js';
 import { RoadFxPlugin } from './road-fx.js';
 import { createTitleIntro, createCinematicDirector } from './cinematic-camera.js';
 
@@ -458,7 +460,7 @@ async function main() {
   const taaPlugin = await engine.use(new TAAPlugin({ historyWeight: 0.92, motionBlur: 0.65 }));
   const postfx = await engine.use(new PostFXPlugin({
     gtao: true, contactShadows: true, bloom: true, bloomThreshold: 1.08, bloomIntensity: 0.34,
-    tonemap: new URLSearchParams(location.search).get('tonemap') === 'aces' ? 'aces' : 'agx', fxaa: true, fastMode: qualityPlugin.fastMode,
+    tonemap: new URLSearchParams(location.search).get('tonemap') === 'agx' ? 'agx' : 'aces', fxaa: true, fastMode: qualityPlugin.fastMode,
   }));
   const inspector = await engine.use(new InspectorPlugin({ open: false, hotkey: 'F1' }));
   // Sync all plugins to initial preset tier immediately before the first frame
@@ -469,7 +471,7 @@ async function main() {
 
   // 2. Load Photoreal Poly Haven World + CAD Buildings + Botanical Trees + Watertight Cliffs/Palms/Props + 4 Studio Garage Cars + Spinning-Wheel Traffic!
   loadingSub.textContent = 'Загрузка мира (Poly Haven PBR) + 4 студийных суперкара (Ferrari / Aventador / Porsche 911 / BMW M4) + трафик…';
-  const [asset, archAsset, urbanAsset, treesAsset, propsAsset, ferrariAsset, aventadorAsset, porscheAsset, bmwm4Asset, fleetAsset, carsMeta] = await Promise.all([
+  const [asset, archAsset, urbanAsset, treesAsset, propsAsset, ferrariAsset, aventadorAsset, porscheAsset, bmwm4Asset, fleetAsset, roadsideAsset, carsMeta] = await Promise.all([
     engine.loadAsset('./assets/horizon_world.n3d'),
     engine.loadAsset('./assets/arch_buildings.n3d'),
     engine.loadAsset('./assets/urban_props.n3d'),
@@ -480,6 +482,7 @@ async function main() {
     engine.loadAsset('./assets/porsche_911.n3d'),
     engine.loadAsset('./assets/bmw_m4.n3d'),
     engine.loadAsset('./assets/traffic_fleet.n3d'),
+    engine.loadAsset('./assets/roadside.n3d'),
     fetch('./assets/cars-meta.json').then((r) => r.json()),
   ]);
   const M = asset.meshByName;
@@ -487,8 +490,9 @@ async function main() {
   const U = urbanAsset.meshByName;
   const T = treesAsset.meshByName;
   const P = propsAsset.meshByName;
+  const R = roadsideAsset.meshByName;
   const totalAssetsBytes = asset.byteLength + archAsset.byteLength + urbanAsset.byteLength + treesAsset.byteLength + propsAsset.byteLength
-    + ferrariAsset.byteLength + aventadorAsset.byteLength + porscheAsset.byteLength + bmwm4Asset.byteLength + fleetAsset.byteLength;
+    + ferrariAsset.byteLength + aventadorAsset.byteLength + porscheAsset.byteLength + bmwm4Asset.byteLength + fleetAsset.byteLength + roadsideAsset.byteLength;
 
   // Normalize foliage palette before baking 8x8 Hemi-Octahedral GPU Impostors so 3D crowns and impostors match 1:1
   applyNaturalFoliageTint(engine.renderer);
@@ -528,8 +532,12 @@ async function main() {
       const mId = meshMap[`${prefix}_${wk}`] ?? meshMap[`${prefix}_wheel`];
       return engine.spawn(mId, { position: [0, 3, 270], visible: false, noMotionBlur: true });
     }),
+    // Brake calipers steer with the wheel but do not spin, so they are entities of their own (only some cars have them)
+    calipers: ['fl', 'fr', 'rl', 'rr'].map((k) => meshMap[`${prefix}_caliper_${k}`]).filter((id) => id !== undefined)
+      .map((id) => engine.spawn(id, { position: [0, 3, 270], visible: false, castShadow: false, noMotionBlur: true })),
     wheelSpec,
   });
+  const rigEntityIds = (rig) => [rig.body, ...(rig.glass >= 0 ? [rig.glass] : []), ...rig.wheels, ...rig.calipers];
 
   const ferrariMeta   = carsMeta.cars.find((c) => c.id === 'ferrari');
   const aventadorMeta = carsMeta.cars.find((c) => c.id === 'aventador');
@@ -570,9 +578,7 @@ async function main() {
   let carIds = garageCars[0].rig;
 
   function setRigVisible(rig, vis) {
-    engine.scene.setVisible(rig.body, vis);
-    if (rig.glass >= 0) engine.scene.setVisible(rig.glass, vis);
-    for (const wid of rig.wheels) engine.scene.setVisible(wid, vis);
+    for (const id of rigEntityIds(rig)) engine.scene.setVisible(id, vis);
   }
 
   const checkpointEntId = engine.spawn(M.checkpoint_ring, {
@@ -649,13 +655,19 @@ async function main() {
     for (const tl of pl.trafficLights) {
       dynamicPropIds.push(engine.spawn(P.prop_traffic_light, { position: [tl.x, tl.y, tl.z], euler: [0, tl.yaw, 0], castShadow: false }));
     }
-    for (const gr of pl.guardrails) {
-      dynamicPropIds.push(engine.spawn(P.prop_guardrail, {
-        position: [gr.x, gr.y, gr.z], euler: [gr.pitch, gr.yaw, 0], scale: [1, 1, gr.len], castShadow: false,
-      }));
+    const addRail = (mesh, o, upright, extra) => dynamicPropIds.push(engine.spawn(mesh, { position: [o.x, o.y, o.z], euler: [upright ? 0 : o.pitch, o.yaw, 0], ...extra }));
+    for (const o of pl.guardrails) {
+      addRail(R.rail_beam, o, false, { scale: [1, 1, o.len] });
+      addRail(R.rail_reflector, o, false, { castShadow: false });
     }
+    for (const o of pl.railPosts) addRail(R.rail_post, o, true);
+    for (const o of pl.railJoints) addRail(R.rail_splice, o, false, { castShadow: false });
+    for (const o of pl.railEnds) addRail(o.end ? R.rail_end : R.rail_start, o, false);
     for (const ch of pl.chevrons) {
-      dynamicPropIds.push(engine.spawn(M.chevron_sign, { position: [ch.x, ch.y, ch.z], euler: [0, ch.yaw, 0], castShadow: false }));
+      dynamicPropIds.push(engine.spawn(R.chevron_sign, { position: [ch.x, ch.y, ch.z], euler: [0, ch.yaw, 0] }));
+    }
+    for (const s of pl.stones) {
+      dynamicPropIds.push(engine.spawn(R[s.kind], { position: [s.x, s.y, s.z], euler: [s.pitch, s.yaw, s.roll], scale: s.sc, castShadow: false }));
     }
     for (const l of pl.lamps) {
       dynamicPropIds.push(engine.spawn(P.prop_lamp, { position: [l.x, l.y, l.z], euler: [0, l.yaw, 0], castShadow: false }));
@@ -747,6 +759,13 @@ async function main() {
       () => weather.wetness,
     ),
   );
+  // Spinning wheels blur along their arc (the car itself stays sharp, see `noMotionBlur` above)
+  const wheelBlur = await engine.use(new WheelBlurPlugin({
+    player: () => ({ wheels: carIds.wheels, offsets: car.wheelOffsets, radius: car.wheelRadius, spin: car.wheelSpin }),
+    traffic,
+    active: () => taaPlugin.motionBlur > 0, // 0 in the performance preset
+  }));
+  const dof = await engine.use(new DepthOfFieldPlugin());
   const chaseCam = new ChaseCamera();
   const titleIntro = createTitleIntro(engine, () => car, taaPlugin);
   const cineDirector = createCinematicDirector(engine, taaPlugin);
@@ -767,13 +786,12 @@ async function main() {
       allVehicleIds.push(tc.entityId, ...tc.wheelIds);
     }
     for (const g of garageCars) {
-      allVehicleIds.push(g.rig.body, ...g.rig.wheels);
-      if (g.rig.glass >= 0) allVehicleIds.push(g.rig.glass);
+      allVehicleIds.push(...rigEntityIds(g.rig));
     }
     return allVehicleIds;
   };
   environmentPlugin = await engine.use(new EnvironmentPlugin({
-    probeSize: 64,
+    probeSize: 128, // The car lacquer and windscreen mirror these maps, 64 px turns trees into blobs
     probes: loopProbes,
     skyShaderWGSL: getSkyShaderWGSL(),
     skySource: skyPlugin,
@@ -782,11 +800,11 @@ async function main() {
     restoreAfterBake: () => {
       for (let i = 0; i < garageCars.length; i++) setRigVisible(garageCars[i].rig, i === garageIdx);
     },
-    skipDuringBake: [taaPlugin, postfx, ssrPlugin, giPlugin, carOcclusion, roadFx],
+    skipDuringBake: [taaPlugin, postfx, ssrPlugin, giPlugin, carOcclusion, roadFx, wheelBlur, dof],
     spotShadowsMode: 'ultra',
     getHeadlightIndices: () => [LIGHT_HEAD, LIGHT_HEAD_R],
     getStreetlampIndices: () => streetLampLightIndices,
-    getPlayerEntityIds: () => (carIds.glass >= 0 ? [carIds.body, carIds.glass, ...carIds.wheels] : [carIds.body, ...carIds.wheels]),
+    getPlayerEntityIds: () => rigEntityIds(carIds),
     getVehicleEntityIds: collectVehicleIds,
   }));
   const roadProbes = environmentPlugin;
@@ -954,6 +972,29 @@ async function main() {
   };
 
   // 6. Controls
+  let mutedBeforePhoto = false;
+  const photo = createPhotoMode({
+    engine, dof,
+    getCar: () => car,
+    groundY: (x, z) => getWorldSurface(x, z).y,
+    onToggle: (on) => {
+      if (on) {
+        titleIntro.cancel();
+        mutedBeforePhoto = racingAudio.muted;
+        racingAudio.setMuted(true);
+      } else {
+        racingAudio.setMuted(mutedBeforePhoto);
+        taaPlugin.resetHistory();
+      }
+      document.body.dataset.photo = String(on);
+      $('photoPanel').hidden = !on;
+    },
+  });
+  $('photoFov').addEventListener('input', (e) => { photo.fov = Number(e.target.value); });
+  $('photoBlur').addEventListener('input', (e) => { dof.strength = Number(e.target.value); });
+  $('btnPhotoExit').addEventListener('click', () => photo.toggle(false));
+  $('btnPhoto').addEventListener('click', () => photo.toggle(true));
+
   const keys = new Set();
   const touchCtrl = { gas: false, brake: false, left: false, right: false, handbrake: false, nitro: false };
   const onFirstInteraction = () => { racingAudio.unlock(); };
@@ -965,6 +1006,11 @@ async function main() {
     }
     keys.add(e.code);
     if (e.repeat) return;
+    if (e.code === 'KeyP' || (photo.on && e.code === 'Escape')) {
+      photo.toggle();
+      return;
+    }
+    if (photo.on) return;
     if (e.code === 'KeyC') {
       titleIntro.cancel();
       camIdx = (camIdx + 1) % CAMERA_MODES.length;
@@ -1004,14 +1050,18 @@ async function main() {
   });
   canvas.addEventListener('pointermove', (e) => {
     if (!dragging) return;
-    orbitYawOff -= (e.clientX - lastPtrX) * 0.007;
-    orbitPitch = clamp(orbitPitch + (e.clientY - lastPtrY) * 0.005, 0.06, 1.15);
+    if (photo.on) photo.drag(e.clientX - lastPtrX, e.clientY - lastPtrY);
+    else {
+      orbitYawOff -= (e.clientX - lastPtrX) * 0.007;
+      orbitPitch = clamp(orbitPitch + (e.clientY - lastPtrY) * 0.005, 0.06, 1.15);
+    }
     lastPtrX = e.clientX; lastPtrY = e.clientY;
   });
   canvas.addEventListener('pointerup', () => { dragging = false; });
   canvas.addEventListener('pointercancel', () => { dragging = false; });
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
+    if (photo.on) { photo.zoom(e.deltaY * (e.ctrlKey ? 4.5 : 1.0)); return; }
     orbitDist = clamp(orbitDist * Math.exp(e.deltaY * 0.0012 * (e.ctrlKey ? 4.5 : 1.0)), 4.2, 28.0);
   }, { passive: false });
 
@@ -1171,6 +1221,7 @@ async function main() {
 
   engine.onUpdate((dt, elapsed) => {
     if (roadProbes.probing) return;
+    if (photo.on) { photo.update(); return; }
     const ctrl = {
       gas: keys.has('KeyW') || keys.has('ArrowUp') || touchCtrl.gas,
       brake: keys.has('KeyS') || keys.has('ArrowDown') || touchCtrl.brake,
@@ -1538,7 +1589,7 @@ async function main() {
 
   // Expose public telemetry & automation handle AFTER warmup and engine.start() so E.stop() in test harnesses stays stopped
   window.__NANO_HORIZON__ = {
-    engine, car, traffic, raceState, weather, terrainRoad, grassField, awningCloth, skyPlugin, oceanWater, ssrPlugin, volumetrics, giPlugin, taaPlugin, postfx, qualityPlugin, impostors, particles, carOcclusion, roadFx, roadProbes, environmentPlugin, materialDirector, chaseCam, titleIntro, cineDirector, inspector, compressor, garageCars, racingAudio,
+    engine, car, traffic, raceState, weather, terrainRoad, grassField, awningCloth, skyPlugin, oceanWater, ssrPlugin, volumetrics, giPlugin, taaPlugin, postfx, qualityPlugin, impostors, particles, carOcclusion, roadFx, wheelBlur, dof, photo, roadProbes, environmentPlugin, materialDirector, chaseCam, titleIntro, cineDirector, inspector, compressor, garageCars, racingAudio,
     spawnCalibrationSpheres,
     clearCalibrationSpheres,
     bakeDowntownLightGrid: (opts = {}) => environmentPlugin.bakeLightGrid({

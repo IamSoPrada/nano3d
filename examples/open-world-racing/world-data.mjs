@@ -140,6 +140,21 @@ export const ROAD_SEGMENTS = [
   { id: 'cross_ew_e', pts: sampleSpline(CROSS_EW_CTRL.slice(3), 10, false), halfWidth: 7.6, closed: false },
 ];
 
+// Side roads meet the main loop at its own height, so a junction has no step under the wheels
+for (const seg of ROAD_SEGMENTS) {
+  if (seg.closed) continue;
+  for (const p of seg.pts) {
+    let best = 1e12, y = p.y;
+    for (let i = 0; i < MAIN_LOOP.length; i++) {
+      const a = MAIN_LOOP[i], b = MAIN_LOOP[(i + 1) % MAIN_LOOP.length], abx = b.x - a.x, abz = b.z - a.z;
+      const t = Math.max(0, Math.min(1, ((p.x - a.x) * abx + (p.z - a.z) * abz) / (abx * abx + abz * abz || 1)));
+      const d = Math.hypot(p.x - a.x - abx * t, p.z - a.z - abz * t);
+      if (d < best) { best = d; y = a.y + (b.y - a.y) * t; }
+    }
+    p.y += (y - p.y) * (1 - smoothstep(16, 60, best));
+  }
+}
+
 export const STUNT_RAMPS = [];
 
 export const RACE_CHECKPOINTS = (() => {
@@ -162,7 +177,7 @@ export function smoothstep(e0, e1, x) {
 }
 
 /**
- * Fast spatial query over all road segments (including exact red-white apex rumble curb band!).
+ * Fast spatial query over all road segments.
  */
 export function queryRoad(x, z) {
   let bestD2 = 1e12, bestY = 2.2, bestHW = 9.6, bestTx = 1, bestTz = 0, bestSegId = '';
@@ -195,10 +210,52 @@ export function queryRoad(x, z) {
     roadY: bestY,
     halfWidth: bestHW,
     onRoad: dist <= bestHW,
-    onCurb: dist >= bestHW * 0.87 && dist <= bestHW + 0.35,
     onShoulder: dist <= bestHW + 3.4,
     tx: bestTx, tz: bestTz, segId: bestSegId,
   };
+}
+
+/** Raised kerb blocks take the outer part of the road, from KERB_INNER * halfWidth to the road edge. */
+export const KERB_INNER = 0.885;
+/** Top of a kerb block: [share of its width from the inner edge, metres above the edge of the asphalt]. */
+export const KERB_PROFILE = [[0, 0.018], [0.82, 0.068], [0.97, 0.056]];
+
+/** Height of the crowned asphalt above the road centre line, `off` metres to the side. The road mesh uses the same numbers. */
+export function roadCrown(off, halfWidth, secondary = false) {
+  const k = Math.min(1, Math.abs(off) / halfWidth);
+  const y = k < 0.88 ? 0.115 - 0.035 * k / 0.88 : 0.08 - 0.02 * (k - 0.88) / 0.12;
+  return secondary ? y - 0.025 : y;
+}
+
+function coveredByOtherRoad(x, z, segId) {
+  for (const seg of ROAD_SEGMENTS) {
+    if (seg.id === segId) continue;
+    const pts = seg.pts, reach = (seg.halfWidth + 0.15) ** 2, count = seg.closed ? pts.length : pts.length - 1;
+    for (let i = 0; i < count; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length], abx = b.x - a.x, abz = b.z - a.z;
+      const t = Math.max(0, Math.min(1, ((x - a.x) * abx + (z - a.z) * abz) / (abx * abx + abz * abz || 1)));
+      if ((x - a.x - abx * t) ** 2 + (z - a.z - abz * t) ** 2 < reach) return true;
+    }
+  }
+  return false;
+}
+
+/** Red and white kerbs line the open roads. Downtown and the plaza have flat gutters, and junction mouths stay open. */
+export function hasKerb(x, z, segId) {
+  const urban = Math.max(
+    smoothstep(134, 152, z) * (1 - smoothstep(262, 282, Math.abs(x))),
+    1 - smoothstep(62, 80, Math.hypot(x, z)),
+  );
+  return urban < 0.35 && !coveredByOtherRoad(x, z, segId);
+}
+
+/** Height of the kerb top above the road centre line, or 0 where there is no kerb under this point. */
+function kerbTop(x, z, r) {
+  const u = (r.dist / r.halfWidth - KERB_INNER) / (1 - KERB_INNER);
+  if (u < 0 || u > 1 || !hasKerb(x, z, r.segId)) return 0;
+  const [p0, p1, p2] = KERB_PROFILE;
+  const [a, b] = u < p1[0] ? [p0, p1] : [p1, p2];
+  return roadCrown(r.halfWidth * 0.88, r.halfWidth, r.segId.startsWith('cross')) + a[1] + (b[1] - a[1]) * Math.min(1, (u - a[0]) / (b[0] - a[0]));
 }
 
 function rawIslandHeight(x, z) {
@@ -231,13 +288,39 @@ function rawIslandHeight(x, z) {
   return -4.5 + (h + 4.5) * coastFalloff;
 }
 
-export function getTerrainHeight(x, z) {
+function smoothTerrainHeight(x, z, r) {
   const baseH = rawIslandHeight(x, z);
-  const r = queryRoad(x, z);
   const blend = 1.0 - smoothstep(r.halfWidth + 1.5, r.halfWidth + 24.0, r.dist);
   const underRoad = 1.0 - smoothstep(r.halfWidth - 0.5, r.halfWidth + 2.0, r.dist);
-  const blended = baseH * (1.0 - blend) + r.roadY * blend;
-  return blended - underRoad * 0.08;
+  return baseH * (1.0 - blend) + r.roadY * blend - underRoad * 0.08;
+}
+
+/** How strongly the roadside slope is broken up at this point, 0 on flat ground and more than 24 m from the road. */
+export function slopeReliefAmount(r, h) {
+  const t = (r.dist - r.halfWidth - 1.5) / 22.5;
+  if (t <= 0 || t >= 1) return 0;
+  // Slope of the road-to-hill blend: the smooth height and the blend give the height difference it covers
+  const blend = 1.0 - t * t * (3.0 - 2.0 * t);
+  const rise = Math.abs(h - r.roadY) / Math.max(1.0 - blend, 0.02);
+  return smoothstep(0.16, 0.46, rise * 6.0 * t * (1.0 - t) / 22.5) * smoothstep(2.5, 5.0, h);
+}
+
+/** Bumps and tilted rock ledges of cut slopes, in metres. */
+export function slopeRelief(x, z, r, h) {
+  const k = slopeReliefAmount(r, h);
+  if (k === 0) return 0;
+  const wave = Math.sin(x * 0.21 + z * 0.13 + 1.3) * Math.sin(z * 0.23 - x * 0.11 + 0.4);
+  const bumps = Math.sin(x * 0.83 + z * 0.41 + wave * 2.0) * Math.sin(z * 0.77 - x * 0.52 - wave) * 0.20
+    + Math.sin(x * 1.37 - z * 0.91 + 2.1) * Math.sin(z * 1.49 + x * 0.63) * 0.09;
+  const s = (h + x * 0.15 - z * 0.09 + wave * 1.2) / 2.6, f = s - Math.floor(s);
+  const ledge = (smoothstep(0.30, 0.62, f) - f) * 2.1;
+  const patch = smoothstep(-0.25, 0.40, Math.sin(x * 0.067 - z * 0.083 + 0.9) * Math.sin(z * 0.071 + x * 0.049) + wave * 0.35);
+  return k * (bumps + ledge * patch);
+}
+
+export function getTerrainHeight(x, z, r = queryRoad(x, z)) {
+  const h = smoothTerrainHeight(x, z, r);
+  return h + slopeRelief(x, z, r, h);
 }
 
 /**
@@ -267,32 +350,15 @@ export function getWorldSurface(x, z) {
   let surface = biome === 'urban' ? 'concrete' : (biome === 'sand' ? 'sand' : 'offroad');
 
   if (road.onRoad) {
-    y = Math.max(y, road.roadY + 0.06);
-    // Subtle 2.5cm raised red-white FIA rumble curb vibration bump!
-    if (road.onCurb) {
-      y += 0.025 + Math.sin(x * 2.2 + z * 2.2) * 0.012;
-      surface = 'curb';
-    } else {
-      surface = 'asphalt';
-    }
+    const kerb = kerbTop(x, z, road);
+    y = Math.max(y, road.roadY + (kerb || roadCrown(road.dist, road.halfWidth, road.segId.startsWith('cross'))));
+    surface = kerb ? 'curb' : 'asphalt';
   } else if (Math.hypot(x, z) < 49) {
-    y = Math.max(y, 3.22);
+    y = Math.max(y, 3.24);
     surface = 'asphalt';
   }
 
   return { y, surface, road, biome };
-}
-
-export function getSurfaceNormal(x, z, out = [0, 1, 0]) {
-  const e = 0.75;
-  const hL = getWorldSurface(x - e, z).y;
-  const hR = getWorldSurface(x + e, z).y;
-  const hD = getWorldSurface(x, z - e).y;
-  const hU = getWorldSurface(x, z + e).y;
-  const nx = hL - hR, ny = 2 * e, nz = hD - hU;
-  const len = Math.hypot(nx, ny, nz) || 1;
-  out[0] = nx / len; out[1] = ny / len; out[2] = nz / len;
-  return out;
 }
 
 export function getDistrictName(x, z) {
@@ -347,7 +413,7 @@ export function generateWorldPlacement(density = 'high') {
   const cliffs = [];
   const lamps = [];
   const arches = [];
-  const guardrails = [];
+  const guardrails = [], railPosts = [], railJoints = [], railEnds = [];
   const chevrons = [];
   const billboards = [];
   const trafficLights = [];
@@ -578,14 +644,28 @@ export function generateWorldPlacement(density = 'high') {
       });
     }
   }
-  for (const [tx, tz, yaw] of [
-    [11, 265, Math.PI], [-11, 289, 0],
-    [99, 259, Math.PI], [-99, 281, 0],
-    [-93, 259, Math.PI], [93, 281, 0],
-    [10, 62, Math.PI], [-10, -62, 0],
-    [62, -10, -Math.PI * 0.5], [-62, 10, Math.PI * 0.5],
+  // [road, x, z, travel direction along the road]: the pole stands beside the road on the left of the traffic it faces,
+  // and its 5.7 m arm reaches over the lanes
+  for (const [segId, lx, lz, dir] of [
+    ['main_loop', 19, 278, 1], ['main_loop', -19, 278, -1],
+    ['main_loop', 99, 276, 1], ['main_loop', 93, 276, -1],
+    ['main_loop', -93, 273, 1], ['main_loop', -99, 273, -1],
+    ['cross_ns_s', 0, 71, 1], ['cross_ns_n', 0, -71, -1],
+    ['cross_ew_w', -71, 0, 1], ['cross_ew_e', 71, 0, -1],
   ]) {
-    trafficLights.push({ x: tx, y: getTerrainHeight(tx, tz), z: tz, yaw });
+    const seg = ROAD_SEGMENTS.find((s) => s.id === segId), pts = seg.pts;
+    let best = null;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1], dx = b.x - a.x, dz = b.z - a.z, len = Math.hypot(dx, dz) || 1;
+      const t = Math.max(0, Math.min(1, ((lx - a.x) * dx + (lz - a.z) * dz) / (len * len)));
+      const x = a.x + dx * t, z = a.z + dz * t, d = Math.hypot(lx - x, lz - z);
+      if (!best || d < best.d) best = { d, x, y: a.y + (b.y - a.y) * t, z, tx: dx / len * dir, tz: dz / len * dir };
+    }
+    const off = seg.halfWidth + 1.3;
+    trafficLights.push({
+      x: best.x + best.tz * off, y: best.y - 0.1, z: best.z - best.tx * off,
+      yaw: Math.atan2(-best.tx, -best.tz),
+    });
   }
 
   // 3. Coastal Suspension Bridge Pylons framing the Eastern Oceanfront Promenade!
@@ -594,35 +674,39 @@ export function generateWorldPlacement(density = 'high') {
     bridgePylons.push({ x: p.x, y: p.y, z: p.z, yaw: Math.atan2(p.tx, p.tz) });
   }
 
-  // 4. Real 20k-Tri Steel Highway Guardrails & Apex Chevron Curve Warning Signs!
-  for (let i = 0; i < MAIN_LOOP.length; i++) {
-    const p = MAIN_LOOP[i];
-    const next = MAIN_LOOP[(i + 1) % MAIN_LOOP.length];
-    const segLen = Math.hypot(next.x - p.x, next.z - p.z);
-    const yaw = Math.atan2(next.x - p.x, next.z - p.z);
-    const mx = (p.x + next.x) * 0.5, my = (p.y + next.y) * 0.5, mz = (p.z + next.z) * 0.5;
-    const pitch = -Math.asin(Math.max(-0.4, Math.min(0.4, (next.y - p.y) / Math.max(1, segLen))));
-
+  // 4. Guardrails on the outer cliff/ocean edge of the loop, and curve warning signs.
+  // Beams join exactly at the loop points, so only the beam is stretched; posts keep their real size
+  const railAt = (i) => { const p = MAIN_LOOP[(i + MAIN_LOOP.length) % MAIN_LOOP.length]; return { x: p.x + p.nx * 10.5, y: p.y, z: p.z + p.nz * 10.5 }; };
+  const hasRail = MAIN_LOOP.map((p, i) => {
+    const next = MAIN_LOOP[(i + 1) % MAIN_LOOP.length], mx = (p.x + next.x) * 0.5, mz = (p.z + next.z) * 0.5;
     const nearJunction =
       (Math.abs(mx) < 28 && mz > 240) ||
       (Math.abs(mx - 42) < 32 && mz < -315) ||
       (mx < -325 && Math.abs(mz - 15) < 30) ||
       (mx > 345 && Math.abs(mz + 45) < 30);
-    const needsOuter = !nearJunction && (p.y > 4.5 || p.x > 290 || p.x < -270 || p.z < -200);
-    if (needsOuter) {
-      const side = 1; // TRUE outer cliff/ocean edge of CCW loop!
-      guardrails.push({
-        x: mx + p.nx * 10.5 * side, y: my, z: mz + p.nz * 10.5 * side,
-        yaw, pitch, len: segLen + 0.35,
-      });
+    return !nearJunction && (p.y > 4.5 || p.x > 290 || p.x < -270 || p.z < -200);
+  });
+  for (let i = 0; i < MAIN_LOOP.length; i++) {
+    const p = MAIN_LOOP[i];
+    if (hasRail[i]) {
+      const a = railAt(i), b = railAt(i + 1), yaw = Math.atan2(b.x - a.x, b.z - a.z), len = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+      const pitch = -Math.asin((b.y - a.y) / len), at = (t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t, yaw, pitch });
+      guardrails.push({ ...at(0.5), len });
+      const steps = Math.max(2, Math.round(len / 3));
+      for (let k = 0; k < steps; k++) railPosts.push(at((k + 0.5) / steps));
+      if (hasRail[(i + 1) % MAIN_LOOP.length]) {
+        const c = railAt(i + 2), yaw2 = Math.atan2(c.x - b.x, c.z - b.z);
+        railJoints.push({ ...at(1), yaw: yaw + Math.atan2(Math.sin(yaw2 - yaw), Math.cos(yaw2 - yaw)) * 0.5 });
+      } else railEnds.push({ ...at(1), end: true });
+      if (!hasRail[(i + MAIN_LOOP.length - 1) % MAIN_LOOP.length]) railEnds.push({ ...at(0), end: false });
     }
-    if (Math.abs(p.curv) > 0.14 && i % 2 === 0) {
-      const outSide = p.curv > 0 ? -1 : 1;
+    const outSide = p.curv > 0 ? -1 : 1;
+    if (Math.abs(p.curv) > 0.14 && i % 2 === 0 && !queryRoad(p.x + p.nx * 11.4 * outSide, p.z + p.nz * 11.4 * outSide).onRoad) {
       chevrons.push({
         x: p.x + p.nx * 11.4 * outSide,
         y: p.y,
         z: p.z + p.nz * 11.4 * outSide,
-        yaw: Math.atan2(-p.tx, -p.tz) + outSide * 0.35,
+        yaw: Math.atan2(-p.tx, -p.tz) + outSide * 0.35 + (outSide < 0 ? Math.PI : 0),   // arrows show where the road turns
       });
     }
   }
@@ -630,7 +714,8 @@ export function generateWorldPlacement(density = 'high') {
   // 5. Real 20k-Tri Double-Arm Highway Street Lamps along MAIN_LOOP
   for (let i = 0; i < MAIN_LOOP.length; i += 4) {
     const p = MAIN_LOOP[i];
-    const side = (i & 4) ? 1 : -1;
+    let side = (i & 4) ? 1 : -1;
+    if (queryRoad(p.x + p.nx * 11.2 * side, p.z + p.nz * 11.2 * side).onRoad) side = -side;   // not in the mouth of a side road
     const off = 11.2 * side;
     lamps.push({
       x: p.x + p.nx * off, y: p.y - 0.1, z: p.z + p.nz * off,
@@ -646,6 +731,8 @@ export function generateWorldPlacement(density = 'high') {
   const boulderTarget = density === 'ultra' ? 820  : (density === 'high' ? 480  : 220);
   const cliffTarget   = density === 'ultra' ? 105  : (density === 'high' ? 68   : 36);
 
+  // Placement is decided on the smooth height, so relief does not reshuffle the world
+
   // Alpine Blue Spruces (mountains & high hills)
   let attempts = 0;
   while (spruces.length < spruceTarget && attempts < spruceTarget * 6) {
@@ -657,11 +744,11 @@ export function generateWorldPlacement(density = 'high') {
     if (x > 290 && z > -180) continue;
     const r = queryRoad(x, z);
     if (r.dist < r.halfWidth + 7.2) continue;
-    const h = getTerrainHeight(x, z);
+    const h = smoothTerrainHeight(x, z, r);
     if (h < 3.6) continue;
     // Higher elevation favors conifers
     if (z > -20 && h < 8.5 && rand() < 0.55) continue;
-    spruces.push({ x, y: h - 0.2, z, yaw: rand() * Math.PI * 2, sc: 0.78 + rand() * 0.85 });
+    spruces.push({ x, y: getTerrainHeight(x, z, r) - 0.2, z, yaw: rand() * Math.PI * 2, sc: 0.78 + rand() * 0.85 });
   }
 
   // Lush Broadleaf Green Oaks (Horizon Valley, central parkways & foothills)
@@ -676,9 +763,9 @@ export function generateWorldPlacement(density = 'high') {
     if (x < -215 && z < 140) continue; // Keep dry red canyon rocky!
     const r = queryRoad(x, z);
     if (r.dist < r.halfWidth + 7.5) continue;
-    const h = getTerrainHeight(x, z);
+    const h = smoothTerrainHeight(x, z, r);
     if (h < 2.3 || h > 16.5) continue;
-    oaks.push({ x, y: h - 0.2, z, yaw: rand() * Math.PI * 2, sc: 0.80 + rand() * 0.72 });
+    oaks.push({ x, y: getTerrainHeight(x, z, r) - 0.2, z, yaw: rand() * Math.PI * 2, sc: 0.80 + rand() * 0.72 });
   }
 
   // Tropical Coconut Palms along Golden Beaches & Eastern Coastal Promenade
@@ -688,13 +775,12 @@ export function generateWorldPlacement(density = 'high') {
     const ang = -Math.PI * 0.48 + rand() * Math.PI * 1.25;
     const rad = 315 + rand() * 185;
     const x = Math.cos(ang) * rad, z = Math.sin(ang) * rad;
-    const h = getTerrainHeight(x, z);
+    const r = queryRoad(x, z), h = smoothTerrainHeight(x, z, r);
     if (h < 0.65 || h > 9.0) continue;
     // Keep Downtown concrete blocks clear of wild beach palms (Downtown sidewalks have structured planters!)
     if (z > 132 && Math.abs(x) < 276) continue;
-    const r = queryRoad(x, z);
     if (r.dist < r.halfWidth + 5.8) continue;
-    palms.push({ x, y: h - 0.15, z, yaw: rand() * Math.PI * 2, sc: 0.85 + rand() * 0.62 });
+    palms.push({ x, y: getTerrainHeight(x, z, r) - 0.15, z, yaw: rand() * Math.PI * 2, sc: 0.85 + rand() * 0.62 });
   }
 
   // Poly Haven LiDAR Namaqualand Boulders across Canyon, Foothills & Rocky Shores
@@ -707,10 +793,10 @@ export function generateWorldPlacement(density = 'high') {
     if (z > 125 && Math.abs(x) < 285) continue;
     const r = queryRoad(x, z);
     if (r.dist < r.halfWidth + 7.8) continue;
-    const h = getTerrainHeight(x, z);
+    const h = smoothTerrainHeight(x, z, r);
     if (h < 0.8) continue;
     const sc = 0.75 + rand() * 1.65;
-    boulders.push({ x, y: h - 0.25, z, yaw: rand() * Math.PI * 2, sc, radius: sc * 2.6 });
+    boulders.push({ x, y: getTerrainHeight(x, z, r) - 0.25, z, yaw: rand() * Math.PI * 2, sc, radius: sc * 2.6 });
   }
 
   // Massive Poly Haven LiDAR Coastal & Canyon Cliff Outcrops (32m rock walls!)
@@ -726,14 +812,33 @@ export function generateWorldPlacement(density = 'high') {
     if (!inZone) continue;
     const r = queryRoad(x, z);
     if (r.dist < r.halfWidth + 18.5) continue;
-    const h = getTerrainHeight(x, z);
+    const h = smoothTerrainHeight(x, z, r);
     if (h < 1.2) continue;
     const sc = 0.85 + rand() * 0.95;
-    cliffs.push({ x, y: h - 0.8, z, yaw: rand() * Math.PI * 2, sc, radius: sc * 8.5 });
+    cliffs.push({ x, y: getTerrainHeight(x, z, r) - 0.8, z, yaw: rand() * Math.PI * 2, sc, radius: sc * 8.5 });
+  }
+
+  // Loose stones on the canyon roadside, dense at the foot of the slope behind the guardrail.
+  // Kept last: they use the same random sequence as everything above
+  const stones = [], stoneTarget = density === 'ultra' ? 1500 : (density === 'high' ? 1100 : 400);
+  const canyonLoop = MAIN_LOOP.filter((p) => getTerrainBiome(p.x, p.z, p.y) === 'canyon');
+  attempts = 0;
+  while (stones.length < stoneTarget && attempts < stoneTarget * 4) {
+    attempts++;
+    const p = canyonLoop[Math.floor(rand() * canyonLoop.length)], t = rand(), side = rand() < 0.5 ? -1 : 1, along = (rand() - 0.5) * 10;
+    const off = side * (11.5 + t * t * 15), x = p.x + p.nx * off + p.tx * along, z = p.z + p.nz * off + p.tz * along;
+    const r = queryRoad(x, z), kind = rand(), yaw = rand() * Math.PI * 2, sc = 0.75 + rand() * 0.7;
+    if (r.dist < r.halfWidth + 1.7) continue;
+    const y = getTerrainHeight(x, z, r);
+    if (y < 2.3) continue;
+    const e = 0.7, sx = (getTerrainHeight(x + e, z) - getTerrainHeight(x - e, z)) / (2 * e), sz = (getTerrainHeight(x, z + e) - getTerrainHeight(x, z - e)) / (2 * e);
+    // Ground normal turned into the yaw of the patch, then written as pitch and roll
+    const l = Math.hypot(sx, 1, sz), c = Math.cos(yaw), s = Math.sin(yaw), mx = (-sx * c + sz * s) / l, mz = (-sx * s - sz * c) / l;
+    stones.push({ x, y, z, yaw, pitch: Math.atan2(mz, 1 / l), roll: -Math.asin(mx), sc, kind: kind < 0.45 ? 'scree_a' : kind < 0.86 ? 'scree_b' : 'stone_slab' });
   }
 
   return {
-    buildings, urbanProps, spruces, oaks, palms, boulders, cliffs, lamps, arches,
-    guardrails, chevrons, billboards, trafficLights, bridgePylons,
+    buildings, urbanProps, stones, spruces, oaks, palms, boulders, cliffs, lamps, arches,
+    guardrails, railPosts, railJoints, railEnds, chevrons, billboards, trafficLights, bridgePylons,
   };
 }

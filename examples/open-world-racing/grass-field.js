@@ -25,6 +25,7 @@ import {
   getTerrainHeight,
   queryRoad,
   getTerrainBiome,
+  slopeRelief,
   smoothstep,
 } from './world-data.mjs';
 import { WGSL_LIGHTING } from '../../src/engine/shaders.wgsl.js';
@@ -208,7 +209,8 @@ function fastTerrainHeight(x, z, r) {
   if (r.dist >= r.halfWidth + 24.0) return baseH;
   const blend = 1.0 - smoothstep(r.halfWidth + 1.5, r.halfWidth + 24.0, r.dist);
   const underRoad = 1.0 - smoothstep(r.halfWidth - 0.5, r.halfWidth + 2.0, r.dist);
-  return baseH * (1.0 - blend) + r.roadY * blend - underRoad * 0.08;
+  const h = baseH * (1.0 - blend) + r.roadY * blend - underRoad * 0.08;
+  return h + slopeRelief(x, z, r, h);
 }
 
 // Deterministic multi-scale organic value noise for natural meadow tussocks & soil moisture patches
@@ -356,7 +358,7 @@ function bakeTerrainLookup() {
           const duneClump = smoothstep(0.30, 0.76, macroNoise(x * 1.65 + 41.0, z * 1.65 - 19.0));
           scrub = clearMask * duneBand * duneSlope * duneClump * 0.92;
         } else if (biome === 'canyon') {
-          const canyonSlope = 1.0 - smoothstep(0.22, 0.54, slope);
+          const canyonSlope = 1.0 - smoothstep(0.55, 0.95, slope);
           const highCap = 1.0 - smoothstep(23.0, 29.0, h);
           const canyonClump = smoothstep(0.28, 0.74, macroNoise(x * 1.35 - 17.0, z * 1.35 + 29.0));
           scrub = clearMask * waterClear * canyonSlope * highCap * canyonClump * 0.85;
@@ -452,8 +454,27 @@ fn grass_cull_cs(@builtin(global_invocation_id) gid: vec3u) {
   let jx = (hash01(h0) * 2.0 - 1.0) * 0.72 * cell + swirlX;
   let jz = (hash01(h1) * 2.0 - 1.0) * 0.72 * cell + swirlZ;
 
-  let wx = baseX + jx;
-  let wz = baseZ + jz;
+  var wx = baseX + jx;
+  var wz = baseZ + jz;
+
+  // Red Canyon: bunch grass. The tufts of a 6 x 6 cell block gather in one dense bush, with bare ground around it
+  var bushHeight = 0.0;
+  if (baseX < -195.0 && baseZ < 165.0) {
+    let bx = i32(floor(f32(ix) / 6.0));
+    let bz = i32(floor(f32(iz) / 6.0));
+    let b0 = pcg(bitcast<u32>(bx) ^ pcg(bitcast<u32>(bz) ^ 0x51ed270bu));
+    let b1 = pcg(b0);
+    let b2 = pcg(b1);
+    if (hash01(b0) < 0.58) {
+      let size = 0.55 + 0.45 * hash01(pcg(b2));
+      let r2 = hash01(h0);
+      let a = hash01(h1) * 6.2832;
+      let r = sqrt(r2) * 0.34 * size;
+      wx = (f32(bx) + 0.15 + 0.7 * hash01(b1)) * 6.0 * cell + cos(a) * r;
+      wz = (f32(bz) + 0.15 + 0.7 * hash01(b2)) * 6.0 * cell + sin(a) * r;
+      bushHeight = size * (1.42 - 0.62 * r2);
+    } else if (hash01(h4) > 0.10) { return; }
+  }
 
   let worldHalf = grass.gridOriginCell.w;
   if (abs(wx) > worldHalf - 16.0 || abs(wz) > worldHalf - 16.0) { return; }
@@ -499,7 +520,9 @@ fn grass_cull_cs(@builtin(global_invocation_id) gid: vec3u) {
   // Mowed roadside verge (totalDens ~0.2..0.4) stays neat & low (0.22..0.42), growing tall further from the road!
   let densHeight = 0.26 + 0.78 * smoothstep(0.10, 0.82, totalDens);
   let randHeight = 0.68 + hash01(h3) * 0.66;
-  let finalHeight = clamp(randHeight * densHeight * tussock * distHeightTaper * boxHeightTaper, 0.18, 1.42);
+  var finalHeight = randHeight * densHeight * tussock;
+  if (bushHeight > 0.0) { finalHeight = bushHeight * (0.72 + hash01(h3) * 0.40); }
+  finalHeight = clamp(finalHeight * distHeightTaper * boxHeightTaper, 0.18, 1.42);
 
   let scrubBlend = clamp(scrubDens / max(meadowDens + scrubDens, 1e-4), 0.0, 1.0);
   let colorRand = hash01(h4);

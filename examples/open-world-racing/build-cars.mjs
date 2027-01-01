@@ -20,11 +20,12 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { convertFile } from '../../src/converter/cli.mjs';
 import { computeMissingNormals } from '../../src/converter/parse-gltf.mjs';
+import { prepareFerrari, refineFerrari } from './ferrari-details.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../..');
 const OUT_DIR = path.join(HERE, 'assets');
-const RAW_DIR = '/tmp/nano-horizon-raw';
+const RAW_DIR = process.env.RAW_DIR ?? '/tmp/nano-horizon-raw';
 
 // ============================================================================
 // Offline Draco Decoder Loader (uses devDependency three's pure-JS/WASM Draco offline -> 0 B WASM at runtime!)
@@ -422,10 +423,11 @@ function shiftPrims(list, dx, dy, dz) {
 // ============================================================================
 async function compileVehicle({
   id, name, glbPath, outN3dName, rotateYRad, targetLength,
-  classifyPart, customizeMaterial, stripTextures = false, generateLods = true, quantBits = 12,
+  classifyPart, customizeMaterial, prepare, refine, stripTextures = false, generateLods = true, quantBits = 12,
 }) {
   console.log(`\n=== Compiling ${name} (${path.basename(glbPath)}) ===`);
   const { gltf, images, entries } = await loadGLBTree(glbPath);
+  prepare?.(gltf, images);
 
   // Step 1: Rotate & compute raw bounds to scale cleanly to real-world targetLength & ground y=0
   const preRot = mat4RotY(rotateYRad);
@@ -464,6 +466,7 @@ async function compileVehicle({
   }
 
   const finalBodyBounds = computeBounds([...buckets.body, ...buckets.glass]);
+  refine?.(buckets);
 
   // Customize materials for vivid PBR + HDR headlights/taillights + OIT glass!
   const usedMatSet = new Set();
@@ -601,20 +604,27 @@ function optimizeAudio() {
   }
 }
 
-async function main() {
-  fs.mkdirSync(OUT_DIR, { recursive: true });
+const FERRARI_URL = 'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/ferrari.glb';
 
-  // 1. Ferrari 458 Italia (from mrdoob/three.js, CC BY 4.0 by vicent091036)
-  // Originally faces -Z -> rotate 180 deg around Y to face +Z!
-  const ferrari = await compileVehicle({
+/** Ferrari 458 Italia (from mrdoob/three.js, CC BY 4.0 by vicent091036). Originally faces -Z, so it is turned to +Z */
+async function compileFerrari() {
+  const src = path.join(RAW_DIR, 'ferrari.glb');
+  if (!fs.existsSync(src)) {
+    const res = await fetch(FERRARI_URL);
+    if (!res.ok) throw new Error(`${FERRARI_URL}: HTTP ${res.status}`);
+    fs.writeFileSync(src, Buffer.from(await res.arrayBuffer()));
+  }
+  return compileVehicle({
     id: 'ferrari',
     name: 'Ferrari 458 Italia',
-    glbPath: path.join(RAW_DIR, 'ferrari.glb'),
+    glbPath: src,
     outN3dName: 'ferrari_458.n3d',
     rotateYRad: Math.PI,
     targetLength: 4.56,
     quantBits: 12,
     generateLods: false,
+    prepare: prepareFerrari,
+    refine: refineFerrari,
     classifyPart: (e) => {
       const p = e.pathNames.join('/').toLowerCase();
       if (p.includes('wheel_fl')) return 'wheel_fl';
@@ -653,10 +663,12 @@ async function main() {
         m.pbrMetallicRoughness.baseColorFactor = [0.08, 0.09, 0.11, 1.0];
         m.pbrMetallicRoughness.metallicFactor = 0.45;
         m.pbrMetallicRoughness.roughnessFactor = 0.34;
-      } else if (nm === 'Tires') {
-        m.pbrMetallicRoughness.baseColorFactor = [0.07, 0.07, 0.08, 1.0];
+      } else if (nm === 'Headlight_Glass') {
+        m.pbrMetallicRoughness.baseColorFactor = [0.06, 0.07, 0.08, 0.08];
         m.pbrMetallicRoughness.metallicFactor = 0.0;
-        m.pbrMetallicRoughness.roughnessFactor = 0.84;
+        m.pbrMetallicRoughness.roughnessFactor = 0.05;
+        m.alphaMode = 'BLEND';
+        m.doubleSided = true;
       } else if (nm === 'metal_chrome') {
         m.pbrMetallicRoughness.baseColorFactor = [0.92, 0.94, 0.96, 1.0];
         m.pbrMetallicRoughness.metallicFactor = 0.98;
@@ -668,6 +680,19 @@ async function main() {
       }
     },
   });
+}
+
+async function main() {
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+  fs.mkdirSync(RAW_DIR, { recursive: true });
+
+  const ferrari = await compileFerrari();
+  if (process.argv.includes('--only=ferrari')) {
+    const file = path.join(OUT_DIR, 'cars-meta.json'), meta = JSON.parse(fs.readFileSync(file, 'utf8'));
+    meta.cars = meta.cars.map((c) => (c.id === 'ferrari' ? ferrari : c));
+    fs.writeFileSync(file, JSON.stringify(meta, null, 2));
+    return;
+  }
 
   // 2. Khronos Concept GT (from KhronosGroup/glTF-Sample-Assets, CC BY 4.0)
   // Check orientation: WheelFrontL vs WheelRearL Z sign automatically determines rotation!

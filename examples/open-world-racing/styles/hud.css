@@ -125,6 +125,28 @@
     color: var(--hy-label-secondary);
   }
 
+  body[data-photo="true"] :is(.hud-layer, .race-speedfx) { display: none; }
+  .photo-panel {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    z-index: 11;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px 16px;
+    padding: 10px 16px;
+    border-radius: var(--hy-r-control);
+    background: var(--hy-card-bg);
+    border: 0.5px solid var(--hy-hairline);
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--hy-label);
+  }
+  .photo-panel label { display: inline-flex; align-items: center; gap: 8px; }
+
   /* HUD Layer — Mobile-First (320px+) */
   .hud-layer {
     position: fixed;

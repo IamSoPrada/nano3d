@@ -7,8 +7,8 @@
  * Contact Shadows, Shoreline Ocean Depth, and Aerial Perspective Fog!
  *
  * Key Triple-A Graphics Techniques:
- * - 256x256 (131k-tri) sculpted island terrain with ZERO jagged biome staircase seams
- * - 6 real photographed Poly Haven CC0 PBR sets (`concrete`, `sand`, `grass`, `mud`, `cliff`, `gravel`)
+ * - 153k-tri island terrain: 6 m quads, split to 1.5 m where roadside slopes have ledges, no cracks or biome seams
+ * - 8 real photographed Poly Haven CC0 PBR sets (`concrete`, `sand`, `grass`, `mud`, `cliff`, `gravel`, `soil`, `needles`)
  *   + dedicated 1024x1024 `asphalt_track` PBR with tar cracks, oil-lane polish & FIA curbs
  * - 16x Anisotropic Filtering + full GPU mipmap chains (razor-sharp highway all the way to horizon!)
  * - Stochastic dual-scale anti-tiling + world-space macro soil/moisture modulation
@@ -19,7 +19,7 @@
  * - Full 3-Cascade Vogel-Disk PCF CSM Shadows + 64 Dynamic Point Lights!
  */
 import {
-  WORLD_HALF, ROAD_SEGMENTS, queryRoad, getTerrainHeight, smoothstep,
+  WORLD_HALF, ROAD_SEGMENTS, KERB_INNER, KERB_PROFILE, hasKerb, roadCrown, queryRoad, getTerrainHeight, slopeReliefAmount, smoothstep,
 } from './world-data.mjs';
 import { SKY_PRESETS } from './sky-atmosphere.js';
 import { WGSL_LIGHTING, WGSL_OCT_NORMAL } from '../../src/engine/shaders.wgsl.js';
@@ -134,14 +134,17 @@ fn shadeSurface(worldPos: vec3f, N: vec3f, albedo: vec3f, rough: f32, metal: f32
 `;
 
 // ============================================================================
-// 1. AAA 6-Layer Seamless Multi-Biome Splat Terrain Shader
-//    Layers in terrainTexArray (18 layers = 6 sets x [alb, nor, arm]):
+// 1. AAA 8-Layer Seamless Multi-Biome Splat Terrain Shader
+//    Layers in terrainTexArray (24 layers = 8 sets x [alb, nor, arm]):
 //      0..2  : concrete_pavement_02 (Downtown urban blocks & plaza)
 //      3..5  : coast_sand_03        (Golden beach sand + wet tide shoreline)
 //      6..8  : aerial_grass_rock    (Alpine valley meadow grass)
 //      9..11 : brown_mud_leaves_01  (Forest floor earth, moss & fallen needles)
 //      12..14: cliff_side           (Canyon terracotta & steep slope triplanar rock)
 //      15..17: gravel_road          (Crushed roadside gravel collar)
+//      18..20: red_mud_stones       (Canyon red earth)
+//      21..23: forrest_ground_03    (Canyon fallen needles)
+//    The blue channel of the cliff, earth and needle `arm` maps is the scanned height, not metalness
 // ============================================================================
 const SHADER_TERRAIN = /* wgsl */ `
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -200,26 +203,29 @@ fn sampleAntiTile(xz: vec2f, dxzX: vec2f, dxzY: vec2f, scaleA: f32, baseIdx: i32
   );
 }
 
-// Slope-aware triplanar projection for steep cliff faces (skips near-zero axes to save 3-6 anisotropic fetches/px!)
-fn sampleTriplanarCliff(wp: vec3f, dwpX: vec3f, dwpY: vec3f, N: vec3f, scale: f32) -> PBRSample {
+// Rock projected along the three axes, for steep faces. nrm is the world-space push of the surface normal.
+// Axes that hardly show are skipped: each costs three anisotropic reads
+fn sampleRock(wp: vec3f, dwpX: vec3f, dwpY: vec3f, N: vec3f, scale: f32) -> PBRSample {
   var w = pow(abs(N), vec3f(4.0));
-  w /= max(w.x + w.y + w.z, 1e-4);
-  var alb = vec3f(0.0);
-  var nrm = vec3f(0.0);
-  var arm = vec3f(0.0);
-  if (w.x > 0.04) {
-    let sx = sampleLayerGrad(wp.zy * scale, dwpX.zy * scale, dwpY.zy * scale, 12);
-    alb += sx.alb * w.x; nrm += sx.nrm * w.x; arm += sx.arm * w.x;
+  w = max(w / (w.x + w.y + w.z) - 0.06, vec3f(0.0));
+  w /= w.x + w.y + w.z;
+  let p = vec3f(wp.x, -wp.y, wp.z) * scale;
+  let px = vec3f(dwpX.x, -dwpX.y, dwpX.z) * scale;
+  let py = vec3f(dwpY.x, -dwpY.y, dwpY.z) * scale;
+  var r = PBRSample(vec3f(0.0), vec3f(0.0), vec3f(0.0));
+  if (w.x > 0.0) {
+    let s = sampleLayerGrad(p.zy, px.zy, py.zy, 12);
+    r.alb += s.alb * w.x; r.nrm += vec3f(0.0, s.nrm.y, s.nrm.x) * w.x; r.arm += s.arm * w.x;
   }
-  if (w.y > 0.04) {
-    let sy = sampleLayerGrad(wp.xz * scale, dwpX.xz * scale, dwpY.xz * scale, 12);
-    alb += sy.alb * w.y; nrm += sy.nrm * w.y; arm += sy.arm * w.y;
+  if (w.y > 0.0) {
+    let s = sampleLayerGrad(p.xz, px.xz, py.xz, 12);
+    r.alb += s.alb * w.y; r.nrm += vec3f(s.nrm.x, 0.0, -s.nrm.y) * w.y; r.arm += s.arm * w.y;
   }
-  if (w.z > 0.04) {
-    let sz = sampleLayerGrad(wp.xy * scale, dwpX.xy * scale, dwpY.xy * scale, 12);
-    alb += sz.alb * w.z; nrm += sz.nrm * w.z; arm += sz.arm * w.z;
+  if (w.z > 0.0) {
+    let s = sampleLayerGrad(p.xy, px.xy, py.xy, 12);
+    r.alb += s.alb * w.z; r.nrm += vec3f(s.nrm.xy, 0.0) * w.z; r.arm += s.arm * w.z;
   }
-  return PBRSample(alb, normalize(nrm + vec3f(0.0, 0.0, 1e-5)), arm);
+  return r;
 }
 
 fn evalTerrainPixel(inp: TVOut) -> SurfMRT {
@@ -268,6 +274,7 @@ fn evalTerrainPixel(inp: TVOut) -> SurfMRT {
   var alb = vec3f(0.0);
   var tNrm = vec3f(0.0, 0.0, 0.001);
   var arm = vec3f(0.0);
+  var push = vec3f(0.0);
 
   if (wUrban > 0.005) {
     let s = sampleLayerGrad(wp.xz * 0.22, dwpX.xz * 0.22, dwpY.xz * 0.22, 0);
@@ -296,20 +303,54 @@ fn evalTerrainPixel(inp: TVOut) -> SurfMRT {
     arm += s.arm * wMud;
   }
   if (wCanyon > 0.005) {
-    var s: PBRSample;
-    if (slopeAmt > 0.08 && (!fastTerrain || camD < 78.0)) {
-      s = sampleTriplanarCliff(wp, dwpX, dwpY, geoN, 0.16);
-    } else {
-      s = sampleAntiTile(wp.xz, dwpX.xz, dwpY.xz, 0.18, 12, macro1, singleDist || (fastTerrain && wCanyon < 0.25));
+    // Red earth under fallen needles, with rock where the ground is steep. The blue channel of these three sets
+    // is the scanned height: the higher material shows, so stones and ledges stick out of the earth
+    let steep = 1.0 - geoN.y + (macro2 - 0.5) * 0.14;
+    let rock = smoothstep(0.07, 0.21, steep);
+    let drift = vnoise(wp.xz * 0.62 + macro2 * 3.0);   // needles gather in drifts about 1.5 m wide
+    let litter = smoothstep(0.24, 0.60, macro2 * 0.55 + drift * 0.45) * (1.0 - rock * 0.55);
+    var ground = PBRSample(vec3f(0.0), vec3f(0.0), vec3f(0.0));
+    var groundH = 0.0;
+    if (rock < 0.99) {
+      var h1 = -1.0;
+      var h2 = -1.0;
+      var s1 = ground;
+      var s2 = ground;
+      if (litter < 0.99) {
+        s1 = sampleAntiTile(wp.xz, dwpX.xz, dwpY.xz, 0.52, 18, macro1, singleDist);
+        s1.alb = mix(vec3f(dot(s1.alb, vec3f(0.2126, 0.7152, 0.0722))), s1.alb, 0.72) * vec3f(0.86, 0.92, 0.94);
+        h1 = s1.arm.b + 1.0 - litter;
+      }
+      if (litter > 0.01) {
+        s2 = sampleLayerGrad(wp.xz * 0.46, dwpX.xz * 0.46, dwpY.xz * 0.46, 21);
+        s2.alb = mix(vec3f(dot(s2.alb, vec3f(0.2126, 0.7152, 0.0722))), s2.alb, 0.72) * vec3f(0.94, 0.78, 0.70);   // old needles under red dust
+        h2 = s2.arm.b * 0.7 + litter;
+      }
+      let top = max(h1, h2) - 0.25;
+      let b1 = max(h1 - top, 0.0);
+      let b2 = max(h2 - top, 0.0);
+      let k = b2 / (b1 + b2);
+      ground = PBRSample(mix(s1.alb, s2.alb, k), mix(s1.nrm, s2.nrm, k), mix(s1.arm, s2.arm, k));
+      groundH = ground.arm.b + 1.0 - rock;
     }
-    let strataTint = mix(vec3f(0.92, 0.86, 0.82), vec3f(1.12, 0.94, 0.84), sin(wp.y * 0.65 + macro1 * 3.0) * 0.5 + 0.5);
-    alb += s.alb * strataTint * wCanyon;
-    tNrm += s.nrm * wCanyon;
-    arm += s.arm * wCanyon;
+    var k = 0.0;
+    if (rock > 0.01) {
+      let s = sampleRock(wp, dwpX, dwpY, geoN, 0.34);
+      k = clamp((s.arm.b + rock - groundH) * 3.0 + 0.5, 0.0, 1.0);
+      let strata = mix(vec3f(0.90, 0.84, 0.82), vec3f(1.10, 0.97, 0.90), sin(wp.y * 1.9 + macro2 * 5.0) * 0.5 + 0.5);
+      let rockAlb = mix(vec3f(dot(s.alb, vec3f(0.2126, 0.7152, 0.0722))), s.alb, 0.72) * vec3f(0.92, 0.95, 0.96);
+      ground.alb = mix(ground.alb, rockAlb * strata, k);
+      ground.arm = mix(ground.arm, s.arm, k);
+      push = s.nrm * k * wCanyon;
+    }
+    // Hollows are damp and dark, high spots are dry and pale
+    alb += ground.alb * mix(0.74, 1.14, macro1) * mix(0.62, 1.12, smoothstep(0.15, 0.70, ground.arm.b)) * wCanyon;
+    tNrm += mix(ground.nrm, vec3f(0.0, 0.0, 1.0), k) * wCanyon;
+    arm += vec3f(ground.arm.rg, 0.0) * wCanyon;
   }
   if (wGravel > 0.005) {
     let s = sampleLayerGrad(wp.xz * 0.26, dwpX.xz * 0.26, dwpY.xz * 0.26, 15);
-    alb += s.alb * wGravel;
+    alb += s.alb * mix(vec3f(1.0), vec3f(0.74, 0.50, 0.38), clamp(inp.splat.w, 0.0, 1.0)) * wGravel;   // red dust in the canyon
     tNrm += s.nrm * wGravel;
     arm += s.arm * wGravel;
   }
@@ -318,7 +359,7 @@ fn evalTerrainPixel(inp: TVOut) -> SurfMRT {
   let T = normalize(vec3f(1.0, 0.0, 0.0) - geoN * geoN.x);
   let B = normalize(cross(geoN, T));
   let tn = normalize(vec3f(tNrm.xy * 1.15, max(0.25, tNrm.z)));
-  var N = normalize(T * tn.x + B * tn.y + geoN * tn.z);
+  var N = normalize(T * tn.x + B * tn.y + geoN * tn.z + push * 1.15);
 
   var ao = clamp(arm.r, 0.25, 1.0);
   var rough = clamp(arm.g, 0.18, 0.98);
@@ -364,6 +405,7 @@ fn terrain_mrt_fs(inp: TVOut) -> SurfMRT {
 //          1 = Urban Sidewalk Concrete (`concrete_pavement_02`)
 //          2 = Sloped Crushed Gravel Shoulder Skirt (`gravel_road`)
 //          3 = Glowing Cat's-Eye Highway Studs (HDR emissive amber!)
+//          4 = Raised kerb blocks (painted concrete with worn edges and tyre marks)
 // ============================================================================
 const SHADER_ROAD = /* wgsl */ `
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -383,7 +425,7 @@ struct RVIn {
   @location(0) pos: vec3f,
   @location(1) nrm: vec3f,
   @location(2) tan: vec3f,
-  @location(3) uvKind: vec3f, // x=u, y=v, z=kind (0=asphalt, 1=sidewalk, 2=gravel, 3=stud)
+  @location(3) uvKind: vec3f, // x=u, y=v, z=kind (0=asphalt, 1=sidewalk, 2=gravel, 3=stud, 4=kerb)
 }
 struct RVOut {
   @builtin(position) clipPos: vec4f,
@@ -397,6 +439,9 @@ struct RVOut {
 fn road_vs(inp: RVIn) -> RVOut {
   return RVOut(frame.viewProj * vec4f(inp.pos, 1.0), inp.pos, inp.nrm, inp.tan, inp.uvKind);
 }
+
+// Integral of the kerb colour pattern: two red blocks, then two white ones
+fn kerbRed(v: f32) -> f32 { return floor(v * 0.25) * 2.0 + min(fract(v * 0.25) * 4.0, 2.0); }
 
 fn evalRoadPixel(inp: RVOut) -> SurfMRT {
   let wp = inp.worldPos;
@@ -420,14 +465,86 @@ fn evalRoadPixel(inp: RVOut) -> SurfMRT {
     return shadeSurface(wp, geoN, col, 0.16, 0.2, 1.0, em, inp.clipPos.xy, 0.0);
   }
 
+  if (kind == 4) {
+    let dist = distance(frame.camPosTime.xyz, wp);
+    let near = 1.0 - smoothstep(22.0, 60.0, dist);
+    let guv = wp.xz * 0.62;
+    let gArm = textureSampleGrad(detailArr, anisoSamp, guv, 2, dxzX * 0.62, dxzY * 0.62).rgb;
+    let gn = textureSampleGrad(detailArr, anisoSamp, guv, 1, dxzX * 0.62, dxzY * 0.62).rgb * 2.0 - 1.0;
+    let w = max(length(vec2f(duvX.y, duvY.y)), 1e-3);
+    let red = (kerbRed(uv.y + w * 0.5) - kerbRed(uv.y - w * 0.5)) / w;
+    let block = floor(uv.y);
+    let t = fract(uv.y);
+    let m = uv.y * 1.45;
+    let tone = hash21(vec2f(block, 3.7));
+    let blotch = fbm3(wp.xz * 1.3);
+    let fine = vnoise(wp.xz * 9.0) * 0.6 + vnoise(wp.xz * 23.0) * 0.4;
+
+    // Paint wears off at the block edges and where wheels climb on
+    let rim = max(1.0 - smoothstep(0.0, 0.07, min(t, 1.0 - t)), max(1.0 - smoothstep(0.0, 0.10, uv.x), smoothstep(0.90, 0.97, uv.x)));
+    let bare = smoothstep(0.55, 0.78, fine * 0.42 + blotch * 0.38 + (1.0 - gArm.r) * 0.45 + rim * 0.26);
+    let paint = mix(vec3f(0.50, 0.48, 0.445), vec3f(0.285, 0.046, 0.040), red) * (0.78 + 0.26 * tone) * (0.62 + 0.60 * blotch) * (0.82 + 0.30 * gArm.r);
+    var alb = mix(paint, vec3f(0.23, 0.21, 0.19) * (0.7 + 0.5 * gArm.r), bare * 0.80);
+
+    // Rubber: bundles of thin scuffs where cars climbed on at an angle, plus a few tread prints
+    var rubber = 0.0;
+    for (var i = 0; i < 3; i++) {
+      let fi = f32(i);
+      let len = 7.0 + fi * 2.3;
+      let mm = m + fi * 4.7;
+      let cell = floor(mm / len);
+      let along = mm - (cell + 0.5) * len;
+      let h = vec3f(hash21(vec2f(cell, fi + 1.3)), hash21(vec2f(cell, fi + 7.9)), hash21(vec2f(cell, fi + 15.1)));
+      // Metres across the mark, its path bends slightly
+      let d = (uv.x - 0.22 - 0.46 * h.x) * 1.10 - along * (h.y - 0.35) * 0.30 - along * along * (h.z - 0.5) * 0.03;
+      let fade = 1.0 - smoothstep(len * 0.18, len * 0.46, abs(along));
+      let streaks = vnoise(vec2f(d * 42.0 + cell * 7.0, along * 0.55)) * 0.62 + vnoise(vec2f(d * 110.0, along * 1.3 + cell)) * 0.38;
+      let scuff = (1.0 - smoothstep(0.10, 0.34, abs(d))) * mix(0.42, smoothstep(0.40, 0.72, streaks), near);
+      let rib = smoothstep(0.10, 0.30, abs(fract(d * 17.0) - 0.5));
+      let print = (1.0 - smoothstep(0.085, 0.115, abs(d))) * mix(0.6, rib, near) * step(0.62, h.z) * 0.7;
+      rubber = max(rubber, max(scuff, print) * fade * (0.45 + 0.55 * h.y));
+    }
+    rubber = clamp(rubber * (0.60 + 0.70 * fine) + 0.26 * (1.0 - smoothstep(0.05, 0.50, uv.x)) * blotch, 0.0, 0.90);
+    alb = mix(alb, vec3f(0.020, 0.019, 0.019), rubber);
+
+    // Dust gathers in the joints and along the outer edge
+    let joint = 1.0 - smoothstep(0.008, 0.045, min(t, 1.0 - t));
+    let dust = clamp(max(joint * 0.8, smoothstep(0.55, 1.0, uv.x) * smoothstep(0.35, 0.65, blotch) * 0.65), 0.0, 1.0);
+    alb = mix(alb, vec3f(0.105, 0.070, 0.048), dust);
+
+    var N = normalize(geoN + (T * gn.x + B * gn.y) * 0.75 * near);
+    var rough = clamp(mix(0.66, 0.84, bare) - rubber * 0.12 + dust * 0.1, 0.4, 0.95);
+    let wet = clamp(surfSky.horizonCol.w, 0.0, 1.0) * (0.35 + 0.65 * smoothstep(0.35, 0.70, blotch));
+    alb *= mix(1.0, 0.66, wet);
+    rough = mix(rough, 0.32, wet);
+    N = normalize(mix(N, geoN, wet * 0.5));
+    let ao = clamp(gArm.r, 0.4, 1.0) * (1.0 - 0.55 * joint) * mix(0.6, 1.0, smoothstep(0.0, 0.05, uv.x));
+    if (dbg == 2u) { return SurfMRT(vec4f(N * 0.5 + 0.5, 1.0), vec4f(encodeNormalOctY(N), rough, 0.0)); }
+    return shadeSurface(wp, N, alb, rough, 0.0, ao, vec3f(0.0), inp.clipPos.xy, wet * 0.4);
+  }
+
   if (kind == 1 || kind == 2) {
     let baseIdx = select(15, 0, kind == 1);
     let sUV = select(wp.xz * 0.28, uv, kind == 1);
     let sDx = select(dxzX * 0.28, duvX, kind == 1);
     let sDy = select(dxzY * 0.28, duvY, kind == 1);
     var alb = srgbToLin(textureSampleGrad(terrainArr, anisoSamp, sUV, baseIdx, sDx, sDy).rgb);
-    let nRaw = textureSampleGrad(terrainArr, anisoSamp, sUV, baseIdx + 1, sDx, sDy).rgb * 2.0 - 1.0;
-    let arm = textureSampleGrad(terrainArr, anisoSamp, sUV, baseIdx + 2, sDx, sDy).rgb;
+    var nRaw = textureSampleGrad(terrainArr, anisoSamp, sUV, baseIdx + 1, sDx, sDy).rgb * 2.0 - 1.0;
+    var arm = textureSampleGrad(terrainArr, anisoSamp, sUV, baseIdx + 2, sDx, sDy).rgb;
+    if (kind == 2) {
+      // Canyon verge: the red soil of the slope washes over the gravel (same biome borders as the terrain mesh)
+      let canyon = max((1.0 - smoothstep(-245.0, -155.0, wp.x)) * (1.0 - smoothstep(115.0, 195.0, wp.z)), smoothstep(16.5, 24.5, wp.y));
+      if (canyon > 0.01) {
+        let sa = srgbToLin(textureSampleGrad(terrainArr, anisoSamp, wp.xz * 0.52, 18, dxzX * 0.52, dxzY * 0.52).rgb);
+        let sn = textureSampleGrad(terrainArr, anisoSamp, wp.xz * 0.52, 19, dxzX * 0.52, dxzY * 0.52).rgb * 2.0 - 1.0;
+        let sm = textureSampleGrad(terrainArr, anisoSamp, wp.xz * 0.52, 20, dxzX * 0.52, dxzY * 0.52).rgb;
+        let wash = canyon * (0.55 + 0.45 * smoothstep(0.30, 0.62, vnoise(wp.xz * 0.9) * 0.6 + uv.x * 0.5));
+        let red = mix(vec3f(dot(sa, vec3f(0.2126, 0.7152, 0.0722))), sa, 0.72) * vec3f(0.86, 0.92, 0.94);
+        alb = mix(alb * mix(vec3f(1.0), vec3f(0.74, 0.50, 0.38), canyon), red, wash);
+        nRaw = mix(nRaw, sn, wash);
+        arm = mix(arm, sm, wash);
+      }
+    }
     var N = normalize(T * nRaw.x * 1.1 + B * nRaw.y * 1.1 + geoN * max(0.3, nRaw.z));
     var rough = clamp(arm.g, 0.25, 0.96);
     var wetCover = 0.0;
@@ -443,9 +560,13 @@ fn evalRoadPixel(inp: RVOut) -> SurfMRT {
   }
 
   // KIND 0: AAA 1024x1024 Photographed Highway Asphalt + Shared Weather Wetness (Film ~0.26 / Puddle ~0.07)
-  var alb = srgbToLin(textureSampleGrad(asphaltArr, anisoSamp, uv, 0, duvX, duvY).rgb);
-  let nRaw = textureSampleGrad(asphaltArr, anisoSamp, uv, 1, duvX, duvY).rgb * 2.0 - 1.0;
-  let arm = textureSampleGrad(asphaltArr, anisoSamp, uv, 2, duvX, duvY).rgb;
+  // The photo has painted kerbs at both edges: real kerb blocks stand there now, so plain asphalt replaces the paint
+  let edgeU = min(uv.x, 1.0 - uv.x);
+  let roadU = select(edgeU, 0.160 - edgeU, edgeU < 0.066);
+  let auv = vec2f(select(roadU, 1.0 - roadU, uv.x > 0.5), uv.y);
+  var alb = srgbToLin(textureSampleGrad(asphaltArr, anisoSamp, auv, 0, duvX, duvY).rgb);
+  let nRaw = textureSampleGrad(asphaltArr, anisoSamp, auv, 1, duvX, duvY).rgb * 2.0 - 1.0;
+  let arm = textureSampleGrad(asphaltArr, anisoSamp, auv, 2, duvX, duvY).rgb;
 
   let toCam = frame.camPosTime.xyz - wp;
   let dist = length(toCam);
@@ -474,7 +595,7 @@ fn evalRoadPixel(inp: RVOut) -> SurfMRT {
   let fastRoad = (i32(round(surfSky.cloudCol.w)) & 1) != 0;
   let scanNear = select(48.0, 34.0, fastRoad);
   let scanFar = select(68.0, 50.0, fastRoad);
-  let scanW = (1.0 - curb) * (1.0 - smoothstep(scanNear, scanFar, dist));
+  let scanW = (1.0 - curb * inUrban) * (1.0 - smoothstep(scanNear, scanFar, dist));
   let macroWear = fbm3(wp.xz * 0.042);
   if (scanW > 0.001) {
     // Dual-scale 35-deg rotated scanned asphalt: each 2.5 cm world cell picks ONE copy (3 fetches instead of 6, scattered seam)
@@ -503,9 +624,10 @@ fn evalRoadPixel(inp: RVOut) -> SurfMRT {
     let fixP = step(0.86, ch) * smoothstep(0.05, 0.065, edge);
     let road = sAlb * mix(0.60, 0.82, wearN) * (1.0 - 0.16 * tyre) * (1.0 - 0.42 * fixP);
     let keep = paintMask * clamp(smoothstep(0.30, 0.62, sArm.r + 0.25 * wearN) * 1.05 - 0.35 * tyre * smoothstep(0.45, 0.70, wearN), 0.0, 1.0);
-    let dirtyPaint = min(alb, vec3f(0.62)) * mix(0.72, 1.0, sArm.r);
+    let chip = smoothstep(0.018, 0.045, sAlb.g) * (1.0 - 0.75 * smoothstep(0.60, 0.78, vnoise(wp.xz * 5.3) * 0.55 + vnoise(wp.xz * 17.0) * 0.45));
+    let dirtyPaint = min(alb, vec3f(0.56)) * mix(0.66, 1.0, sArm.r) * (0.78 + 0.34 * vnoise(wp.xz * 1.7));
 
-    alb = mix(alb, mix(road, dirtyPaint, keep), scanW);
+    alb = mix(alb, mix(road, dirtyPaint, keep * chip), scanW);
     ao = mix(ao, clamp(sArm.r * 1.12, 0.25, 1.0), scanW);
     rough = mix(rough, clamp(mix(sArm.g, 0.58, keep * 0.7) - 0.10 * tyre, 0.34, 0.92), scanW);
     metal *= 1.0 - scanW;
@@ -531,23 +653,16 @@ fn evalRoadPixel(inp: RVOut) -> SurfMRT {
     }
   }
 
-  // Exclude raised outer FIA red-white curbs (u < 0.064 || u > 0.936), while allowing wet downtown granite gutters!
-  let roadInterior = mix(
-    smoothstep(0.062, 0.115, uv.x) * smoothstep(0.938, 0.885, uv.x),
-    1.0,
-    inUrban,
-  );
-
   // Weather-driven wetness with organic dry/damp patches & raised thermoplastic paint drainage so lane markings stay legible!
   let filmGlobal = clamp(surfSky.horizonCol.w, 0.0, 1.0);
   let puddleGlobal = clamp(surfSky.sunGlowCol.w, 0.0, 1.0);
 
   let patchNoise = smoothstep(0.16, 0.56, fbm3(wp.xz * 0.036 + vec2f(-11.4, 6.2)));
-  let wet = filmGlobal * (0.34 + 0.66 * patchNoise) * roadInterior;
+  let wet = filmGlobal * (0.34 + 0.66 * patchNoise);
 
   let pn = vnoise(wp.xz * 0.21) * 0.60 + vnoise(wp.xz * 0.68 + vec2f(7.0, 3.0)) * 0.28 + vnoise(wp.xz * 2.1) * 0.12;
   let puddleThresh = mix(0.68, 0.53, puddleGlobal);
-  let puddle = smoothstep(puddleThresh, puddleThresh + 0.10, pn) * puddleGlobal * roadInterior * (1.0 - paintMask * 0.90);
+  let puddle = smoothstep(puddleThresh, puddleThresh + 0.10, pn) * puddleGlobal * (1.0 - paintMask * 0.90);
   let film = wet * (1.0 - puddle);
 
   if (wet > 0.005 || puddle > 0.005) {
@@ -587,98 +702,118 @@ fn road_mrt_fs(inp: RVOut) -> SurfMRT {
 `;
 
 // ============================================================================
-// CPU Geometry Builders (256x256 Smooth Splat Terrain + 3D Crowned Highway)
+// CPU Geometry Builders (Smooth Splat Terrain + 3D Crowned Highway)
 // ============================================================================
-function buildSmoothSplatTerrainGeo() {
-  const N = 224; // 50,176 quads = 100,352 crisp sculpted triangles!
-  const span = WORLD_HALF * 2;
-  const step = span / N;
-  const st = N + 1;
-  const count = st * st;
+export function buildSmoothSplatTerrainGeo() {
+  const N = 224; // coarse quads per side, 6.07 m each
+  const S = 4;   // a quad with slope relief is split S x S (1.5 m), the others stay whole
+  const F = N * S, st = F + 1, cell = (WORLD_HALF * 2) / F;
+  const height = new Float32Array(st * st).fill(NaN), edge = new Float32Array(st * st), slot = new Int32Array(st * st).fill(-1);
+  const relief = new Float32Array(st * st);
+  const verts = [], indices = [];
 
-  const hGrid = new Float32Array(count);
+  // Visible ground height at a point of the fine grid, computed once per point
+  const heightAt = (gx, gz) => {
+    gx = Math.max(0, Math.min(F, gx)); gz = Math.max(0, Math.min(F, gz));
+    const k = gz * st + gx;
+    if (height[k] === height[k]) return height[k];
+    const x = gx * cell - WORLD_HALF, z = gz * cell - WORLD_HALF, r = queryRoad(x, z);
+    let y = getTerrainHeight(x, z, r);
+    // Depress roadbed cleanly beneath ALL road segments & Central Arena so curved hills/canyons NEVER poke through asphalt!
+    if (r.dist < r.halfWidth + 3.4) {
+      const cut = 1.0 - smoothstep(r.halfWidth - 0.2, r.halfWidth + 3.2, r.dist);
+      y = Math.min(y, r.roadY - 0.36) * cut + y * (1.0 - cut);
+    }
+    const rad = Math.hypot(x, z);
+    if (rad < 52) {
+      const pCut = 1.0 - smoothstep(48, 52, rad);
+      y = Math.min(y, 3.02) * pCut + y * (1.0 - pCut);
+    }
+    edge[k] = r.dist - r.halfWidth;
+    relief[k] = slopeReliefAmount(r, y);
+    return (height[k] = y);
+  };
+
+  const split = new Uint8Array(N * N);
   for (let iz = 0; iz <= N; iz++) {
-    const z = -WORLD_HALF + (iz / N) * span;
     for (let ix = 0; ix <= N; ix++) {
-      const x = -WORLD_HALF + (ix / N) * span;
-      let y = getTerrainHeight(x, z);
-      // Depress roadbed cleanly beneath ALL road segments & Central Arena so curved hills/canyons NEVER poke through asphalt!
-      const r = queryRoad(x, z);
-      if (r.dist < r.halfWidth + 3.4) {
-        const cut = 1.0 - smoothstep(r.halfWidth - 0.2, r.halfWidth + 3.2, r.dist);
-        y = Math.min(y, r.roadY - 0.36) * cut + y * (1.0 - cut);
+      heightAt(ix * S, iz * S);
+      if (relief[iz * S * st + ix * S] < 0.02) continue;
+      for (const [qx, qz] of [[ix - 1, iz - 1], [ix, iz - 1], [ix - 1, iz], [ix, iz]]) {
+        if (qx >= 0 && qz >= 0 && qx < N && qz < N) split[qz * N + qx] = 1;
       }
-      const rad = Math.hypot(x, z);
-      if (rad < 52) {
-        const pCut = 1.0 - smoothstep(48, 52, rad);
-        y = Math.min(y, 3.02) * pCut + y * (1.0 - pCut);
-      }
-      hGrid[iz * st + ix] = y;
     }
   }
+  const isSplit = (ix, iz) => ix >= 0 && iz >= 0 && ix < N && iz < N && split[iz * N + ix] === 1;
 
   // Vertex stride: 12 floats (pos3 + nrm3 + splat4 + extra2 = 48 bytes)
-  const verts = new Float32Array(count * 12);
-  for (let iz = 0; iz <= N; iz++) {
-    const z = -WORLD_HALF + (iz / N) * span;
-    for (let ix = 0; ix <= N; ix++) {
-      const x = -WORLD_HALF + (ix / N) * span;
-      const k = iz * st + ix;
-      const y = hGrid[k];
+  const vertex = (gx, gz) => {
+    const k = gz * st + gx;
+    if (slot[k] >= 0) return slot[k];
+    const y = heightAt(gx, gz), x = gx * cell - WORLD_HALF, z = gz * cell - WORLD_HALF;
+    const cx = Math.floor(gx / S), cz = Math.floor(gz / S), onX = gx % S === 0, onZ = gz % S === 0;
+    const e = isSplit(cx, cz) || (onX && isSplit(cx - 1, cz)) || (onZ && isSplit(cx, cz - 1)) || (onX && onZ && isSplit(cx - 1, cz - 1)) ? 1 : S;
+    let nx = heightAt(gx - e, gz) - heightAt(gx + e, gz), ny = 2 * e * cell, nz = heightAt(gx, gz - e) - heightAt(gx, gz + e);
+    const nl = Math.hypot(nx, ny, nz);
+    nx /= nl; ny /= nl; nz /= nl;
 
-      const hL = hGrid[iz * st + Math.max(0, ix - 1)];
-      const hR = hGrid[iz * st + Math.min(N, ix + 1)];
-      const hD = hGrid[Math.max(0, iz - 1) * st + ix];
-      const hU = hGrid[Math.min(N, iz + 1) * st + ix];
-      let nx = hL - hR, ny = 2 * step, nz = hD - hU;
-      const nl = Math.hypot(nx, ny, nz) || 1;
-      nx /= nl; ny /= nl; nz /= nl;
+    // SMOOTH CONTINUOUS MULTI-BIOME SPLAT WEIGHTS (ZERO hard 10m sawtooth boundaries!)
+    const rad = Math.hypot(x, z);
+    const urbanPlaza = 1.0 - smoothstep(66, 94, rad);
+    const urbanCity = smoothstep(118, 152, z) * (1.0 - smoothstep(262, 305, Math.abs(x))) * smoothstep(1.1, 1.8, y);
+    const wUrban = Math.min(1, Math.max(urbanPlaza, urbanCity));
 
-      // SMOOTH CONTINUOUS MULTI-BIOME SPLAT WEIGHTS (ZERO hard 10m sawtooth boundaries!)
-      const rad = Math.hypot(x, z);
-      const urbanPlaza = 1.0 - smoothstep(66, 94, rad);
-      const urbanCity = smoothstep(118, 152, z) * (1.0 - smoothstep(262, 305, Math.abs(x))) * smoothstep(1.1, 1.8, y);
-      const wUrban = Math.min(1, Math.max(urbanPlaza, urbanCity));
+    // Golden Coastal Sand: smoothly rises near sea level and along Eastern Oceanfront Promenade!
+    const beachElev = 1.0 - smoothstep(1.5, 4.6, y);
+    const eastCoast = smoothstep(275, 345, x) * (1.0 - smoothstep(-230, -145, z)) * (1.0 - smoothstep(4.2, 8.2, y));
+    const wSand = Math.min(1, Math.max(beachElev, eastCoast)) * (1 - wUrban);
 
-      // Golden Coastal Sand: smoothly rises near sea level and along Eastern Oceanfront Promenade!
-      const beachElev = 1.0 - smoothstep(1.5, 4.6, y);
-      const eastCoast = smoothstep(275, 345, x) * (1.0 - smoothstep(-230, -145, z)) * (1.0 - smoothstep(4.2, 8.2, y));
-      const wSand = Math.min(1, Math.max(beachElev, eastCoast)) * (1 - wUrban);
+    // Sunset Red Canyon & High Alpine Peaks
+    const westCanyon = smoothstep(-155, -245, x) * (1.0 - smoothstep(115, 195, z));
+    const highPeak = smoothstep(16.5, 24.5, y);
+    const wCanyon = Math.min(1, Math.max(westCanyon, highPeak)) * (1 - wUrban) * (1 - wSand * 0.7);
 
-      // Sunset Red Canyon & High Alpine Peaks
-      const westCanyon = smoothstep(-155, -245, x) * (1.0 - smoothstep(115, 195, z));
-      const highPeak = smoothstep(16.5, 24.5, y);
-      const wCanyon = Math.min(1, Math.max(westCanyon, highPeak)) * (1 - wUrban) * (1 - wSand * 0.7);
+    // Alpine Meadow Grass fills remaining non-urban, non-sand, non-canyon terrain seamlessly!
+    const wGrass = Math.max(0, 1.0 - Math.min(1.0, wUrban + wSand + wCanyon));
 
-      // Alpine Meadow Grass fills remaining non-urban, non-sand, non-canyon terrain seamlessly!
-      const wGrass = Math.max(0, 1.0 - Math.min(1.0, wUrban + wSand + wCanyon));
+    // Sleek narrow roadside crushed gravel verge hugging every non-downtown highway!
+    const gravelCollar = (1.0 - smoothstep(0.15, 1.55, edge[k])) * (1 - wUrban);
 
-      // Sleek narrow roadside crushed gravel verge hugging every non-downtown highway!
-      const r = queryRoad(x, z);
-      const gravelCollar = (1.0 - smoothstep(r.halfWidth + 0.15, r.halfWidth + 1.55, r.dist)) * (1 - wUrban);
+    // Alpine Forest Floor Mud/Needles weight increases on shaded hills & northern pine forests
+    const forestMud = smoothstep(-10, -180, z) * 0.65 + smoothstep(6.0, 16.0, y) * 0.35;
 
-      // Alpine Forest Floor Mud/Needles weight increases on shaded hills & northern pine forests
-      const forestMud = smoothstep(-10, -180, z) * 0.65 + smoothstep(6.0, 16.0, y) * 0.35;
+    verts.push(x, y, z, nx, ny, nz, wUrban, wSand, wGrass, wCanyon, gravelCollar, forestMud);
+    return (slot[k] = verts.length / 12 - 1);
+  };
 
-      const o = k * 12;
-      verts[o] = x; verts[o + 1] = y; verts[o + 2] = z;
-      verts[o + 3] = nx; verts[o + 4] = ny; verts[o + 5] = nz;
-      verts[o + 6] = wUrban; verts[o + 7] = wSand; verts[o + 8] = wGrass; verts[o + 9] = wCanyon;
-      verts[o + 10] = gravelCollar; verts[o + 11] = forestMud;
-    }
-  }
-
-  const indices = new Uint32Array(N * N * 6);
-  let io = 0;
+  const quad = (x, z, w) => {
+    const a = vertex(x, z), b = vertex(x + w, z), c = vertex(x, z + w), d = vertex(x + w, z + w);
+    indices.push(a, c, d, a, d, b);
+  };
   for (let iz = 0; iz < N; iz++) {
     for (let ix = 0; ix < N; ix++) {
-      const a = iz * st + ix, b = a + 1, c = a + st, d = c + 1;
-      indices[io++] = a; indices[io++] = c; indices[io++] = d;
-      indices[io++] = a; indices[io++] = d; indices[io++] = b;
+      const x = ix * S, z = iz * S;
+      if (isSplit(ix, iz)) {
+        for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) quad(x + i, z + j, 1);
+        continue;
+      }
+      const left = isSplit(ix - 1, iz), down = isSplit(ix, iz + 1), right = isSplit(ix + 1, iz), up = isSplit(ix, iz - 1);
+      if (!left && !down && !right && !up) { quad(x, z, S); continue; }
+      // A whole quad next to split ones is a fan that uses every vertex of their edges, so the ground has no cracks
+      const rim = [];
+      for (let i = 0; i < S; i += left ? 1 : S) rim.push(vertex(x, z + i));
+      for (let i = 0; i < S; i += down ? 1 : S) rim.push(vertex(x + i, z + S));
+      for (let i = 0; i < S; i += right ? 1 : S) rim.push(vertex(x + S, z + S - i));
+      for (let i = 0; i < S; i += up ? 1 : S) rim.push(vertex(x + S - i, z));
+      const mid = vertex(x + S / 2, z + S / 2);
+      for (let i = 0; i < rim.length; i++) indices.push(mid, rim[i], rim[(i + 1) % rim.length]);
     }
   }
-  return { verts, indices };
+  return { verts: new Float32Array(verts), indices: new Uint32Array(indices) };
 }
+
+/** Length of one kerb block in metres, before it is rounded to fit the road. */
+const KERB_BLOCK = 1.45;
 
 function buildAAARoadNetworkGeo() {
   // Stride: 12 floats (pos3 + nrm3 + tan3 + uvKind3 = 48 bytes)
@@ -708,21 +843,79 @@ function buildAAARoadNetworkGeo() {
     }
   };
 
+  const addKerbs = (seg, first, chords, secondary) => {
+    const pts = seg.pts, n = pts.length, hw = seg.halfWidth, inner = hw * KERB_INNER, width = hw - inner;
+    const ends = [0];
+    for (let i = 0; i < chords; i++) {
+      const a = pts[(first + i) % n], b = pts[(first + i + 1) % n];
+      ends.push(ends[i] + Math.hypot(b.x - a.x, b.z - a.z));
+    }
+    // Two blocks per colour, and whole colour pairs, so a closed road has no odd stripe at its seam
+    const blocks = 4 * Math.round(ends[chords] / 4 / KERB_BLOCK), len = ends[chords] / blocks;
+    const base = roadCrown(hw * 0.88, hw, secondary);
+    // Across: [share of the width, height, outward normal, up normal]
+    const across = [
+      [0, -0.03, -1, 0.35],
+      [KERB_PROFILE[0][0], base + KERB_PROFILE[0][1], -0.35, 1],
+      [KERB_PROFILE[1][0], base + KERB_PROFILE[1][1], 0.06, 1],
+      [KERB_PROFILE[2][0], base + KERB_PROFILE[2][1], 0.7, 0.8],
+      [1, -0.14, 1, 0.15],
+    ];
+    // Along: [share of the length, drop of the rounded end, normal along the road]. Each block also rises a little
+    // towards its far end, which gives the saw-tooth outline of a race kerb
+    const along = [[0.010, 0.034, -0.9], [0.040, 0, -0.1], [0.960, 0, 0.1], [0.990, 0.034, 0.9]];
+    for (const side of [-1, 1]) {
+      let c = 0;
+      for (let k = 0; k < blocks; k++) {
+        const at = (s) => {
+          while (c < chords - 1 && s > ends[c + 1]) c++;
+          while (c > 0 && s < ends[c]) c--;
+          const a = pts[(first + c) % n], b = pts[(first + c + 1) % n], l = ends[c + 1] - ends[c], t = (s - ends[c]) / l;
+          return {
+            x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t,
+            nx: (a.nx + (b.nx - a.nx) * t) * side, nz: (a.nz + (b.nz - a.nz) * t) * side,
+            tx: (b.x - a.x) / l, tz: (b.z - a.z) / l,
+          };
+        };
+        const mid = at((k + 0.5) * len), off = inner + width * 0.5;
+        if (!hasKerb(mid.x + mid.nx * off, mid.z + mid.nz * off, seg.id)) continue;
+        const settle = (Math.sin(k * 12.9898 + side * 4.1) * 43758.5453 % 1) * 0.006; // Blocks never lie perfectly level
+        const start = vArr.length / 12;
+        for (const [t, drop, nt] of along) {
+          const p = at((k + t) * len);
+          across.forEach(([u, h, no, nu], j) => {
+            const o = inner + width * u, top = j > 0 && j < 4;
+            const x = p.nx * no + p.tx * nt, z = p.nz * no + p.tz * nt, l = Math.hypot(x, nu, z);
+            pushV(
+              p.x + p.nx * o, p.y + (top ? h - drop + settle + (t - 0.5) * u * 0.03 : h), p.z + p.nz * o,
+              x / l, nu / l, z / l, p.tx, 0, p.tz, u, k + t + (side > 0 ? blocks : 0), 4,
+            );
+          });
+        }
+        for (let i = 0; i < 3; i++) {
+          for (let j = 0; j < 4; j++) {
+            const q = start + i * 5 + j;
+            addQuad(q, q + 1, q + 6, q + 5);
+          }
+        }
+      }
+    }
+  };
+
   for (const seg of ROAD_SEGMENTS) {
     const pts = seg.pts, hw = seg.halfWidth, n = pts.length;
     const isSecondary = !seg.closed;
     // Trim cross-road start/end by 1 point & drop 2.5cm below main_loop/roundabout so junctions NEVER z-fight or show bars!
     const iStart = isSecondary ? 1 : 0;
     const count = seg.closed ? n + 1 : Math.max(2, n - 1);
-    const yLayerOff = isSecondary ? -0.025 : 0.0;
 
     // 1. Crowned Highway Asphalt Ribbon (+4cm center drainage camber, elevated cleanly above depressed roadbed!)
     const cols = [
-      { off: -hw,        dy: 0.06 + yLayerOff, u: 0.0 },
-      { off: -hw * 0.88, dy: 0.08 + yLayerOff, u: 0.06 },
-      { off:  0.0,       dy: 0.115 + yLayerOff, u: 0.5 },
-      { off:  hw * 0.88, dy: 0.08 + yLayerOff, u: 0.94 },
-      { off:  hw,        dy: 0.06 + yLayerOff, u: 1.0 },
+      { off: -hw, u: 0.0 },
+      { off: -hw * 0.88, u: 0.06 },
+      { off: 0.0, u: 0.5 },
+      { off: hw * 0.88, u: 0.94 },
+      { off: hw, u: 1.0 },
     ];
     const roadBase = vArr.length / 12;
     const ringCount = count - iStart;
@@ -734,7 +927,7 @@ function buildAAARoadNetworkGeo() {
       const vCoord = s * 0.072;
       for (const c of cols) {
         pushV(
-          p.x + p.nx * c.off, p.y + c.dy, p.z + p.nz * c.off,
+          p.x + p.nx * c.off, p.y + roadCrown(c.off, hw, isSecondary), p.z + p.nz * c.off,
           0, 1, 0, p.nx, 0, p.nz, c.u, vCoord, 0,
         );
       }
@@ -752,12 +945,15 @@ function buildAAARoadNetworkGeo() {
     if (seg.id === 'main_loop') {
       for (let i = 0; i < n; i += 2) {
         const p = pts[i];
-        const yS = p.y + 0.13;
+        const yS = p.y + 0.13, edge = hw - 1.27; // Between the white line and the kerb
         addStudBox(p.x, yS, p.z, 0.20, 0.04, 0.28);
-        addStudBox(p.x - p.nx * (hw - 0.72), yS - 0.02, p.z - p.nz * (hw - 0.72), 0.16, 0.04, 0.24);
-        addStudBox(p.x + p.nx * (hw - 0.72), yS - 0.02, p.z + p.nz * (hw - 0.72), 0.16, 0.04, 0.24);
+        addStudBox(p.x - p.nx * edge, yS - 0.03, p.z - p.nz * edge, 0.16, 0.04, 0.24);
+        addStudBox(p.x + p.nx * edge, yS - 0.03, p.z + p.nz * edge, 0.16, 0.04, 0.24);
       }
     }
+
+    // 1c. Raised kerb: separate sloped concrete blocks with rounded edges
+    addKerbs(seg, iStart, ringCount - 1, isSecondary);
 
     // 2. Narrow 1.25m Sloped Gravel Shoulder Apron Skirts (ONLY on non-urban segments & skipping junction overlaps!)
     if (!isSecondary) {
@@ -965,7 +1161,7 @@ export class TerrainRoadPlugin {
     });
     this.skyUbo = d.createBuffer({ size: 64, usage: U.UNIFORM | U.COPY_DST });
 
-    // Load all 24 real photographed Poly Haven AVIF PBR maps in parallel!
+    // Load all 30 real photographed Poly Haven AVIF PBR maps in parallel!
     const base = this.assetsBase;
     const [asphaltTex, detailTex, terrainTex] = await Promise.all([
       this._loadTextureArray([`${base}/asphalt_alb.avif`, `${base}/asphalt_nor.avif`, `${base}/asphalt_arm.avif`], 1024),
@@ -977,13 +1173,15 @@ export class TerrainRoadPlugin {
         `${base}/mud_alb.avif`,      `${base}/mud_nor.avif`,      `${base}/mud_arm.avif`,
         `${base}/cliff_alb.avif`,    `${base}/cliff_nor.avif`,    `${base}/cliff_arm.avif`,
         `${base}/gravel_alb.avif`,   `${base}/gravel_nor.avif`,   `${base}/gravel_arm.avif`,
+        `${base}/soil_alb.avif`,     `${base}/soil_nor.avif`,     `${base}/soil_arm.avif`,
+        `${base}/needles_alb.avif`,  `${base}/needles_nor.avif`,  `${base}/needles_arm.avif`,
       ], 512),
     ]);
     this.asphaltTex = asphaltTex;
     this.detailTex = detailTex;
     this.terrainTex = terrainTex;
 
-    // Upload 224x224 smooth splat terrain & crowned 3D highway geometry
+    // Upload the smooth splat terrain & crowned 3D highway geometry
     const tGeo = buildSmoothSplatTerrainGeo();
     this.tVBuf = d.createBuffer({ size: tGeo.verts.byteLength, usage: U.VERTEX | U.COPY_DST });
     this.tIBuf = d.createBuffer({ size: tGeo.indices.byteLength, usage: U.INDEX | U.COPY_DST });

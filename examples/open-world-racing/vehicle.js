@@ -10,8 +10,10 @@
  * - Tactile FIA Apex Curb Rumble tracking + Gearshift surge impulse + 3D Doppler Traffic Pass-by detection
  */
 import {
-  MAIN_LOOP, MAIN_LOOP_LENGTH, getWorldSurface, getSurfaceNormal, queryRoad, getDistrictName,
+  MAIN_LOOP, MAIN_LOOP_LENGTH, ROAD_SEGMENTS, getWorldSurface, queryRoad, roadCrown, getDistrictName,
 } from './world-data.mjs';
+
+const MAIN_HALF_WIDTH = ROAD_SEGMENTS[0].halfWidth;
 
 const DEFAULT_WHEEL_OFFSETS = [
   { x:  0.94, y: 0.36, z:  1.42, front: true },  // FL
@@ -136,7 +138,6 @@ export class PlayerVehicle {
     this.headLightPos = new Float32Array(3);
     this.tailLightPos = new Float32Array(3);
 
-    this._nrmTmp = [0, 1, 0];
     this._qYaw = new Float32Array(4);
     this._qPitch = new Float32Array(4);
     this._qRoll = new Float32Array(4);
@@ -348,6 +349,9 @@ export class PlayerVehicle {
 
     // 4-Corner Individual Wheel Ground Sampling + Curb Rumble Strip Detection!
     let curbHits = 0;
+    // Least-squares plane through the 4 contacts: a height step tilts the body only as far as the wheels really stand
+    const wheelMidZ = this.wheelOffsets.reduce((sum, w) => sum + w.z, 0) / 4;
+    let sumXH = 0, sumZH = 0, sumXX = 0, sumZZ = 0;
     const cYaw = Math.cos(this.yaw), sYaw = Math.sin(this.yaw);
     for (let i = 0; i < 4; i++) {
       const wo = this.wheelOffsets[i];
@@ -355,6 +359,9 @@ export class PlayerVehicle {
       const wz = this.z - wo.x * sYaw + wo.z * cYaw;
       const ws = getWorldSurface(wx, wz);
       if (ws.surface === 'curb') curbHits++;
+      const armZ = wo.z - wheelMidZ;
+      sumXH += wo.x * (ws.y - this.y); sumXX += wo.x * wo.x;
+      sumZH += armZ * (ws.y - this.y); sumZZ += armZ * armZ;
       // Spring-damper toward exact ground delta under this corner!
       const targetComp = this.grounded ? clamp(ws.y - this.y, -0.07, 0.11) : -0.085;
       const springF = (targetComp - this.wheelTravel[i]) * 140 - this.wheelTravelVel[i] * 18;
@@ -367,15 +374,10 @@ export class PlayerVehicle {
     this.curbRumble += (targetCurb - this.curbRumble) * Math.min(1, dt * 16);
 
     // Smooth slope alignment (+pitch tilts +Z nose DOWN, +roll lifts +X LEFT side!)
-    const nrm = getSurfaceNormal(this.x, this.z, this._nrmTmp);
-    const nfx = Math.sin(this.yaw), nfz = Math.cos(this.yaw);
-    const nlx = Math.cos(this.yaw), nlz = -Math.sin(this.yaw); // local +X (LEFT in right-handed +Z fwd)
     const targetSlopePitch = this.grounded
-      ? Math.asin(clamp(nrm[0] * nfx + nrm[2] * nfz, -0.55, 0.55))
+      ? clamp(-Math.atan(sumZH / sumZZ), -0.58, 0.58)
       : clamp(-this.vy * 0.024, -0.32, 0.28);
-    const targetSlopeRoll = this.grounded
-      ? -Math.asin(clamp(nrm[0] * nlx + nrm[2] * nlz, -0.45, 0.45))
-      : 0;
+    const targetSlopeRoll = this.grounded ? clamp(Math.atan(sumXH / sumXX), -0.47, 0.47) : 0;
     this.pitch += (targetSlopePitch - this.pitch) * Math.min(1, dt * 9.5);
     this.roll += (targetSlopeRoll - this.roll) * Math.min(1, dt * 9.5);
 
@@ -519,6 +521,12 @@ export class PlayerVehicle {
       quatMul(this._qPitch, this._qTmp, this._qRoll);
       quatMul(this._qWheel, q, this._qPitch);
       scene.setRotationQuat(carIds.wheels[i], this._qWheel[0], this._qWheel[1], this._qWheel[2], this._qWheel[3]);
+
+      if (carIds.calipers?.length) {
+        quatMul(this._qWheel, q, this._qTmp); // Steering without the spin
+        scene.setPosition(carIds.calipers[i], this.x + this._vTmp[0], by + this._vTmp[1], this.z + this._vTmp[2]);
+        scene.setRotationQuat(carIds.calipers[i], this._qWheel[0], this._qWheel[1], this._qWheel[2], this._qWheel[3]);
+      }
     }
 
     const setAnchor = (out, lx, ly, lz) => {
@@ -587,7 +595,7 @@ export class TrafficSystem {
       const tx = (a.tx + (b.tx - a.tx) * t) * c.dir, ty = (a.ty + (b.ty - a.ty) * t) * c.dir, tz = (a.tz + (b.tz - a.tz) * t) * c.dir;
       const curv = (a.curv + (b.curv - a.curv) * t) * c.dir;
 
-      c.x = cx + nx * c.laneOff; c.y = cy + 0.08; c.z = cz + nz * c.laneOff;
+      c.x = cx + nx * c.laneOff; c.y = cy + roadCrown(c.laneOff, MAIN_HALF_WIDTH); c.z = cz + nz * c.laneOff;
       c.yaw = Math.atan2(tx, tz);
       const pitch = -Math.asin(clamp(ty, -0.45, 0.45));
 

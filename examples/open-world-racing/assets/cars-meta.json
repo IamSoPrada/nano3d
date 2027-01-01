@@ -5,9 +5,9 @@
       "name": "Ferrari 458 Italia",
       "n3d": "./assets/ferrari_458.n3d",
       "sourceGlbKb": 1642.2,
-      "compiledN3dKb": 2258.5,
-      "triangles": 358788,
-      "texLayers": 0,
+      "compiledN3dKb": 2322.09,
+      "triangles": 369252,
+      "texLayers": 3,
       "bounds": {
         "width": 2.27,
         "height": 1.126,

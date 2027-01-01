@@ -20,6 +20,12 @@
       </div>
     </div>
 
+    <div id="photoPanel" class="photo-panel" hidden>
+      <label>Угол обзора <input id="photoFov" type="range" min="15" max="75" step="1" value="40" class="race-range" /></label>
+      <label>Размытие фона <input id="photoBlur" type="range" min="0" max="1" step="0.05" value="0.5" class="race-range" /></label>
+      <button id="btnPhotoExit" type="button" class="hud-btn">Выйти (P)</button>
+    </div>
+
     <!-- Floating HUD Layer (pointer-events: none except interactive controls) -->
     <div class="hud-layer">
       <!-- Top Row: Radar Minimap (Left) + Dynamic Event Banner (Center) + Telemetry & Controls (Right) -->
@@ -79,6 +85,10 @@
             <button id="btnCam" type="button" class="hud-btn" title="Режим камеры (C)">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
               <span id="btnCamLabel">Погоня</span>
+            </button>
+            <button id="btnPhoto" type="button" class="hud-btn" title="Фоторежим (P)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>
+              <span>Фото</span>
             </button>
             <button id="btnMute" type="button" class="hud-btn" aria-pressed="false" title="Вкл / Выкл звук (M)">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
@@ -255,8 +265,8 @@
         <label class="race-setting-row" for="optTonemap">
           <span>Тональная компрессия</span>
           <select id="optTonemap" class="race-select">
-            <option value="agx" selected>AgX (мягкие блики)</option>
-            <option value="aces">ACES (кино-контраст)</option>
+            <option value="agx">AgX (мягкие блики)</option>
+            <option value="aces" selected>ACES (кино-контраст)</option>
           </select>
         </label>
 
@@ -296,6 +306,7 @@
           <li><span>Старт / Стоп гонки Гран-тур</span><span class="mono">E</span></li>
           <li><span>Смена камеры / Осмотр мышью</span><span class="mono">C / ЛКМ + Колесо</span></li>
           <li><span>Время суток / Сброс на трассу</span><span class="mono">T / R</span></li>
+          <li><span>Фоторежим: пауза, свободная камера, размытие фона</span><span class="mono">P</span></li>
           <li><span>Звук / Live GPU Профайлер</span><span class="mono">M / F1</span></li>
         </ul>
         <p class="race-dialog-sub">Модели: Ferrari 458 Italia (CC BY 4.0 vicent091036), Lamborghini Aventador (MIT), Porsche 911 Turbo (Karol Miklas), BMW M4 Competition (SRT Performance), Tesla Model 3 (Ameer Studio), Mercedes-Benz Maybach 2022 (Mpgs Studios), Toyota GR Supra (thelightning) — все CC BY 4.0; Botanical Trees (MIT ez-tree / CC0 ambientCG), CAD Skyscrapers &amp; 14 Poly Haven PBR (CC0). Звук: pmndrs/racing-game (MIT), Kenney (CC0) &amp; WebAudio V8/V12/Reverb.</p>

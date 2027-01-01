@@ -12,6 +12,13 @@
  *   4: `mud`      (512x512 real `brown_mud_leaves_01` — Forest floor earth, moss & fallen needles)
  *   5: `cliff`    (512x512 real `cliff_side` — Stratified canyon & mountain slope rock)
  *   6: `gravel`   (512x512 real `gravel_road` — Crushed roadside gravel shoulder collar)
+ *   7: `soil`     (512x512 real `red_mud_stones` — Red earth of cut slopes)
+ *   8: `needles`  (512x512 real `forrest_ground_03` — Fallen pine needles)
+ *
+ * Sets with `height` keep the scanned height in the blue channel of `_arm` (bare ground has no metal),
+ * so the terrain shader can lay needles into the hollows and let rock stick out of the soil.
+ *
+ * Missing sources are downloaded from Poly Haven (CC0). Rebuild only some sets: `--only=cliff,soil,needles`.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -31,6 +38,16 @@ function findBin(name) {
 }
 const FFMPEG = findBin('ffmpeg');
 const AVIFENC = findBin('avifenc');
+
+async function fetchSource(name) {
+  const dir = path.join(SRC_DIR, name);
+  const files = await (await fetch(`https://api.polyhaven.com/files/${name}`)).json();
+  fs.mkdirSync(dir, { recursive: true });
+  for (const [out, map] of [['diff', files.Diffuse], ['nor', files.nor_gl], ['arm', files.arm], ['disp', files.Displacement]]) {
+    const dst = path.join(dir, `${out}.jpg`);
+    if (!fs.existsSync(dst)) fs.writeFileSync(dst, Buffer.from(await (await fetch(map['1k'].jpg.url)).arrayBuffer()));
+  }
+}
 
 function decodeRGBA(filePath, size) {
   return new Uint8Array(execFileSync(FFMPEG, [
@@ -78,10 +95,12 @@ const clamp255 = (v) => Math.max(0, Math.min(255, Math.round(v)));
 const mixC = (a, b, t) => a * (1 - t) + b * t;
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
+const ONLY = process.argv.find((a) => a.startsWith('--only='))?.slice(7).split(',');
 
 // 1. Build ULTRA-CRISP 1024x1024 AAA Photographed Highway Asphalt (`asphalt_alb/nor/arm.webp`)
-console.log('Building 1024x1024 AAA Photographed Highway Asphalt (tar cracks, aggregate micro-grain, weathered markings, FIA curbs)...');
-{
+if (!ONLY || ONLY.includes('asphalt')) {
+  console.log('Building 1024x1024 AAA Photographed Highway Asphalt (tar cracks, aggregate micro-grain, weathered markings, FIA curbs)...');
+  await fetchSource('asphalt_track');
   const S = 1024;
   const dir = path.join(SRC_DIR, 'asphalt_track');
   // Tile raw 512x512 asphalt twice horizontally and twice vertically across the 1024x1024 road ribbon
@@ -175,14 +194,17 @@ const TERRAIN_SETS = [
   { key: 'sand',     folder: 'coast_sand_03',        tint: [1.08, 1.02, 0.92] },
   { key: 'grass',    folder: 'aerial_grass_rock',    tint: [0.90, 1.06, 0.80] },
   { key: 'mud',      folder: 'brown_mud_leaves_01',  tint: [0.94, 0.90, 0.84] },
-  { key: 'cliff',    folder: 'cliff_side',           tint: [1.14, 0.86, 0.72] },
+  { key: 'cliff',    folder: 'cliff_side',           tint: [1.08, 0.86, 0.88], height: true },
   { key: 'gravel',   folder: 'gravel_road',          tint: [0.96, 0.95, 0.93] },
+  { key: 'soil',     folder: 'red_mud_stones',       tint: [1.16, 1.02, 0.98], height: true },
+  { key: 'needles',  folder: 'forrest_ground_03',    tint: [0.86, 0.70, 0.60], height: true },
 ];
 
-if (!process.argv.includes('--only-asphalt')) {
 for (const st of TERRAIN_SETS) {
+  if (ONLY && !ONLY.includes(st.key)) continue;
   const S = 512;
   const dir = path.join(SRC_DIR, st.folder);
+  await fetchSource(st.folder);
   const alb = decodeRGBA(path.join(dir, 'diff.jpg'), S);
   const nor = decodeRGBA(path.join(dir, 'nor.jpg'),  S);
   const arm = decodeRGBA(path.join(dir, 'arm.jpg'),  S);
@@ -193,11 +215,17 @@ for (const st of TERRAIN_SETS) {
       alb[i + 2] = clamp255(alb[i + 2] * st.tint[2]);
     }
   }
+  if (st.height) {
+    // Stretch the height to the full range: scans use only a part of it
+    const h = decodeRGBA(path.join(dir, 'disp.jpg'), S);
+    const sorted = Uint8Array.from({ length: S * S }, (_, i) => h[i * 4]).sort();
+    const lo = sorted[(S * S * 0.01) | 0], hi = sorted[(S * S * 0.99) | 0];
+    for (let i = 0; i < h.length; i += 4) arm[i + 2] = clamp255(((h[i] - lo) / (hi - lo)) * 255);
+  }
   encodeAVIF(alb, S, path.join(OUT_DIR, `${st.key}_alb.avif`), false);
   encodeAVIF(nor, S, path.join(OUT_DIR, `${st.key}_nor.avif`), true);
   encodeAVIF(arm, S, path.join(OUT_DIR, `${st.key}_arm.avif`), true);
   console.log(`  + Encoded ${st.key} (${st.folder}) 512x512 AVIF PBR triple`);
-}
 }
 
 const files = fs.readdirSync(OUT_DIR).filter((f) => f.endsWith('.avif'));

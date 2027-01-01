@@ -90,6 +90,7 @@ Weighted Blended OIT (McGuire & Bavoil) for `alphaMode === 2` materials (glass, 
 import { TransparentPlugin } from '@iamsopradayou/nano3d/transparent';
 await engine.use(new TransparentPlugin({ maxClusters: 32768 }));
 ```
+With `EnvironmentPlugin` active, a transparent material with a clearcoat above `0` also mirrors the environment, for example a windscreen.
 
 ### `ParticlePlugin` (`@iamsopradayou/nano3d/particles`)
 100% GPU Compute FPS-independent particle simulation & linear view-space soft Reverse-Z depth-faded HDR billboards:
@@ -117,6 +118,7 @@ With `beforeBlend: true` the bounce light is added before water, fog, glass and 
 | `onOpaque(enc, targetView, depthTex, scene, camera, dt)` | Opaque draws, and anything that writes depth or normals |
 | `onBeforeBlend(enc, targetView, depthTex, scene, camera, dt)` | Compute that reads the final depth and normals |
 | `onAfterOpaque(enc, targetView, depthTex, scene, camera, dt)` | Blended draws |
+| `onAfterAO(enc, aoTex)` | Compute that edits the half-resolution AO of `PostFXPlugin` (r = AO, g = contact shadow) |
 
 The renderer merges consecutive render passes when they use the same attachment views and load what the previous one stored. Any compute pass or copy in between ends the merge. Pass the `targetView` argument, `engine.renderer.depthView` and `engine.renderer.normalView` themselves: a view from your own `createView()` call never merges. A plugin that writes depth or normals in `onAfterOpaque` still draws, but SSR and volumetrics have already read both by then, so move it to `onOpaque`.
 
@@ -163,7 +165,7 @@ Unified world sky & local reflection/irradiance cubemap array (`Layer 0` = pure 
 ```js
 import { EnvironmentPlugin } from '@iamsopradayou/nano3d/environment';
 const env = await engine.use(new EnvironmentPlugin({
-  probeSize: 64, // 64^2 x 6 mips (~10.25 MB for 1+40 cubemaps) or 128^2 x 7 mips
+  probeSize: 64, // 64^2 x 6 mips (~10.25 MB for 1+40 cubemaps) or 128^2 x 7 mips (~41 MB, sharp reflections in car paint)
   probes: [{ p: [0, 3.5, 276], t: [1, 0] }],
   getAnchor: () => [player.x, player.y + 0.8, player.z],
 }));

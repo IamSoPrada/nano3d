@@ -399,7 +399,7 @@ fn evalUnifiedIbl(
     let ccStrength = min(clearcoat, 1.0);
     let ccF0 = mix(0.045, 0.28, clamp(clearcoat - 1.0, 0.0, 1.0));
     let wCC = ccStrength * (ccF0 + (1.0 - ccF0) * omNv5) * ao;
-    if (hCC < 1.0) { specTerm += evalEnvSpecular(worldPos, R, 0.04) * (wCC * (1.0 - hCC)); }
+    if (hCC < 1.0) { specTerm += evalEnvSpecular(worldPos, R, 0.0) * (wCC * (1.0 - hCC)); }
     ssrWeight = max(ssrWeight, hCC * wCC);
   }
   return vec4f(diffTerm + specTerm, clamp(ssrWeight, 0.0, 0.95));

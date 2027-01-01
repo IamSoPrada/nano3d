@@ -124,6 +124,18 @@ struct PostParams { aoParams: vec4f, bloomParams: vec4f, misc: vec4f, dims: vec4
 @group(0) @binding(0) var srcAO: texture_2d<f32>;
 @group(0) @binding(1) var dstAO: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(2) var<uniform> post: PostParams;
+@group(0) @binding(3) var hdrTex: texture_2d<f32>;
+@group(0) @binding(4) var oitAccum: texture_2d<f32>;
+@group(0) @binding(5) var oitReveal: texture_2d<f32>;
+
+// AO belongs to the opaque surface. Light added by glass in front of it must not be darkened,
+// so this returns the share of the pixel's light that comes from behind the glass.
+fn behindGlass(p: vec2i) -> f32 {
+  let acc = textureLoad(oitAccum, p, 0);
+  let glass = acc.rgb / max(acc.a, 1e-4) * (1.0 - textureLoad(oitReveal, p, 0).r);
+  let all = textureLoad(hdrTex, p, 0).rgb;
+  return clamp(1.0 - (glass.r + glass.g + glass.b) / max(all.r + all.g + all.b, 1e-4), 0.0, 1.0);
+}
 
 @compute @workgroup_size(8, 8)
 fn ao_blur_cs(@builtin(global_invocation_id) gid: vec3u) {
@@ -141,7 +153,8 @@ fn ao_blur_cs(@builtin(global_invocation_id) gid: vec3u) {
       wSum += w;
     }
   }
-  textureStore(dstAO, vec2u(gid.xy), vec4f(sum / wSum, c.b, 1.0));
+  let full = min(vec2i(gid.xy) * 2, vec2i(post.dims.xy) - vec2i(1));
+  textureStore(dstAO, vec2u(gid.xy), vec4f(mix(vec2f(1.0), sum / wSum, behindGlass(full)), c.b, 1.0));
 }
 `;
 
@@ -390,6 +403,7 @@ export class PostFXPlugin {
     this.postUbo = d.createBuffer({ size: 64, usage: U.UNIFORM | U.COPY_DST });
     this._downUbos = [0, 1, 2, 3].map(() => d.createBuffer({ size: 32, usage: U.UNIFORM | U.COPY_DST }));
     this._upUbos = [0, 1, 2].map(() => d.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST }));
+    this._noGlassTex = d.createTexture({ size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING });
     this.linSamp = d.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
 
     const mkMod = async (label, code) => {
@@ -492,7 +506,7 @@ export class PostFXPlugin {
     const maxAoW = Math.max(2, allocW >> 1);
     const maxAoH = Math.max(2, allocH >> 1);
     this.aoTex = d.createTexture({ size: [maxAoW, maxAoH], format: 'rgba8unorm', usage: u });
-    this.aoBlurTex = d.createTexture({ size: [maxAoW, maxAoH], format: 'rgba8unorm', usage: u });
+    this.aoBlurTex = d.createTexture({ size: [maxAoW, maxAoH], format: 'rgba8unorm', usage: u | GPUTextureUsage.COPY_SRC });
     this.toneTex = d.createTexture({
       size: [allocW, allocH],
       format: 'rgba8unorm',
@@ -511,7 +525,7 @@ export class PostFXPlugin {
     this.bgAO = this.r._bg(this.pAO, 0, [
       [0, this.r.frameUbo], [1, this.postUbo], [2, this.r.depthTex.createView()], [3, this.aoTex.createView()],
     ]);
-    this.bgBlur = this.r._bg(this.pBlur, 0, [[0, this.aoTex.createView()], [1, this.aoBlurTex.createView()], [2, this.postUbo]]);
+    this.bgBlur = null;
 
     this.bgDown = [];
     for (let i = 0; i < 4; i++) {
@@ -546,20 +560,41 @@ export class PostFXPlugin {
 
   onBeforeRender() { this._writeParams(); }
 
+  /** Built on first use, because TransparentPlugin may be added or resized after this plugin. */
+  _blurBg() {
+    const glass = this.r.plugins.find((p) => p.accumTex && p.revealTex);
+    const accum = glass?.accumTex || this._noGlassTex;
+    if (!this.bgBlur || this._blurAccum !== accum) {
+      this._blurAccum = accum;
+      this.bgBlur = this.r._bg(this.pBlur, 0, [
+        [0, this.aoTex.createView()], [1, this.aoBlurTex.createView()], [2, this.postUbo], [3, this.r.hdrTex.createView()],
+        [4, accum.createView()], [5, (glass?.revealTex || this._noGlassTex).createView()],
+      ]);
+    }
+    return this.bgBlur;
+  }
+
   /** Runs internal-resolution GTAO + Contact Shadows + Dual-Kawase Bloom prior to fused TAA + Tonemap display resolve. */
   onPostPrepare(enc) {
     if (!this.bgComp) return null;
     this._writeParams();
     const doAO = this.gtao || this.contactShadows;
     if (doAO || this.bloom) {
-      const cp = enc.beginComputePass();
+      let cp = enc.beginComputePass();
       if (doAO) {
         cp.setPipeline(this.pAO);
         cp.setBindGroup(0, this.bgAO);
         cp.dispatchWorkgroups(Math.ceil(this.aoW / 8), Math.ceil(this.aoH / 8), 1);
         cp.setPipeline(this.pBlur);
-        cp.setBindGroup(0, this.bgBlur);
+        cp.setBindGroup(0, this._blurBg());
         cp.dispatchWorkgroups(Math.ceil(this.aoW / 8), Math.ceil(this.aoH / 8), 1);
+        // Lets a plugin change the finished half-resolution AO (r = AO, g = contact shadow)
+        for (const p of this.r.plugins) {
+          if (!p.onAfterAO) continue;
+          cp.end();
+          p.onAfterAO(enc, this.aoBlurTex);
+          cp = enc.beginComputePass();
+        }
       }
       if (this.bloom) {
         cp.setPipeline(this.pDown);
@@ -602,7 +637,7 @@ export class PostFXPlugin {
       cp.dispatchWorkgroups(Math.ceil(this.aoW / 8), Math.ceil(this.aoH / 8), 1);
 
       cp.setPipeline(this.pBlur);
-      cp.setBindGroup(0, this.bgBlur);
+      cp.setBindGroup(0, this._blurBg());
       cp.dispatchWorkgroups(Math.ceil(this.aoW / 8), Math.ceil(this.aoH / 8), 1);
     }
     if (this.bloom) {
@@ -653,6 +688,7 @@ export class PostFXPlugin {
   }
 
   dispose() {
+    this._noGlassTex?.destroy();
     this.aoTex?.destroy(); this.aoBlurTex?.destroy(); this.toneTex?.destroy();
     for (const t of this._bloomDownTex) t.destroy();
     for (const t of this._bloomUpTex) t.destroy();
