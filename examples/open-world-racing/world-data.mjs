@@ -258,8 +258,8 @@ function kerbTop(x, z, r) {
   return roadCrown(r.halfWidth * 0.88, r.halfWidth, r.segId.startsWith('cross')) + a[1] + (b[1] - a[1]) * Math.min(1, (u - a[0]) / (b[0] - a[0]));
 }
 
-/** Downtown sidewalk: [metres from the road edge, metres above the road centre line] at the kerb foot, kerb top and back edge. */
-export const SIDEWALK_PROFILE = [[0.02, 0.03], [0.18, 0.19], [3.1, 0.19]];
+/** Downtown sidewalk: [metres from the road edge, metres above the road centre line] at the kerb foot (hidden under the asphalt), kerb top, back edge and the slope down to the lots behind. */
+export const SIDEWALK_PROFILE = [[-0.04, 0.03], [0.18, 0.19], [3.1, 0.19], [3.5, -0.25]];
 
 /** Pieces of downtown sidewalk: loop points `a` to `b`, `side` +1 along the normal or -1 against it. */
 export const SIDEWALKS = MAIN_LOOP.flatMap((a, i) => {
@@ -273,7 +273,7 @@ export const SIDEWALKS = MAIN_LOOP.flatMap((a, i) => {
 /** Downtown sidewalk under this point: its height `y` and whether it is the sloped kerb face, or null. */
 function sidewalkAt(x, z) {
   if (z < 125 || Math.abs(x) > 300) return null;
-  const [foot, top, back] = SIDEWALK_PROFILE, hw = ROAD_SEGMENTS[0].halfWidth;
+  const [foot, top, back, skirt] = SIDEWALK_PROFILE, hw = ROAD_SEGMENTS[0].halfWidth;
   for (const { a, b, side } of SIDEWALKS) {
     // Distances past the cross lines at `a` and before `b` give the share of the way between them
     const da = (x - a.x) * a.tx + (z - a.z) * a.tz, db = (b.x - x) * b.tx + (b.z - z) * b.tz;
@@ -281,9 +281,10 @@ function sidewalkAt(x, z) {
     const t = da / (da + db || 1);
     const nx = a.nx + (b.nx - a.nx) * t, nz = a.nz + (b.nz - a.nz) * t;
     const off = ((x - a.x - (b.x - a.x) * t) * nx + (z - a.z - (b.z - a.z) * t) * nz) * side / (nx * nx + nz * nz) - hw;
-    if (off < foot[0] || off > back[0]) continue;
+    if (off < foot[0] || off > skirt[0]) continue;
     const k = Math.min(1, (off - foot[0]) / (top[0] - foot[0]));
-    return { y: a.y + (b.y - a.y) * t + foot[1] + (top[1] - foot[1]) * k, face: k < 1 };
+    const down = Math.max(0, (off - back[0]) / (skirt[0] - back[0]));
+    return { y: a.y + (b.y - a.y) * t + foot[1] + (top[1] - foot[1]) * k + (skirt[1] - back[1]) * down, face: k < 1 };
   }
   return null;
 }

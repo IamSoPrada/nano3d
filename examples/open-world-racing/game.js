@@ -988,10 +988,11 @@ async function main() {
     } else if (type === 'trafficWhoosh') {
       racingAudio.playDopplerWhoosh(p.pos, p.speedKmh);
     } else if (type === 'nearMiss') {
+      if (!raceState.active) return; // Free ride is for exploring: no score plates
       showBanner('Близкий обгон', `+${p.points} очков, нитро +12%`, 1.4);
       racingAudio.playUi('nearMiss');
     } else if (type === 'driftBank') {
-      showBanner(`Занос +${p.points.toLocaleString('ru-RU')}`, p.combo > 1 ? `Серия ×${p.combo}` : '', 1.5);
+      if (raceState.active) showBanner(`Занос +${p.points.toLocaleString('ru-RU')}`, p.combo > 1 ? `Серия ×${p.combo}` : '', 1.5);
     } else if (type === 'impact') {
       roadFx.sparks(p.pos, p.intensity);
       racingAudio.playImpact(p.intensity);
@@ -1491,7 +1492,7 @@ async function main() {
     }
     elNitroFill.style.transform = `scaleX(${clamp(car.nitro / 100, 0, 1).toFixed(3)})`;
 
-    if (car.driftPoints >= 60) {
+    if (raceState.active && car.driftPoints >= 60) {
       elDriftLive.hidden = false;
       elDriftPts.textContent = `+${Math.round(car.driftPoints)}`;
       elDriftCombo.textContent = `×${car.driftCombo}`;
@@ -1516,7 +1517,7 @@ async function main() {
         elPlaceSub.textContent = `До чекпоинта ${Math.round(Math.hypot(car.x - cp.x, car.z - cp.z))} м`;
       } else {
         elPlace.textContent = character.onFoot ? getDistrictName(character.x, character.z) : car.district;
-        elPlaceSub.textContent = `Очки ${car.totalScore.toLocaleString('ru-RU')}`;
+        elPlaceSub.textContent = '';
       }
     }
   });

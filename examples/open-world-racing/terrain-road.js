@@ -575,7 +575,6 @@ fn evalRoadPixel(inp: RVOut) -> SurfMRT {
 
   var paintMask = smoothstep(0.14, 0.30, max(alb.r, alb.g));
   let curb = 1.0 - smoothstep(0.058, 0.068, uv.x) * smoothstep(0.942, 0.932, uv.x);
-  // In Downtown & Central Plaza, replace red-white racetrack rumble blocks with dark granite urban street gutters + storm drains!
   let inUrban = max(
     smoothstep(134.0, 152.0, wp.z) * (1.0 - smoothstep(262.0, 282.0, abs(wp.x))),
     1.0 - smoothstep(62.0, 80.0, length(wp.xz)),
@@ -584,19 +583,11 @@ fn evalRoadPixel(inp: RVOut) -> SurfMRT {
   var rough = clamp(arm.g, 0.34, 0.88);
   var metal = clamp(arm.b * 0.18, 0.0, 0.12);
   var N = normalize(T * nRaw.x * 1.05 + B * nRaw.y * 1.05 + geoN * max(0.40, nRaw.z));
-  if (curb > 0.005 && inUrban > 0.01) {
-    let drainSlot = step(0.93, fract(uv.y * 0.35)) * step(0.22, fract(uv.y * 18.0));
-    let graniteGutter = mix(vec3f(0.068, 0.071, 0.076) * (0.82 + 0.34 * arm.r), vec3f(0.018, 0.020, 0.022), drainSlot * 0.75);
-    let urbanCurbW = curb * inUrban;
-    alb = mix(alb, graniteGutter, urbanCurbW);
-    rough = mix(rough, mix(0.68, 0.42, drainSlot), urbanCurbW);
-    N = normalize(mix(N, geoN, urbanCurbW * 0.75));
-  }
 
   let fastRoad = (i32(round(surfSky.cloudCol.w)) & 1) != 0;
   let scanNear = select(48.0, 34.0, fastRoad);
   let scanFar = select(68.0, 50.0, fastRoad);
-  let scanW = (1.0 - curb * inUrban) * (1.0 - smoothstep(scanNear, scanFar, dist));
+  let scanW = 1.0 - smoothstep(scanNear, scanFar, dist);
   let macroWear = fbm3(wp.xz * 0.042);
   if (scanW > 0.001) {
     // Dual-scale 35-deg rotated scanned asphalt: each 2.5 cm world cell picks ONE copy (3 fetches instead of 6, scattered seam)
@@ -636,6 +627,8 @@ fn evalRoadPixel(inp: RVOut) -> SurfMRT {
   }
 
   alb *= 0.88 + macroWear * 0.24;
+  // Dirt gathers along the downtown kerb (the last 0.4 m)
+  alb *= 1.0 - 0.38 * inUrban * (1.0 - smoothstep(0.0, 0.021, edgeU + 0.006 * (macroWear - 0.5)));
 
   // Weathered white thermoplastic pedestrian zebra crosswalks at Downtown Boulevard intersections!
   if (inUrban > 0.5 && curb < 0.1) {
@@ -949,7 +942,7 @@ function buildAAARoadNetworkGeo() {
   }
 
   // 3. Raised 3D Beveled Concrete Sidewalks with Vertical Curb Faces in Downtown Boulevard
-  const [foot, top, back] = SIDEWALK_PROFILE, loopHW = ROAD_SEGMENTS[0].halfWidth;
+  const [foot, top, back, skirt] = SIDEWALK_PROFILE, loopHW = ROAD_SEGMENTS[0].halfWidth;
   for (const { a, b, side } of SIDEWALKS) {
     const at = (p, [off, h], nOut, nUp, along, u) => pushV(
       p.x + p.nx * (loopHW + off) * side, p.y + h, p.z + p.nz * (loopHW + off) * side,
@@ -958,6 +951,7 @@ function buildAAARoadNetworkGeo() {
     const strip = (q0, q1, q2, q3) => (side > 0 ? addQuad(q0, q1, q2, q3) : addQuad(q0, q3, q2, q1));
     strip(at(a, foot, 1, 0.2, true, 0), at(a, top, 1, 0.8, true, 0.1), at(b, top, 1, 0.8, true, 0.1), at(b, foot, 1, 0.2, true, 0));
     strip(at(a, top, 0, 1, false, 0), at(a, back, 0, 1, false, 0.7), at(b, back, 0, 1, false, 0.7), at(b, top, 0, 1, false, 0));
+    strip(at(a, back, -0.7, 0.7, true, 0.7), at(a, skirt, -0.7, 0.7, true, 0.84), at(b, skirt, -0.7, 0.7, true, 0.84), at(b, back, -0.7, 0.7, true, 0.7));
   }
 
   // 4. Central Stunt Plaza Paved Asphalt Arena Disc

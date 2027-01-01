@@ -1279,6 +1279,20 @@ export const regressions = [
       }
     });
   }],
+  ['racing: the driver on foot crosses every downtown kerb in both directions', async () => {
+    const { Character } = await import('../examples/open-world-racing/character.js');
+    const { MAIN_LOOP, ROAD_SEGMENTS, getWorldSurface } = await import('../examples/open-world-racing/world-data.mjs');
+    const half = ROAD_SEGMENTS[0].halfWidth, blocked = [];
+    const car = { x: 9999, z: 9999, yaw: 0, wheelOffsets: [[0.8, 1.2], [-0.8, 1.2], [0.8, -1.5], [-0.8, -1.5]].map(([x, z]) => ({ x, z })) };
+    for (let i = 0; i < MAIN_LOOP.length; i++) for (const side of [1, -1]) for (const dir of [1, -1]) {
+      const p = MAIN_LOOP[i], nx = p.nx * side, nz = p.nz * side, from = half + (dir > 0 ? -1.5 : 4.5), along = (i * 2.7) % 9;
+      const x = p.x + nx * from + p.tx * along, z = p.z + nz * from + p.tz * along;
+      const walker = Object.assign(Object.create(Character.prototype), { ground: getWorldSurface, solids: { circles: [], boxes: [], rails: [] }, traffic: [], car, x, z, y: 0, vx: 0, vz: 0, speed: 0 });
+      for (let k = 0; k < 240; k++) walker._move(1 / 60, nx * dir * 1.5, nz * dir * 1.5);
+      if (Math.hypot(walker.x - x, walker.z - z) < 5) blocked.push(`${i}/${side}/${dir}`);
+    }
+    assert.equal(blocked.length, 0, `${blocked.length} crossings are blocked: ${blocked.slice(0, 5).join(' ')}`);
+  }],
   ['racing: menu and race sounds are loud enough, do not clip and do not click at the ends', async () => {
     const { renderUiSounds } = await import('../examples/open-world-racing/ui-sounds.js');
     const sounds = renderUiSounds();

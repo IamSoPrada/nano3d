@@ -36,6 +36,7 @@ const X = [1, 0, 0], Y = [0, 1, 0];
 
 const RADIUS = 0.3;                         // body radius for collisions, m
 const WALK = 1.5, RUN = 5.4;                // m/s
+const STEP_UP = 0.6; // Metres: junction mouths lie up to 0.5 m below the road edge, walls and props are solids
 const SEAT_TIME = 3.3;                      // seconds from the handle to both hands on the wheel
 const DOOR_SPOT = [1.36, -0.76], DOOR_YAW = -1.25; // where the driver stands to open the door, outside its swing (car x, z), and faces
 const LOOPS = { walk_fast: 0.9, jog: 2.1, run: 4.2 }; // clip and the speed it starts at
@@ -209,7 +210,7 @@ export class Character {
     this.vx += (tvx - this.vx) * k; this.vz += (tvz - this.vz) * k;
     const px = this.x, pz = this.z, h0 = this.ground(px, pz).y;
     let nx = px + this.vx * dt, nz = pz + this.vz * dt;
-    const passable = (x, z) => { const h = this.ground(x, z).y; return h > -0.25 && h - h0 < 0.24 + 1.1 * Math.hypot(x - px, z - pz); };
+    const passable = (x, z) => { const h = this.ground(x, z).y; return h > -0.25 && h - h0 < STEP_UP + 1.1 * Math.hypot(x - px, z - pz); };
     if (!passable(nx, nz)) { if (passable(nx, pz)) nz = pz; else if (passable(px, nz)) nx = px; else { nx = px; nz = pz; } }
     [nx, nz] = this._collide(nx, nz, px, pz, true);
     if (dt > 0) { const v = Math.hypot(nx - px, nz - pz) / dt; this.speed += (Math.min(v, RUN + 1) - this.speed) * damp(14, dt); }
