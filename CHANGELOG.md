@@ -2,7 +2,12 @@
 
 All notable changes to **Nano3D** (`@iamsopradayou/nano3d`) are documented in this file.
 
-> **License:** Source-available, view only. © 2026 Tarasevich Rustem, all rights reserved. See [LICENSE](./LICENSE). Versions up to 1.2.0 were published under the Proprietary Commercial License.
+> **License:** MIT since 1.3.1, © 2026 Tarasevich Rustem. See [LICENSE](./LICENSE). Version 1.3.0 was published as view only, versions 1.0.0 to 1.2.0 under the Proprietary Commercial License.
+
+## [1.3.1] - 2027-01-01
+
+### Changed
+- **The Engine Is Now MIT (`LICENSE`, `package.json`, `README.md`, `docs/README.ru.md`, `THIRD_PARTY.md`):** Anyone may use, change and distribute the engine and the code of Nano Horizon, in commercial projects too, as long as the copyright and license notice stays. The engine code is the same as in 1.3.0. Third-party models, textures, sounds and fonts keep their own licenses.
 
 ## [1.3.0] - 2027-01-01
 

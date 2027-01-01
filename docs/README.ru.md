@@ -16,8 +16,7 @@
 ## Быстрый старт
 
 ```bash
-# Для использования движка нужно письменное разрешение автора, см. LICENSE:
-npm install git+https://github.com/IamSoPrada/nano3d.git#v1.3.0
+npm install git+https://github.com/IamSoPrada/nano3d.git#v1.3.1
 npx nano3d-convert ./my_model.glb -o ./public/model.n3d --audit
 ```
 
@@ -81,6 +80,6 @@ npm run racing   # Запуск Nano Horizon на http://127.0.0.1:4173/racing
 
 ## Лицензия
 
-**Код открыт только для чтения.** © 2026 Tarasevich Rustem. Все права защищены.
+**[MIT](../LICENSE)** © 2026 [Tarasevich Rustem](https://github.com/IamSoPrada).
 
-Код можно читать. Использовать, копировать, менять и распространять его, в том числе в некоммерческих проектах, можно только с письменного разрешения автора: [tarasevicrustem@gmail.com](mailto:tarasevicrustem@gmail.com). Полный текст условий в [LICENSE](../LICENSE). Сторонние модели, текстуры, звуки и шрифты остаются под своими лицензиями, список в [THIRD_PARTY.md](../THIRD_PARTY.md).
+Движок можно бесплатно использовать, менять и распространять, в том числе в коммерческих проектах. Нужно только сохранить указание авторства и текст лицензии. Сторонние модели, текстуры, звуки и шрифты остаются под своими лицензиями, список в [THIRD_PARTY.md](../THIRD_PARTY.md).

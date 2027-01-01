@@ -1,6 +1,6 @@
 # Third-Party Assets & Attributions
 
-The **Nano3D** engine, SDK, runtime plugins, AOT converter, and tooling (`src/`, `dist/`, `types/`, `tools/`, `spec/`) are governed by the **Nano3D Source-Available License (View Only)** (see [LICENSE](./LICENSE)).
+The **Nano3D** engine, SDK, runtime plugins, AOT converter, and tooling (`src/`, `dist/`, `types/`, `tools/`, `spec/`), and the code of the demos (`demo/`, `examples/`), are released under the **MIT License** (see [LICENSE](./LICENSE)).
 
 The showcase racing demo under [`examples/open-world-racing/`](./examples/open-world-racing/) bundles third-party 3D models, PBR textures, and audio assets under their respective permissive open licenses listed below. The root license does **not** restrict or supersede the original licenses of these third-party showcase assets.
 

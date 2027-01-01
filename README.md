@@ -105,8 +105,7 @@ Import only the core micro-kernel (`31.00 KB gz`) or compose any combination of 
 ## Installation & Quickstart
 
 ```bash
-# Using the engine needs written permission from the author, see LICENSE:
-npm install git+https://github.com/IamSoPrada/nano3d.git#v1.3.0
+npm install git+https://github.com/IamSoPrada/nano3d.git#v1.3.1
 ```
 
 ### 1. Convert any 3D model (`glTF`, `GLB`, `OBJ + MTL`) to `.n3d`
@@ -254,6 +253,6 @@ npm run racing        # Open-World 3D Racing Game: http://127.0.0.1:4173/racing
 
 ## License
 
-**Source-available, view only.** © 2026 [Tarasevich Rustem](https://github.com/IamSoPrada). All rights reserved.
+**[MIT](./LICENSE)** © 2026 [Tarasevich Rustem](https://github.com/IamSoPrada).
 
-You may read the code. Using, copying, changing or distributing it, in commercial and non-commercial projects alike, needs written permission from the author: [tarasevicrustem@gmail.com](mailto:tarasevicrustem@gmail.com). Full terms are in [LICENSE](./LICENSE). Third-party models, textures, sounds and fonts keep their own licenses, listed in [THIRD_PARTY.md](./THIRD_PARTY.md).
+You may use, change and distribute the engine for free, in commercial projects too, as long as you keep the copyright and license notice. Third-party models, textures, sounds and fonts keep their own licenses, listed in [THIRD_PARTY.md](./THIRD_PARTY.md).

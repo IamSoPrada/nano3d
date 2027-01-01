@@ -80,10 +80,10 @@ function parseGitHubSlug(remoteUrl) {
   return m ? m[1] : null;
 }
 
-function assertViewOnlyLicense(commitRef) {
+function assertMitLicense(commitRef) {
   const licenseText = tryRun('git', ['show', `${commitRef}:LICENSE`]);
-  if (!licenseText?.startsWith('Nano3D Source-Available License (View Only)')) {
-    throw new Error(`ABORT: LICENSE at commit ${commitRef} is not the Nano3D Source-Available License (View Only).`);
+  if (!licenseText?.startsWith('MIT License\n\nCopyright (c) 2026 Tarasevich Rustem')) {
+    throw new Error(`ABORT: LICENSE at commit ${commitRef} is not the MIT License of Nano3D.`);
   }
 }
 
@@ -191,7 +191,7 @@ function main() {
   const headReleaseTree = buildReleaseTree(headSha);
 
   // Circuit breakers: nothing is pushed unless both hold
-  assertViewOnlyLicense('HEAD');
+  assertMitLicense('HEAD');
   assertOriginIsPrivate(originSlug, releaseSlug);
 
   console.log(`[1/3] Pushing dev branch "${flags.branch}" (${headSha.slice(0, 7)}) -> ${flags.origin} (${originSlug || originUrl})`);
@@ -243,7 +243,7 @@ function main() {
         let parent = releaseTip;
         let prevTree = releaseTree;
         for (const sha of toReplay) {
-          assertViewOnlyLicense(sha);
+          assertMitLicense(sha);
           const tree = buildReleaseTree(sha);
           const meta = getCommitMeta(sha);
           const subject = meta.message.split('\n')[0];
