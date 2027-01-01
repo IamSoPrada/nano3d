@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
  * Dual-repository publisher for Nano3D:
- *   1. Pushes full dev history to `origin` (private dev repo)
- *   2. Replays ONLY clean proprietary commits (from the clean orphan root onward)
- *      to `release` (private subscriber release repo) via `git commit-tree` —
- *      zero merge conflicts, zero pre-commercial MIT history leaked.
+ *   1. Pushes full dev history to `origin` (private dev repo `nano3d-dev`)
+ *   2. Replays the new commits, without maintainer files, to `release`
+ *      (public repo `nano3d`) via `git commit-tree`, so the two histories
+ *      stay separate.
  *   3. Optionally tags & publishes matching GitHub Releases on BOTH repos
  *      (each tag pointing strictly to its own repo's commit graph!).
  *
@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// Internal maintainer-only files excluded from the commercial subscriber release tree
+// Internal maintainer-only files that never reach the public repo
 const RELEASE_EXCLUDE = [
   'AGENTS.md',
   'CLAUDE.md',
@@ -80,14 +80,26 @@ function parseGitHubSlug(remoteUrl) {
   return m ? m[1] : null;
 }
 
-function assertProprietaryLicense(commitRef) {
+function assertViewOnlyLicense(commitRef) {
   const licenseText = tryRun('git', ['show', `${commitRef}:LICENSE`]);
-  if (!licenseText) {
-    throw new Error(`ABORT: Missing LICENSE file at commit ${commitRef}.`);
+  if (!licenseText?.startsWith('Nano3D Source-Available License (View Only)')) {
+    throw new Error(`ABORT: LICENSE at commit ${commitRef} is not the Nano3D Source-Available License (View Only).`);
   }
-  if (/MIT License|Permission is hereby granted, free of charge/i.test(licenseText)) {
+}
+
+// The dev repo used to be called `nano3d`, which is now the public repo. A clone
+// with the old `origin` address would publish the whole dev history.
+function assertOriginIsPrivate(originSlug, releaseSlug) {
+  const info = (slug) => JSON.parse(tryRun('gh', ['repo', 'view', slug, '--json', 'nameWithOwner,visibility']) || 'null');
+  const origin = info(originSlug);
+  const release = info(releaseSlug);
+  if (!origin || !release) {
+    throw new Error(`ABORT: cannot read the visibility of ${originSlug} and ${releaseSlug} with \`gh\`. Nothing was pushed.`);
+  }
+  if (origin.visibility !== 'PRIVATE' || origin.nameWithOwner === release.nameWithOwner) {
     throw new Error(
-      `ABORT: Commit ${commitRef} contains an MIT License! Refusing to sync to commercial release repository.`
+      `ABORT: origin is ${origin.nameWithOwner} (${origin.visibility}), but it must be the private dev repo. Nothing was pushed. Fix it with:\n` +
+        `  git remote set-url origin https://github.com/IamSoPrada/nano3d-dev.git`
     );
   }
 }
@@ -178,8 +190,9 @@ function main() {
   const headSha = run('git', ['rev-parse', 'HEAD']);
   const headReleaseTree = buildReleaseTree(headSha);
 
-  // Circuit breaker: ensure HEAD is strictly proprietary
-  assertProprietaryLicense('HEAD');
+  // Circuit breakers: nothing is pushed unless both hold
+  assertViewOnlyLicense('HEAD');
+  assertOriginIsPrivate(originSlug, releaseSlug);
 
   console.log(`[1/3] Pushing dev branch "${flags.branch}" (${headSha.slice(0, 7)}) -> ${flags.origin} (${originSlug || originUrl})`);
   if (!flags.dryRun) {
@@ -187,20 +200,20 @@ function main() {
   }
 
   // Fetch release branch without pulling any dev tags
-  console.log(`[2/3] Syncing clean proprietary tree -> ${flags.releaseRemote} (${releaseSlug || releaseUrl})`);
+  console.log(`[2/3] Syncing public tree -> ${flags.releaseRemote} (${releaseSlug || releaseUrl})`);
   tryRun('git', ['fetch', '--no-tags', flags.releaseRemote, flags.branch]);
   const releaseTip = tryRun('git', ['rev-parse', '--verify', `${flags.releaseRemote}/${flags.branch}`]);
 
   let newReleaseTip = releaseTip;
 
   if (!releaseTip) {
-    // First-time bootstrap: orphan root commit with ZERO parent commits (0 old MIT commits!)
+    // First-time bootstrap: orphan root commit with no parent commits
     const meta = getCommitMeta(headSha);
     const rootMsg =
       flags.rootMessage ||
       (flags.releaseTag
-        ? `Release ${flags.releaseTag} — Nano3D WebGPU 3D Engine (Commercial)`
-        : `Initial commercial release — Nano3D WebGPU 3D Engine`);
+        ? `Release ${flags.releaseTag} — Nano3D WebGPU 3D Engine`
+        : `Initial release — Nano3D WebGPU 3D Engine`);
     console.log(`  Bootstrapping clean orphan root commit on ${flags.releaseRemote}/${flags.branch}...`);
     newReleaseTip = createTreeCommit(headReleaseTree, null, meta, rootMsg);
     console.log(`  Created orphan root commit ${newReleaseTip.slice(0, 7)} (0 parents, tree ${headReleaseTree.slice(0, 7)})`);
@@ -230,7 +243,7 @@ function main() {
         let parent = releaseTip;
         let prevTree = releaseTree;
         for (const sha of toReplay) {
-          assertProprietaryLicense(sha);
+          assertViewOnlyLicense(sha);
           const tree = buildReleaseTree(sha);
           const meta = getCommitMeta(sha);
           const subject = meta.message.split('\n')[0];
@@ -311,7 +324,7 @@ function main() {
 
   console.log(`\nSUCCESS! Release ${tag} published cleanly to:`);
   console.log(`  - Dev repo:     https://github.com/${originSlug}/releases/tag/${tag} (commit ${headSha.slice(0, 7)})`);
-  console.log(`  - Release repo: https://github.com/${releaseSlug}/releases/tag/${tag} (commit ${newReleaseTip.slice(0, 7)}, clean commercial history)`);
+  console.log(`  - Release repo: https://github.com/${releaseSlug}/releases/tag/${tag} (commit ${newReleaseTip.slice(0, 7)})`);
 }
 
 main();

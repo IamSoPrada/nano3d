@@ -2,11 +2,13 @@
 
 All notable changes to **Nano3D** (`@iamsopradayou/nano3d`) are documented in this file.
 
-> **License:** Proprietary Commercial License (All Rights Reserved) © 2026 Tarasevich Rustem. See [LICENSE](./LICENSE).
+> **License:** Source-available, view only. © 2026 Tarasevich Rustem, all rights reserved. See [LICENSE](./LICENSE). Versions up to 1.2.0 were published under the Proprietary Commercial License.
 
-## [Unreleased]
+## [1.3.0] - 2027-01-01
 
 ### Changed
+- **New License: the Code Is Open for Reading Only (`LICENSE`, `README.md`, `docs/README.ru.md`, `THIRD_PARTY.md`):** The subscription license is replaced by the Nano3D Source-Available License. Anyone may read the code. Any use, commercial or not, needs written permission from the author.
+- **New Repository Address:** The engine now lives in `IamSoPrada/nano3d`. The old address `IamSoPrada/nano3d-release` redirects there.
 - **Bundle Size Is a Warning, Not a Limit (`tools/build-bundle.mjs`, `test/test-roundtrip.mjs`, `AGENTS.md`):** The build and the tests print a warning above `SIZE_WARN_KB` (Core `32 KB`, Modern Pack `92 KB` gzip) and no longer fail.
 - **No Score Plates in Free Ride (`examples/open-world-racing/game.js`, `examples/open-world-racing/index.html`):** Drift and near miss plates, the near miss sound and the score line appear only in a race. Free ride is for exploring the world.
 - **256 Materials per Scene Instead of 128 (`src/engine/renderer.js`, `src/engine/shaders.wgsl.js`, `src/modules/environment.js`, `src/modules/impostor.js`, `src/modules/transparent.js`, Core size unchanged):** Nano Horizon with its driver needs more than the old limit allowed.

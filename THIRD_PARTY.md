@@ -1,8 +1,8 @@
 # Third-Party Assets & Attributions
 
-The **Nano3D** engine, SDK, runtime plugins, AOT converter, and tooling (`src/`, `dist/`, `types/`, `tools/`, `spec/`) are governed by the **Nano3D Proprietary Commercial License** (see [LICENSE](./LICENSE)).
+The **Nano3D** engine, SDK, runtime plugins, AOT converter, and tooling (`src/`, `dist/`, `types/`, `tools/`, `spec/`) are governed by the **Nano3D Source-Available License (View Only)** (see [LICENSE](./LICENSE)).
 
-The showcase racing demo under [`examples/open-world-racing/`](./examples/open-world-racing/) bundles third-party 3D models, PBR textures, and audio assets under their respective permissive open licenses listed below. The root proprietary license does **not** restrict or supersede the original licenses of these third-party showcase assets.
+The showcase racing demo under [`examples/open-world-racing/`](./examples/open-world-racing/) bundles third-party 3D models, PBR textures, and audio assets under their respective permissive open licenses listed below. The root license does **not** restrict or supersede the original licenses of these third-party showcase assets.
 
 ---
 
@@ -84,11 +84,13 @@ SOFTWARE.
 
 ---
 
-### Fonts (`examples/open-world-racing/assets/fonts/`)
+### Fonts (`examples/open-world-racing/assets/fonts/`, `demo/styles/fonts/`)
 
 | Asset | Source & Author | License |
 |---|---|---|
 | `sofia-condensed-*.woff2`, `sofia-extra-*.woff2`; lettering on the race gates in `roadside.n3d` | [Sofia Sans](https://github.com/lettersoup/Sofia-Sans), Copyright 2019 The Sofia Sans Project Authors | [SIL Open Font License 1.1](https://scripts.sil.org/OFL), full text in `assets/fonts/OFL.txt` |
+| `demo/styles/fonts/google-sans-*.woff2` | [Google Sans](https://github.com/googlefonts/googlesans), Copyright 2025 The Google Sans Project Authors | [SIL Open Font License 1.1](https://scripts.sil.org/OFL), full text in `demo/styles/fonts/OFL-GoogleSans.txt` |
+| `demo/styles/fonts/roboto-mono-latin.woff2` | [Roboto Mono](https://github.com/googlefonts/robotomono), Copyright 2015 The Roboto Mono Project Authors | [SIL Open Font License 1.1](https://scripts.sil.org/OFL), full text in `demo/styles/fonts/OFL-RobotoMono.txt` |
 
 ---
 

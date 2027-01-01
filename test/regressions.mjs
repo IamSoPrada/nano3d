@@ -709,7 +709,7 @@ export const regressions = [
   ['the install command in the docs names the current version', () => {
     const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
     for (const doc of ['README.md', 'docs/README.ru.md']) {
-      const tags = [...fs.readFileSync(path.join(ROOT, doc), 'utf8').matchAll(/nano3d-release\.git#v([\w.-]+)/g)].map((m) => m[1]);
+      const tags = [...fs.readFileSync(path.join(ROOT, doc), 'utf8').matchAll(/IamSoPrada\/nano3d\.git#v([\w.-]+)/g)].map((m) => m[1]);
       assert.ok(tags.length > 0 && tags.every((t) => t === version), `${doc}: install tag ${tags}, package.json ${version}`);
     }
   }],
