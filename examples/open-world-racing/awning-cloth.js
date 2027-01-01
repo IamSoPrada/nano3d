@@ -14,8 +14,7 @@
  *  - Full Nano3D shared `WGSL_LIGHTING` (CSM sun shadows, clustered lights, unified cubemap IBL,
  *    and MRT octahedral normal export for GTAO & TAA).
  */
-import { mat4FromTRS, quatFromEulerYXZ } from '../../src/engine/math.js';
-import { WGSL_OCT_NORMAL, WGSL_LIGHTING } from '../../src/engine/shaders.wgsl.js';
+import { mat4FromTRS, quatFromEulerYXZ, WGSL_OCT_NORMAL, WGSL_LIGHTING } from '../../src/modules/index.js';
 
 const MAX_VISIBLE_AWNINGS = 512;
 
@@ -645,7 +644,7 @@ export class AwningClothPlugin {
     const camX = camera.position[0];
     const camY = camera.position[1];
     const camZ = camera.position[2];
-    const fp = this.r._frustumPlanes; // 6 x vec4f extracted in renderer before onBeforeRender
+    const fp = camera.frustumPlanes;
     const maxDist2 = 225 * 225;       // matches impostor switchDist (225..230 m)
 
     let count = 0;

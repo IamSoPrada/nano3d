@@ -28,7 +28,7 @@ import {
   slopeRelief,
   smoothstep,
 } from './world-data.mjs';
-import { WGSL_LIGHTING } from '../../src/engine/shaders.wgsl.js';
+import { WGSL_LIGHTING } from '../../src/modules/index.js';
 
 const MAP_RES = 512;
 const GRID_DIM = 256;

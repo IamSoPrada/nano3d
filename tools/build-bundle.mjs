@@ -159,7 +159,12 @@ function squeezeWgslPlugin() {
   };
 }
 
-async function bundleFile(entryPoint, outFile = null) {
+/** Private names that code outside a bundle reads, so they keep their spelling. */
+const SHARED_NAMES = ['bg', 'meshInfos', 'pMipGen', 'lightsDirty', 'emittersDirty', 'writeParams', 'makePanner', 'buffers'];
+/** Games read these too. Kept only in the Modern Pack, because Core has no spare bytes. */
+const GAME_NAMES = ['matCnt', 'matData', 'matDirty', 'matF32', 'frameF32', 'mesh'];
+
+async function bundleFile(entryPoint, outFile = null, keepNames = SHARED_NAMES) {
   const res = await esbuild.build({
     entryPoints: [entryPoint],
     bundle: true,
@@ -167,7 +172,7 @@ async function bundleFile(entryPoint, outFile = null) {
     target: 'es2022',
     minify: true,
     mangleProps: /^_/,
-    reserveProps: /^_(bg|meshInfos|pMipGen|lightsDirty|emittersDirty|writeParams|makePanner|buffers)$/,
+    reserveProps: new RegExp(`^_(${keepNames.join('|')})$`),
     legalComments: 'none',
     write: !!outFile,
     outfile: outFile || undefined,
@@ -190,7 +195,7 @@ async function bundleFile(entryPoint, outFile = null) {
 export async function buildBundle() {
   fs.mkdirSync(DIST_DIR, { recursive: true });
   const core = await bundleFile(path.join(ROOT, 'src', 'engine', 'index.js'), path.join(DIST_DIR, 'nano3d.min.js'));
-  const modern = await bundleFile(path.join(ROOT, 'src', 'modules', 'index.js'), path.join(DIST_DIR, 'nano3d-modern.min.js'));
+  const modern = await bundleFile(path.join(ROOT, 'src', 'modules', 'index.js'), path.join(DIST_DIR, 'nano3d-modern.min.js'), [...SHARED_NAMES, ...GAME_NAMES]);
   const inspector = await bundleFile(path.join(ROOT, 'src', 'modules', 'inspector.js'), path.join(DIST_DIR, 'nano3d-inspector.min.js'));
 
   // Measure individual standalone module sizes (pure incremental cost)

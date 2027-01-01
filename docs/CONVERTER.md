@@ -35,6 +35,15 @@ npx nano3d-convert ui_prop.glb -o public/ui_prop.n3d --no-lod
 | `--no-lod` | off | Skip automatic Half-Edge QEM LOD 1 / LOD 2 cluster generation |
 | `--audit` | off | Verify every encoded AVIF map via `avifdec` (auto-promotes quality/YUV444 until PSNR `>= 31 dB`) |
 
+## Use from a Script
+
+Asset scripts can call the converter without the command line:
+```js
+import { convertFile } from '@iamsopradayou/nano3d/converter';
+const report = convertFile('character.glb', 'public/character.n3d', { texSize: 1024, quantBits: 14, auditPsnr: true });
+```
+The same entry exports `packN3D`, `serializeN3D`, `parseGLTF`, `parseOBJ`, `computeMissingNormals`, `encodeOct8` and `decodeOct8`. It runs in Node.js only.
+
 ## What the Converter Does Automatically
 
 1. **Zero-Crack Physical Position Deduplication:** Splits unique 3D positions from per-corner attributes (UVs, normals, tangents) so UV/smoothing seams mathematically have **0.000% cracks**.

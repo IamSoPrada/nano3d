@@ -221,3 +221,11 @@ Live `F1` WebGPU Hardware Profiler (`timestamp-query` per-pass breakdown), VRAM 
 const { InspectorPlugin } = await import('@iamsopradayou/nano3d/inspector');
 await engine.use(new InspectorPlugin({ open: false, hotkey: 'F1' }));
 ```
+
+### Shared WGSL and Math (`@iamsopradayou/nano3d/modern`)
+A game can write its own plugin that shades like the engine. The Modern Pack exports `WGSL_OCT_NORMAL`, `WGSL_CLUSTER_LIGHTS`, `WGSL_ENV_CUBE`, `WGSL_LIGHTING` (it already contains the cluster and cubemap parts), `mat4FromTRS` and `quatFromEulerYXZ`:
+```js
+import { WGSL_LIGHTING, WGSL_OCT_NORMAL, mat4FromTRS, quatFromEulerYXZ } from '@iamsopradayou/nano3d/modern';
+const shader = `${WGSL_OCT_NORMAL}${WGSL_LIGHTING} /* your bindings and entry points */`;
+```
+The minified `dist/nano3d-modern.min.js` has the same exports.

@@ -111,6 +111,10 @@
       "types": "./types/modules.d.ts",
       "import": "./src/modules/inspector.js"
     },
+    "./converter": {
+      "types": "./types/converter.d.ts",
+      "import": "./src/converter/index.mjs"
+    },
     "./dist/nano3d.min.js": "./dist/nano3d.min.js",
     "./dist/nano3d-modern.min.js": "./dist/nano3d-modern.min.js",
     "./dist/nano3d-inspector.min.js": "./dist/nano3d-inspector.min.js"
@@ -141,7 +145,7 @@
     "test:chrome": "node test/test-wgsl-chrome.mjs",
     "test:compress": "node test/test-gpu-compress-chrome.mjs",
     "bench:cpu": "node tools/bench-cpu.mjs",
-    "typecheck": "tsc --noEmit --target es2022 --module nodenext --moduleResolution nodenext --strict types/index.d.ts types/modules.d.ts",
+    "typecheck": "tsc --noEmit --target es2022 --module nodenext --moduleResolution nodenext --strict types/index.d.ts types/modules.d.ts types/converter.d.ts",
     "dev": "node tools/dev-server.mjs",
     "racing": "node tools/dev-server.mjs --racing",
     "build:racing": "node examples/open-world-racing/build-assets.mjs",

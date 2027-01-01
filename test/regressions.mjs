@@ -1293,6 +1293,25 @@ export const regressions = [
     }
     assert.equal(blocked.length, 0, `${blocked.length} crossings are blocked: ${blocked.slice(0, 5).join(' ')}`);
   }],
+  ['package: every entry loads, and the minified Modern Pack has all that a separate game needs', async () => {
+    const root = new URL('../', import.meta.url);
+    const pkg = JSON.parse(fs.readFileSync(new URL('package.json', root), 'utf8'));
+    for (const [entry, target] of Object.entries(pkg.exports)) {
+      assert.ok(!target.types || fs.existsSync(new URL(target.types, root)), `${entry}: no types`);
+      assert.ok(Object.keys(await import(new URL(target.import ?? target, root))).length, `${entry} exports nothing`);
+    }
+    const source = await import('../src/modules/index.js'), min = await import('../dist/nano3d-modern.min.js');
+    assert.deepEqual(Object.keys(min).sort(), Object.keys(source).sort());
+    const code = fs.readFileSync(new URL('dist/nano3d-modern.min.js', root), 'utf8');
+    const game = new URL('examples/open-world-racing/', root);
+    const engineSource = ['engine', 'modules'].flatMap((d) => fs.readdirSync(new URL(`src/${d}/`, root)).map((f) => fs.readFileSync(new URL(`src/${d}/${f}`, root), 'utf8'))).join('\n');
+    for (const f of fs.readdirSync(game).filter((n) => n.endsWith('.js'))) {
+      for (const [, owner, name] of fs.readFileSync(new URL(f, game), 'utf8').matchAll(/\b(renderer|r|particles|audio)\.(_[a-zA-Z]\w*)/g)) {
+        assert.ok(new RegExp(`\\b${name}\\b`).test(engineSource), `${f} reads ${owner}.${name}, which the engine does not have`);
+        assert.ok(new RegExp(`\\b${name}\\b`).test(code), `${f} reads ${owner}.${name}, which the minifier renames`);
+      }
+    }
+  }],
   ['racing: menu and race sounds are loud enough, do not clip and do not click at the ends', async () => {
     const { renderUiSounds } = await import('../examples/open-world-racing/ui-sounds.js');
     const sounds = renderUiSounds();

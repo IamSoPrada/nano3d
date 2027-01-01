@@ -17,3 +17,6 @@ export { ClusteredLightsPlugin } from './clustered-lights.js';
 export { SSRPlugin } from './ssr.js';
 export { VolumetricsPlugin } from './volumetrics.js';
 export { EnvironmentPlugin } from './environment.js';
+// For games that write their own plugins and shaders
+export { WGSL_OCT_NORMAL, WGSL_CLUSTER_LIGHTS, WGSL_ENV_CUBE, WGSL_LIGHTING } from '../engine/shaders.wgsl.js';
+export { mat4FromTRS, quatFromEulerYXZ } from '../engine/math.js';

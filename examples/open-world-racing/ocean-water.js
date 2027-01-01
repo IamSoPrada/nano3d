@@ -21,7 +21,7 @@
  */
 import { SKY_PRESETS } from './sky-atmosphere.js';
 import { getTerrainHeight, WORLD_HALF } from './world-data.mjs';
-import { WGSL_ENV_CUBE } from '../../src/engine/shaders.wgsl.js';
+import { WGSL_ENV_CUBE } from '../../src/modules/index.js';
 
 export const WATER_LEVEL = 0.0;
 

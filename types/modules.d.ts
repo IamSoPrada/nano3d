@@ -583,3 +583,17 @@ export declare class InspectorPlugin implements Nano3DPlugin {
   getReport(): InspectorReport;
   dispose(): void;
 }
+
+/** Shared WGSL for plugins that shade like the engine. `WGSL_LIGHTING` already contains the cluster and cubemap parts. */
+export declare const WGSL_OCT_NORMAL: string;
+export declare const WGSL_CLUSTER_LIGHTS: string;
+export declare const WGSL_ENV_CUBE: string;
+export declare const WGSL_LIGHTING: string;
+
+/** Column major matrix from position, quaternion and scale, written to `out` at offset `o`. */
+export declare function mat4FromTRS(
+  out: Float32Array, o: number, px: number, py: number, pz: number,
+  qx: number, qy: number, qz: number, qw: number, sx: number, sy: number, sz: number,
+): void;
+/** Quaternion from Euler angles in radians, written to `out` at offset `o`. */
+export declare function quatFromEulerYXZ(out: Float32Array, o: number, rx: number, ry: number, rz: number): void;

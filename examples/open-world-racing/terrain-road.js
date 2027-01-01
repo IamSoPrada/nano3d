@@ -23,7 +23,7 @@ import {
   GROUND_QUADS, GROUND_SPLIT, groundHeightAt, groundRoadEdgeAt, isGroundSplit, SHOULDER_PROFILE, hasShoulder,
 } from './world-data.mjs';
 import { SKY_PRESETS } from './sky-atmosphere.js';
-import { WGSL_LIGHTING, WGSL_OCT_NORMAL } from '../../src/engine/shaders.wgsl.js';
+import { WGSL_LIGHTING, WGSL_OCT_NORMAL } from '../../src/modules/index.js';
 
 // ============================================================================
 // WGSL GPU Mipmap Generator (for 512^2 terrain array & 1024^2 asphalt array)
