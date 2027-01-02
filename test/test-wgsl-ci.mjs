@@ -28,9 +28,12 @@ const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'n3d-wgsl-ci-'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const IN_PAGE_AUDIT = `(async () => {
+  globalThis.__n3dStage = 'requestAdapter';
   if (!navigator.gpu) return { skipped: true, reason: 'navigator.gpu unavailable' };
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) return { skipped: true, reason: 'No WebGPU adapter available' };
+  const adapterLabel = [adapter.info?.vendor, adapter.info?.architecture, adapter.info?.device || adapter.info?.description].filter(Boolean).join(' / ') || 'WebGPU';
+  globalThis.__n3dStage = 'import-bundles';
 
   const mod = await import('/dist/nano3d-modern.min.js');
   const { InspectorPlugin } = await import('/dist/nano3d-inspector.min.js');
@@ -41,6 +44,7 @@ const IN_PAGE_AUDIT = `(async () => {
   document.body.appendChild(canvas);
 
   const errors = [];
+  globalThis.__n3dStage = 'eng1:createEngine';
   const eng = await mod.createEngine(canvas, {
     maxEntities: 128, maxBones: 64, maxClustersPerFrame: 4096, texSize: 256, maxTexLayers: 8, enableInput: false,
   });
@@ -115,6 +119,7 @@ const IN_PAGE_AUDIT = `(async () => {
   c2.width = 160; c2.height = 120;
   document.body.appendChild(c2);
   const cssBefore = c2.getBoundingClientRect().width;
+  globalThis.__n3dStage = 'eng2:createEngine';
   const eng2 = await mod.createEngine(c2, {
     maxEntities: 64, maxBones: 16, maxClustersPerFrame: 16384, texSize: 64, maxTexLayers: 8, enableInput: false,
   });
@@ -264,6 +269,7 @@ const IN_PAGE_AUDIT = `(async () => {
   document.body.append(sheet, box);
   const smallEngine = { maxEntities: 64, maxBones: 16, maxClustersPerFrame: 4096, texSize: 64, maxTexLayers: 4, enableInput: false };
   // A page may resize the canvas and create the engine again, even from another copy of the library
+  globalThis.__n3dStage = 'eng3:createEngine';
   (await mod.createEngine(c3, smallEngine)).dispose();
   c3.width = 160; c3.height = 120;
   const copy = await import('/dist/nano3d-modern.min.js?copy');
@@ -1008,6 +1014,7 @@ const IN_PAGE_AUDIT = `(async () => {
   // Stage 9: Unified EnvironmentPlugin + Shared WGSL_LIGHTING Parity (Core Mesh vs Road vs Impostor),
   // Ready Brightness (ambientIntensity enters once at bake time), 2-Bounce 3D SH Grid & Shadowed Spotlights
   {
+    globalThis.__n3dStage = 'eng9:createEngine';
     const c9 = document.createElement('canvas'); c9.width = 128; c9.height = 96;
     document.body.appendChild(c9);
     const eng9 = await mod.createEngine(c9, {
@@ -1259,6 +1266,7 @@ const IN_PAGE_AUDIT = `(async () => {
 
   // Also instantiate unminified /src/ modules so WGSL reserved-keyword errors hidden by bundle minification are caught
   {
+    globalThis.__n3dStage = 'rawMod:createEngine';
     const rawMod = await import('/src/modules/index.js');
     const cRaw = document.createElement('canvas'); cRaw.width = 64; cRaw.height = 48;
     const eRaw = await rawMod.createEngine(cRaw, { maxEntities: 16, maxBones: 8, maxClustersPerFrame: 1024, texSize: 64, maxTexLayers: 4, enableInput: false });
@@ -1278,21 +1286,26 @@ const IN_PAGE_AUDIT = `(async () => {
     eRaw.dispose();
   }
 
-  return { skipped: false, errors, lostFiredOnDispose, shadersChecked: compShaders.length + 14 };
+  return { skipped: false, errors, lostFiredOnDispose, shadersChecked: compShaders.length + 14, adapterLabel };
 })()`;
 
 let chromeProc, ws;
+let chromeStderr = '';
 try {
   chromeProc = spawn(CHROME, getChromeWebGPUArgs(userDataDir, blankUrl, '320,240'), { stdio: ['ignore', 'pipe', 'pipe'] });
   const wsUrl = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Timed out waiting for Chrome DevTools')), 15000);
-    let buf = '';
+    const timer = setTimeout(() => reject(new Error(`Timed out waiting for Chrome DevTools:\n${chromeStderr}`)), 15000);
+    let resolved = false;
     chromeProc.stderr.on('data', (c) => {
-      buf += c.toString('utf8');
-      const m = buf.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-      if (m) { clearTimeout(timer); resolve(m[1]); }
+      chromeStderr = (chromeStderr + c.toString('utf8')).slice(-8192);
+      if (!resolved) {
+        const m = chromeStderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+        if (m) { resolved = true; clearTimeout(timer); resolve(m[1]); }
+      }
     });
-    chromeProc.on('exit', (code) => { clearTimeout(timer); reject(new Error(`Chrome exited (${code}): ${buf}`)); });
+    chromeProc.on('exit', (code) => {
+      if (!resolved) { clearTimeout(timer); reject(new Error(`Chrome exited (${code}): ${chromeStderr}`)); }
+    });
   });
 
   const httpBase = wsUrl.replace(/^ws:/, 'http:').replace(/\/devtools\/browser\/.*/, '');
@@ -1330,7 +1343,12 @@ try {
     await sleep(100);
   }
   const res = await cdp('Runtime.evaluate', { expression: IN_PAGE_AUDIT, awaitPromise: true, returnByValue: true });
-  if (res.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text);
+  if (res.exceptionDetails) {
+    let stage = 'unknown';
+    try { stage = (await cdp('Runtime.evaluate', { expression: 'globalThis.__n3dStage || "unknown"', returnByValue: true }))?.result?.value || 'unknown'; } catch {}
+    const msg = res.exceptionDetails.exception?.description || res.exceptionDetails.text;
+    throw new Error(`${msg} (stage: ${stage})\n--- Chrome stderr (tail) ---\n${chromeStderr.trim()}`);
+  }
   const out = res.result.value;
   if (out.skipped) {
     if (process.env.NANO3D_REQUIRE_WEBGPU === '1') assert.fail(`WebGPU unavailable: ${out.reason}`);
@@ -1338,7 +1356,7 @@ try {
   } else {
     assert.equal(out.errors.length, 0, `WGSL / WebGPU validation errors:\n${out.errors.join('\n')}`);
     assert.equal(out.lostFiredOnDispose, false, 'dispose() must NOT trigger onDeviceLost callback');
-    console.log(`  PASS: All Core + Modern Pack + Compressor WGSL shaders & pipelines compiled and executed cleanly on WebGPU (0 errors)!`);
+    console.log(`  PASS: All Core + Modern Pack + Compressor WGSL shaders & pipelines compiled and executed cleanly on WebGPU [${out.adapterLabel}] (0 errors)!`);
   }
 } finally {
   try { ws?.close(); } catch {}
