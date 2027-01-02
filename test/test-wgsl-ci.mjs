@@ -48,6 +48,36 @@ const IN_PAGE_AUDIT = `(async () => {
   document.body.appendChild(canvas);
 
   const errors = [];
+  const readCanvasPixels = async (eng, normCoords) => {
+    const r = eng.renderer, dev = r.device;
+    if (!r._ciReadbackReady) {
+      r.context.configure({
+        device: dev, format: r.format, alphaMode: 'opaque',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+      });
+      r._ciReadbackReady = true;
+    }
+    eng.step(0.016);
+    const tex = r.context.getCurrentTexture();
+    const w = tex.width, h = tex.height;
+    const bpr = Math.ceil((w * 4) / 256) * 256;
+    const buf = dev.createBuffer({ size: bpr * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = dev.createCommandEncoder();
+    enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow: bpr, rowsPerImage: h }, [w, h, 1]);
+    dev.queue.submit([enc.finish()]);
+    await buf.mapAsync(GPUMapMode.READ);
+    const bytes = new Uint8Array(buf.getMappedRange());
+    const bgra = r.format === 'bgra8unorm';
+    const out = normCoords.map(([u, v]) => {
+      const x = Math.min(w - 1, Math.max(0, Math.floor(u * w)));
+      const y = Math.min(h - 1, Math.max(0, Math.floor(v * h)));
+      const o = y * bpr + x * 4;
+      return bgra ? [bytes[o + 2], bytes[o + 1], bytes[o]] : [bytes[o], bytes[o + 1], bytes[o + 2]];
+    });
+    buf.unmap();
+    buf.destroy();
+    return out;
+  };
   globalThis.__n3dStage = 'eng1:createEngine';
   const eng = await mod.createEngine(canvas, {
     maxEntities: 128, maxBones: 64, maxClustersPerFrame: 4096, texSize: 256, maxTexLayers: 8, enableInput: false,
@@ -176,14 +206,8 @@ const IN_PAGE_AUDIT = `(async () => {
   const floorId = eng2.spawn(floorMesh, { position: [0, 0, 0] });
   const blockerId = eng2.spawn(clearMaskMesh, { position: [1.25, 2.5, 0], scale: 0.6 });
 
-  const probe2d = document.createElement('canvas');
-  probe2d.width = 32; probe2d.height = 24;
-  const pctx = probe2d.getContext('2d', { willReadFrequently: true });
   const renderAndReadCenterLuma = async () => {
-    await new Promise((r) => requestAnimationFrame(r));
-    eng2.step(0.016);
-    pctx.drawImage(c2, 0, 0, 32, 24);
-    const px = pctx.getImageData(16, 12, 1, 1).data;
+    const [px] = await readCanvasPixels(eng2, [[0.5, 0.5]]);
     return (px[0] + px[1] + px[2]) / 3;
   };
 
@@ -315,16 +339,12 @@ const IN_PAGE_AUDIT = `(async () => {
   eng3.camera.mode = 'fps';
   eng3.camera.position.set([0, -8, 0]);
   eng3.camera.target.set([0, 0, 0]);
-  const centre = () => {
-    eng3.step(0.016);
-    pctx.drawImage(c3, 0, 0, 32, 24);
-    return [...pctx.getImageData(16, 12, 1, 1).data.slice(0, 3)];
-  };
-  const empty = centre();
+  const centre = async () => (await readCanvasPixels(eng3, [[0.5, 0.5]]))[0];
+  const empty = await centre();
   const quad = eng3.spawnAssetNodes({ meshIds: [whiteMesh], skins: [], animations: [], nodes: [{ meshIdx: 0, skinIdx: -1, parentIdx: -1, pos: [0, 0, 0], rot: [0, 0, 1, 0], scale: [1, 1, 1] }] });
-  const shown = centre();
+  const shown = await centre();
   quad.setScale(0);
-  const hidden = centre();
+  const hidden = await centre();
   if (String(shown) === String(empty) || String(hidden) !== String(empty)) errors.push('Zero scale: empty ' + empty + ', shown ' + shown + ', hidden ' + hidden);
   eng3.scene.despawn(quad[0]);
 
@@ -514,10 +534,8 @@ const IN_PAGE_AUDIT = `(async () => {
     else if (pOff.hasTs && pOff.passes[0].timestampWrites?.endOfPassWriteIndex !== 1) {
       errors.push('PostFX fxaa=false must record endOfPassWriteIndex=1 on its single pass');
     }
-    const probe3 = document.createElement('canvas'); probe3.width = 16; probe3.height = 12;
-    const ctx3 = probe3.getContext('2d', { willReadFrequently: true });
-    const samplePfx = (fxaa) => { pfx3.fxaa = fxaa; eng3.step(0.016); ctx3.drawImage(c3, 0, 0, 16, 12); return ctx3.getImageData(8, 6, 1, 1).data; };
-    const pxOn = samplePfx(true), pxOff = samplePfx(false);
+    const samplePfx = async (fxaa) => { pfx3.fxaa = fxaa; return (await readCanvasPixels(eng3, [[0.5, 0.5]]))[0]; };
+    const pxOn = await samplePfx(true), pxOff = await samplePfx(false);
     if (pxOff[0] < 20 || Math.abs(pxOn[0] - pxOff[0]) > 3) {
       errors.push('PostFX fxaa=true vs false pixel mismatch: ' + pxOn[0] + ' vs ' + pxOff[0]);
     }
@@ -632,13 +650,8 @@ const IN_PAGE_AUDIT = `(async () => {
     r3.setRenderScale(0.5);
     const bigDim = eng3.spawn(whiteMesh, { position: [0, 0, 0], scale: 20, material: dimMat });
     eng3.step(0.016);
-    eng3.step(0.016);
-    const pr = document.createElement('canvas'); pr.width = 32; pr.height = 24;
-    const prCtx = pr.getContext('2d', { willReadFrequently: true });
-    prCtx.drawImage(c3, 0, 0, 32, 24);
-    const centerL = prCtx.getImageData(16, 12, 1, 1).data[0];
-    const cornerL = prCtx.getImageData(31, 23, 1, 1).data[0];
-    const rightL = prCtx.getImageData(31, 12, 1, 1).data[0];
+    const [cPx, cornerPx, rightPx] = await readCanvasPixels(eng3, [[0.5, 0.5], [0.99, 0.99], [0.99, 0.5]]);
+    const centerL = cPx[0], cornerL = cornerPx[0], rightL = rightPx[0];
     if (cornerL > centerL + 12 || rightL > centerL + 12) {
       errors.push('Outside-viewport bright pixels bled into scaled edge: center=' + centerL + ', right=' + rightL + ', corner=' + cornerL);
     }
