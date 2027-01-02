@@ -4,6 +4,20 @@ All notable changes to **Nano3D** (`@iamsopradayou/nano3d`) are documented in th
 
 > **License:** MIT since 1.3.1, © 2026 Tarasevich Rustem. See [LICENSE](./LICENSE). Version 1.3.0 was published as view only, versions 1.0.0 to 1.2.0 under the Proprietary Commercial License.
 
+## [1.7.0] - 2027-01-02
+
+### Added
+- **Opt-In Universal Neural Enrich (`@iamsopradayou/nano3d/neural-enrich`, `presets/neural-enrich/l5-default.{bin,json}`, `docs/NEURAL_ENRICH.md`, `types/modules.d.ts`, `0 B` WASM, not in Core / Modern Pack):**
+  - Zero-WASM WebGPU 1.0 micro-neural post-opaque enricher (`log1p(HDR)` → `1/4-res Micro-U-Net` with `10×10` SRAM tiling + `Global Scene Mood` reduction → `4-tap depth-guided JBU` → fused `28→20→6` register MLP, strictly `1-frame-in / 1-frame-out`).
+  - Bundles universal `56.5 KB` packed `fp16` weights (`unpack2x16float` WebGPU 1.0 Core path + automatic `shader-f16` `vec4h` fast path) loaded by default via `import.meta.url` — one-line setup `await engine.use(new NeuralEnrichPlugin({ enabled: true }))`.
+  - Peak-channel emissive & sky bypass (`emissiveBypass`), live A/B split divider (`splitPos`), artistic residual knobs (`structure`, `tone`), and per-`matId` masks (`setMaterialMask`).
+  - **Cross-game OOD benchmarks (10 held-out shots across 4 domains vs offline 48-tap cinematic target):** Overall **`39.21 dB` vs Full Classic `38.49 dB` (`+0.73 dB`, `6/10` wins)**; 4-domain macro **`41.08 dB` vs `39.34 dB` (`+1.74 dB`)** — Nano Horizon `35.69 (+0.23, 4/6 wins)`, Khronos Sponza `49.34 (-0.88, 1/2 wins, ood_01: 50.53 +2.04)`, Khronos Props `43.31 (-0.18)`, Nano3D demo `35.98 (+7.82)`.
+  - Companion opt-in subpaths: `@iamsopradayou/nano3d/neural-enrich-v2` (compact `~10.8 KB` DW-Sep architecture, custom weights) and `@iamsopradayou/nano3d/vis-enrich` (zero-weight analytical enhancer baseline).
+- **Documentation & Nano Horizon Integration:** Added user guide [docs/NEURAL_ENRICH.md](./docs/NEURAL_ENRICH.md), updated `README.md`, `docs/README.ru.md`, and `docs/API.md`, and wired opt-in `N` / `V` / `B` hotkeys and settings toggles into `examples/open-world-racing/game.js`.
+
+### Fixed
+- **Buffer Lifecycle Across Scene/Level Loads (`src/modules/neural-enrich.js`, `src/modules/neural-enrich-v2.js`):** Tracked `r.visAndOccBuf`, `r.instanceBuf`, `r.clusterBuf`, and `r.matUbo` identity in bind-group caches (and reset `_bgMood` on resize) so growing renderer storage buffers after loading new assets never leaves stale destroyed buffers in a submitted compute pass.
+
 ## [1.6.0] - 2027-01-02
 
 ### Performance
