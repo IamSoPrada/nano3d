@@ -56,14 +56,15 @@ export function getChromeWebGPUArgs(userDataDir, url, windowSize = '1280,820') {
   if (process.platform === 'darwin') {
     args.push('--use-gl=angle', '--use-angle=metal', '--enable-features=Vulkan,WebGPU');
   } else if (process.platform === 'linux') {
-    args.push('--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--enable-features=Vulkan');
+    args.push('--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu-sandbox', '--enable-features=Vulkan');
     if (process.env.NANO3D_HW_GPU !== '1') {
       args.push(
-        '--use-angle=vulkan',
+        '--use-gl=angle',
+        '--use-angle=swiftshader',
         '--use-vulkan=swiftshader',
-        '--use-webgpu-adapter=swiftshader',
         '--enable-unsafe-swiftshader',
         '--disable-vulkan-surface',
+        '--disable-dawn-features=disallow_unsafe_apis,adapter_blocklist',
       );
     }
   } else {

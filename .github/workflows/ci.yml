@@ -21,6 +21,8 @@ jobs:
       - run: npm run build
       - run: npm test
       - name: Headless Chrome WebGPU WGSL shader & pipeline compilation audit
+        env:
+          NANO3D_REQUIRE_WEBGPU: '1'
         run: xvfb-run --auto-servernum -- npm run test:wgsl
       - name: TypeScript strict declaration check (no skipLibCheck)
         run: npx -y -p typescript tsc --noEmit --target es2022 --module nodenext --moduleResolution nodenext --strict types/index.d.ts types/modules.d.ts

@@ -30,7 +30,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const IN_PAGE_AUDIT = `(async () => {
   globalThis.__n3dStage = 'requestAdapter';
   if (!navigator.gpu) return { skipped: true, reason: 'navigator.gpu unavailable' };
-  const adapter = await navigator.gpu.requestAdapter();
+  let adapter = (await navigator.gpu.requestAdapter()) || (await navigator.gpu.requestAdapter({ forceFallbackAdapter: true }));
+  if (!adapter) {
+    await new Promise((r) => setTimeout(r, 400));
+    adapter = (await navigator.gpu.requestAdapter()) || (await navigator.gpu.requestAdapter({ forceFallbackAdapter: true }));
+  }
   if (!adapter) return { skipped: true, reason: 'No WebGPU adapter available' };
   const adapterLabel = [adapter.info?.vendor, adapter.info?.architecture, adapter.info?.device || adapter.info?.description].filter(Boolean).join(' / ') || 'WebGPU';
   globalThis.__n3dStage = 'import-bundles';
@@ -1351,7 +1355,9 @@ try {
   }
   const out = res.result.value;
   if (out.skipped) {
-    if (process.env.NANO3D_REQUIRE_WEBGPU === '1') assert.fail(`WebGPU unavailable: ${out.reason}`);
+    if (process.env.NANO3D_REQUIRE_WEBGPU === '1') {
+      assert.fail(`WebGPU unavailable: ${out.reason}\n--- Chrome stderr (tail) ---\n${chromeStderr.trim()}`);
+    }
     console.log(`  WARN: Headless WebGPU adapter unavailable on this runner (${out.reason}); skipped hardware pass.`);
   } else {
     assert.equal(out.errors.length, 0, `WGSL / WebGPU validation errors:\n${out.errors.join('\n')}`);

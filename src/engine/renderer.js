@@ -105,7 +105,8 @@ export class WebGPURenderer {
 
   async init() {
     if (!navigator.gpu) throw new Error('No WebGPU');
-    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    const adapter = (await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }))
+      || (await navigator.gpu.requestAdapter({ forceFallbackAdapter: true }));
     if (!adapter) throw new Error('No GPU adapter');
 
     const FT = ['timestamp-query', 'texture-compression-bc', 'texture-compression-etc2', 'shader-f16', 'rg11b10ufloat-renderable', 'subgroups'];
