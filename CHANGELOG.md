@@ -4,7 +4,7 @@ All notable changes to **Nano3D** (`@iamsopradayou/nano3d`) are documented in th
 
 > **License:** MIT since 1.3.1, © 2026 Tarasevich Rustem. See [LICENSE](./LICENSE). Version 1.3.0 was published as view only, versions 1.0.0 to 1.2.0 under the Proprietary Commercial License.
 
-## [Unreleased]
+## [1.6.0] - 2027-01-02
 
 ### Performance
 - **Apple Silicon / TBDR Pass Merging, Hardware Lossless Compression & Optional `f16` / `rg11b10ufloat` / `subgroups` (`src/engine/*`, `src/modules/*`, `examples/open-world-racing/*`, `+0.77 KB` gzip Core -> `31.77 KB`, `+2.05 KB` Modern Pack -> `93.94 KB`, Modern warning budget `92 -> 94 KB`, `0 B` WASM, WebGPU 1.0 core fallback preserved):**
