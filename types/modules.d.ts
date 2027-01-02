@@ -584,6 +584,95 @@ export declare class InspectorPlugin implements Nano3DPlugin {
   dispose(): void;
 }
 
+export interface VisEnrichOptions {
+  enabled?: boolean;
+  aoStrength?: number;
+  giStrength?: number;
+  sssStrength?: number;
+  specularStrength?: number;
+  emissiveBypass?: number;
+  splitPos?: number;
+}
+export declare class VisEnrichPlugin implements Nano3DPlugin {
+  name: string;
+  requiresHDR: true;
+  requiresNormals: true;
+  enabled: boolean;
+  aoStrength: number;
+  giStrength: number;
+  sssStrength: number;
+  specularStrength: number;
+  emissiveBypass: number;
+  splitPos: number;
+  ready: boolean;
+  constructor(opts?: VisEnrichOptions);
+  setMaterialMask(matId: number, weight: number): void;
+  init(engine: Nano3D): Promise<void>;
+  onResize(allocW: number, allocH: number): void;
+  dispose(): void;
+  destroy(): void;
+}
+
+export interface NeuralEnrichOptions {
+  enabled?: boolean;
+  weightsUrl?: string;
+  metaUrl?: string;
+  structure?: number;
+  tone?: number;
+  emissiveBypass?: number;
+  splitPos?: number;
+}
+export declare class NeuralEnrichPlugin implements Nano3DPlugin {
+  name: string;
+  requiresHDR: true;
+  requiresNormals: true;
+  enabled: boolean;
+  weightsUrl: string;
+  metaUrl: string;
+  structure: number;
+  tone: number;
+  emissiveBypass: number;
+  splitPos: number;
+  hasF16: boolean;
+  ready: boolean;
+  constructor(opts?: NeuralEnrichOptions);
+  setMaterialMask(matId: number, weight: number): void;
+  init(engine: Nano3D): Promise<void>;
+  onResize(allocW: number, allocH: number): void;
+  dispose(): void;
+  destroy(): void;
+}
+
+export interface NeuralEnrichV2Options {
+  enabled?: boolean;
+  weightsUrl?: string;
+  metaUrl?: string;
+  structure?: number;
+  tone?: number;
+  emissiveBypass?: number;
+  splitPos?: number;
+}
+export declare class NeuralEnrichV2Plugin implements Nano3DPlugin {
+  name: string;
+  requiresHDR: true;
+  requiresNormals: true;
+  enabled: boolean;
+  weightsUrl: string;
+  metaUrl: string;
+  structure: number;
+  tone: number;
+  emissiveBypass: number;
+  splitPos: number;
+  hasF16: boolean;
+  ready: boolean;
+  constructor(opts?: NeuralEnrichV2Options);
+  setMaterialMask(matId: number, weight: number): void;
+  init(engine: Nano3D): Promise<void>;
+  onResize(allocW: number, allocH: number): void;
+  dispose(): void;
+  destroy(): void;
+}
+
 /** Shared WGSL for plugins that shade like the engine. `WGSL_LIGHTING` already contains the cluster and cubemap parts. */
 export declare const WGSL_OCT_NORMAL: string;
 export declare const WGSL_CLUSTER_LIGHTS: string;

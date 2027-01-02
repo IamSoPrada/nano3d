@@ -106,6 +106,18 @@
       "types": "./types/modules.d.ts",
       "import": "./src/modules/environment.js"
     },
+    "./vis-enrich": {
+      "types": "./types/modules.d.ts",
+      "import": "./src/modules/vis-enrich.js"
+    },
+    "./neural-enrich": {
+      "types": "./types/modules.d.ts",
+      "import": "./src/modules/neural-enrich.js"
+    },
+    "./neural-enrich-v2": {
+      "types": "./types/modules.d.ts",
+      "import": "./src/modules/neural-enrich-v2.js"
+    },
     "./inspector": {
       "types": "./types/modules.d.ts",
       "import": "./src/modules/inspector.js"
@@ -126,6 +138,7 @@
     "dist/*.min.js",
     "dist/bundle-stats.json",
     "src/",
+    "presets/",
     "tools/upgrade-n3d.mjs",
     "types/",
     "spec/",

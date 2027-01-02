@@ -1,0 +1,191 @@
+{
+  "format": "nano3d-l5-dwsep-mood-fp16-v3",
+  "total_params": 5546,
+  "bytes": 11092,
+  "emit_cap": 1.6,
+  "has_mood": true,
+  "layers": {
+    "enc1.dw": {
+      "wOff": 0,
+      "bOff": 108,
+      "wShape": [
+        12,
+        1,
+        3,
+        3
+      ],
+      "bShape": [
+        12
+      ]
+    },
+    "enc1.pw": {
+      "wOff": 120,
+      "bOff": 312,
+      "wShape": [
+        16,
+        12,
+        1,
+        1
+      ],
+      "bShape": [
+        16
+      ]
+    },
+    "enc2.dw": {
+      "wOff": 328,
+      "bOff": 472,
+      "wShape": [
+        16,
+        1,
+        3,
+        3
+      ],
+      "bShape": [
+        16
+      ]
+    },
+    "enc2.pw": {
+      "wOff": 488,
+      "bOff": 872,
+      "wShape": [
+        24,
+        16,
+        1,
+        1
+      ],
+      "bShape": [
+        24
+      ]
+    },
+    "bot1.dw": {
+      "wOff": 896,
+      "bOff": 1112,
+      "wShape": [
+        24,
+        1,
+        3,
+        3
+      ],
+      "bShape": [
+        24
+      ]
+    },
+    "bot1.pw": {
+      "wOff": 1136,
+      "bOff": 1712,
+      "wShape": [
+        24,
+        24,
+        1,
+        1
+      ],
+      "bShape": [
+        24
+      ]
+    },
+    "bot2.dw": {
+      "wOff": 1736,
+      "bOff": 1952,
+      "wShape": [
+        24,
+        1,
+        3,
+        3
+      ],
+      "bShape": [
+        24
+      ]
+    },
+    "bot2.pw": {
+      "wOff": 1976,
+      "bOff": 2552,
+      "wShape": [
+        24,
+        24,
+        1,
+        1
+      ],
+      "bShape": [
+        24
+      ]
+    },
+    "up2.dw": {
+      "wOff": 2576,
+      "bOff": 3008,
+      "wShape": [
+        48,
+        1,
+        3,
+        3
+      ],
+      "bShape": [
+        48
+      ]
+    },
+    "up2.pw": {
+      "wOff": 3056,
+      "bOff": 4016,
+      "wShape": [
+        20,
+        48,
+        1,
+        1
+      ],
+      "bShape": [
+        20
+      ]
+    },
+    "up1.dw": {
+      "wOff": 4036,
+      "bOff": 4360,
+      "wShape": [
+        36,
+        1,
+        3,
+        3
+      ],
+      "bShape": [
+        36
+      ]
+    },
+    "up1.pw": {
+      "wOff": 4396,
+      "bOff": 4828,
+      "wShape": [
+        12,
+        36,
+        1,
+        1
+      ],
+      "bShape": [
+        12
+      ]
+    },
+    "mlp1": {
+      "wOff": 4840,
+      "bOff": 5400,
+      "wShape": [
+        20,
+        28,
+        1,
+        1
+      ],
+      "bShape": [
+        20
+      ]
+    },
+    "mlp2": {
+      "wOff": 5420,
+      "bOff": 5540,
+      "wShape": [
+        6,
+        20,
+        1,
+        1
+      ],
+      "bShape": [
+        6
+      ]
+    }
+  }
+}

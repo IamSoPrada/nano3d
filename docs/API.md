@@ -217,6 +217,21 @@ audio.play('engine', [0, 1, 0], { loop: true, volume: 0.6 });
 audio.playSynth('explosion', [5, 2, -4], 0.5);
 ```
 
+### `NeuralEnrichPlugin` (`@iamsopradayou/nano3d/neural-enrich` — Opt-In)
+Zero-WASM WebGPU 1.0 micro-neural post-opaque enricher (`log1p(HDR)` → `1/4-res Micro-U-Net` + `Global Scene Mood` → `4-tap JBU` → fused `28→20→6` register MLP, peak-channel emissive bypass, `1-frame-in / 1-frame-out`). Ships with universal `56.5 KB` `fp16` weights (`presets/neural-enrich/l5-default.{bin,json}`) trained across 4 domains. Full guide and benchmarks: [`docs/NEURAL_ENRICH.md`](./NEURAL_ENRICH.md).
+```js
+import { NeuralEnrichPlugin } from '@iamsopradayou/nano3d/neural-enrich';
+const neural = await engine.use(new NeuralEnrichPlugin({
+  enabled: true,        // default: false (0 GPU work when disabled)
+  structure: 1.0,       // multiplicative AO/contact shading (0..2)
+  tone: 1.0,            // additive GI/SSS/tone residual (0..2)
+  emissiveBypass: 1.6,  // peak-channel emissive bypass threshold
+  splitPos: -1,         // -1 = full ON, 0..1 = live A/B split-screen divider
+}));
+neural.setMaterialMask(glassMatId, 0.0);
+```
+Companion opt-in subpaths: `@iamsopradayou/nano3d/neural-enrich-v2` (compact `~10.8 KB` DW-Sep alternative, custom weights required) and `@iamsopradayou/nano3d/vis-enrich` (zero-weight analytical enhancer baseline).
+
 ### `InspectorPlugin` (`@iamsopradayou/nano3d/inspector` — Dev-Only)
 Live `F1` WebGPU Hardware Profiler (`timestamp-query` per-pass breakdown), VRAM accounting, Live Lighting/FX/LOD sliders with 1-click JS config export, and `Alt+Click` entity picker (`0 B` in prod when imported behind `if (DEV)`):
 ```js

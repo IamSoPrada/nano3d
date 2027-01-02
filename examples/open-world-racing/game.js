@@ -31,6 +31,9 @@ import {
   Audio3D,
 } from '../../src/modules/index.js';
 import { InspectorPlugin } from '../../src/modules/inspector.js';
+import { VisEnrichPlugin } from '../../src/modules/vis-enrich.js';
+import { NeuralEnrichPlugin } from '../../src/modules/neural-enrich.js';
+import { NeuralEnrichV2Plugin } from '../../src/modules/neural-enrich-v2.js';
 import {
   MAIN_LOOP, ROAD_SEGMENTS, RACE_CHECKPOINTS,
   getWorldSurface, generateWorldPlacement, getDistrictName,
@@ -384,11 +387,39 @@ async function main() {
   const giPlugin = await engine.use(new GIPlugin({
     radius: 13.0, intensity: 0.98, multiBounce: 0.55, fastMode: qualityPlugin.fastMode, beforeBlend: true,
   }));
+  const _veQs = new URLSearchParams(location.search);
+  const visEnrich = await engine.use(new VisEnrichPlugin({
+    enabled: _veQs.get('visenrich') === '1',
+    splitPos: _veQs.has('visenrichSplit') ? parseFloat(_veQs.get('visenrichSplit')) : -1,
+    structure: _veQs.has('visenrichStruct') ? parseFloat(_veQs.get('visenrichStruct')) : 1.0,
+    tone: _veQs.has('visenrichTone') ? parseFloat(_veQs.get('visenrichTone')) : 1.0,
+    denoise: _veQs.has('visenrichDenoise') ? parseFloat(_veQs.get('visenrichDenoise')) : 0.45,
+  }));
+  const neuralV2Start = _veQs.get('neural') === 'v2';
+  const neuralV1Start = _veQs.get('neural') === '1' || _veQs.get('neural') === 'v3' || _veQs.has('neuralSplit');
+  const neuralEnrich = await engine.use(new NeuralEnrichPlugin({
+    enabled: neuralV1Start,
+    weightsUrl: './assets/neural-enrich.bin',
+    metaUrl: './assets/neural-enrich.json',
+    splitPos: _veQs.has('neuralSplit') ? parseFloat(_veQs.get('neuralSplit')) : -1,
+    structure: _veQs.has('neuralStruct') ? parseFloat(_veQs.get('neuralStruct')) : 1.0,
+    tone: _veQs.has('neuralTone') ? parseFloat(_veQs.get('neuralTone')) : 1.0,
+  }));
+  const neuralV2 = await engine.use(new NeuralEnrichV2Plugin({
+    enabled: neuralV2Start,
+    weightsUrl: './assets/neural-enrich-v2.bin',
+    metaUrl: './assets/neural-enrich-v2.json',
+    splitPos: -1,
+    structure: _veQs.has('neuralStruct') ? parseFloat(_veQs.get('neuralStruct')) : 1.0,
+    tone: _veQs.has('neuralTone') ? parseFloat(_veQs.get('neuralTone')) : 1.0,
+  }));
+  const neuralStart = neuralV1Start || neuralV2Start;
   const taaPlugin = await engine.use(new TAAPlugin({ historyWeight: 0.92, motionBlur: 0.65 }));
   const postfx = await engine.use(new PostFXPlugin({
-    gtao: true, contactShadows: true, bloom: true, bloomThreshold: 1.08, bloomIntensity: 0.34,
+    gtao: !neuralStart, contactShadows: !neuralStart, bloom: true, bloomThreshold: 1.08, bloomIntensity: 0.34,
     tonemap: new URLSearchParams(location.search).get('tonemap') === 'agx' ? 'agx' : 'aces', fxaa: true, fastMode: qualityPlugin.fastMode,
   }));
+  if (neuralStart) giPlugin.enabled = false;
   const inspector = await engine.use(new InspectorPlugin({ open: false, hotkey: 'F1' }));
   // Sync all plugins to initial preset tier immediately before the first frame
   qualityPlugin.setPreset(qualityPlugin.preset);
@@ -787,7 +818,7 @@ async function main() {
       for (const id of gateIds) engine.scene.setVisible(id, gatesUp);
       engine.scene.setVisible(gateLightsId, raceState.active);
     },
-    skipDuringBake: [taaPlugin, postfx, ssrPlugin, giPlugin, carOcclusion, roadFx, wheelBlur, dof],
+    skipDuringBake: [taaPlugin, postfx, ssrPlugin, giPlugin, visEnrich, neuralEnrich, neuralV2, carOcclusion, roadFx, wheelBlur, dof],
     spotShadowsMode: 'ultra',
     getHeadlightIndices: () => [LIGHT_HEAD, LIGHT_HEAD_R],
     getStreetlampIndices: () => streetLampLightIndices,
@@ -1058,6 +1089,35 @@ async function main() {
       soundOn = !soundOn;
       applySound();
       showBanner(soundOn ? 'Звук включён' : 'Звук выключен', '', 1.1);
+    } else if (e.code === 'KeyV') {
+      visEnrich.enabled = !visEnrich.enabled;
+      visEnrich.splitPos = -1;
+      taaPlugin.resetHistory();
+      showBanner(visEnrich.enabled ? 'VisEnrich: ВКЛ' : 'VisEnrich: ВЫКЛ', 'V — переключить, B — сплит A/B', 1.3);
+    } else if (e.code === 'KeyB') {
+      if (!visEnrich.enabled) { visEnrich.enabled = true; visEnrich.splitPos = 0.5; showBanner('VisEnrich: СПЛИТ 50/50', 'Слева ВЫКЛ | Справа ВКЛ', 1.4); }
+      else if (visEnrich.splitPos >= 0) { visEnrich.splitPos = -1; showBanner('VisEnrich: ВКЛ', 'Полный экран', 1.2); }
+      else { visEnrich.enabled = false; visEnrich.splitPos = -1; showBanner('VisEnrich: ВЫКЛ', 'Оригинальный кадр', 1.2); }
+      taaPlugin.resetHistory();
+    } else if (e.code === 'KeyN') {
+      // Cycle: Full Classic -> Fast + L5 v3 Cinematic (56.5 KB, beats Classic!) -> Split 50/50 -> Fast (no GI/AO)
+      neuralV2.enabled = false;
+      if (!neuralEnrich.enabled && giPlugin.enabled) {
+        giPlugin.enabled = false; postfx.gtao = false; postfx.contactShadows = false;
+        neuralEnrich.enabled = true; neuralEnrich.splitPos = -1;
+        showBanner('L5 NEURAL v3 (56.5 KB)', 'Бьёт Full Classic (+0.12 dB OOD, N — сплит)', 1.6);
+      } else if (neuralEnrich.enabled && neuralEnrich.splitPos < 0) {
+        neuralEnrich.splitPos = 0.5;
+        showBanner('L5 NEURAL v3: СПЛИТ 50/50', 'Слева FAST | Справа L5 v3 CINEMATIC', 1.5);
+      } else if (neuralEnrich.enabled && neuralEnrich.splitPos >= 0) {
+        neuralEnrich.enabled = false; neuralEnrich.splitPos = -1;
+        showBanner('Режим: FAST', 'Без GI / GTAO / Contact (N — Classic)', 1.4);
+      } else {
+        neuralEnrich.enabled = false; neuralEnrich.splitPos = -1;
+        giPlugin.enabled = true; postfx.gtao = true; postfx.contactShadows = true;
+        showBanner('Режим: FULL CLASSIC', 'Полный GI + GTAO + Contact Shadows', 1.4);
+      }
+      taaPlugin.resetHistory();
     }
   });
   window.addEventListener('keyup', (e) => keys.delete(e.code));
@@ -1201,6 +1261,12 @@ async function main() {
       },
       { label: 'Деревья и детали', options: ['Меньше', 'Больше', 'Максимум'], get: () => DENSITIES.indexOf(currentDensity), set: (i) => { currentDensity = DENSITIES[i]; populateWorldProps(currentDensity); } },
       toggleRow('Отражённый свет', () => giPlugin.enabled, (on) => { giPlugin.enabled = on; }),
+      toggleRow('L5 Neural v3 (кино)', () => neuralEnrich.enabled, (on) => {
+        neuralEnrich.enabled = on; neuralEnrich.splitPos = -1; neuralV2.enabled = false;
+        giPlugin.enabled = !on; postfx.gtao = !on; postfx.contactShadows = !on;
+        taaPlugin.resetHistory();
+      }),
+      toggleRow('VisEnrich (A/B)', () => visEnrich.enabled, (on) => { visEnrich.enabled = on; visEnrich.splitPos = -1; taaPlugin.resetHistory(); }),
       toggleRow('Мягкие тени', () => postfx.gtao, (on) => { postfx.gtao = postfx.contactShadows = on; }),
       toggleRow('Свечение огней', () => postfx.bloom, (on) => { postfx.bloom = on; }),
       toggleRow('Трава', () => grassField.enabled, (on) => { grassField.enabled = on; }),
@@ -1677,7 +1743,7 @@ async function main() {
 
   // Expose public telemetry & automation handle AFTER warmup and engine.start() so E.stop() in test harnesses stays stopped
   window.__NANO_HORIZON__ = {
-    engine, car, character, traffic, raceState, weather, terrainRoad, grassField, awningCloth, skyPlugin, oceanWater, ssrPlugin, volumetrics, giPlugin, taaPlugin, postfx, qualityPlugin, impostors, particles, carOcclusion, roadFx, wheelBlur, dof, photo, roadProbes, environmentPlugin, materialDirector, chaseCam, titleIntro, cineDirector, inspector, compressor, garageCars, racingAudio,
+    engine, car, character, traffic, raceState, weather, terrainRoad, grassField, awningCloth, skyPlugin, oceanWater, ssrPlugin, volumetrics, giPlugin, visEnrich, neuralEnrich, neuralV2, taaPlugin, postfx, qualityPlugin, impostors, particles, carOcclusion, roadFx, wheelBlur, dof, photo, roadProbes, environmentPlugin, materialDirector, chaseCam, titleIntro, cineDirector, inspector, compressor, garageCars, racingAudio,
     spawnCalibrationSpheres,
     clearCalibrationSpheres,
     bakeDowntownLightGrid: (opts = {}) => environmentPlugin.bakeLightGrid({

@@ -1,0 +1,123 @@
+{
+  "format": "nano3d-l5-dense-mood-fp16-v3",
+  "preset": "l5-default-universal",
+  "total_params": 28906,
+  "bytes": 57812,
+  "emit_cap": 1.6,
+  "has_mood": true,
+  "layers": {
+    "enc1": {
+      "wOff": 0,
+      "bOff": 1728,
+      "wShape": [
+        16,
+        12,
+        3,
+        3
+      ],
+      "bShape": [
+        16
+      ]
+    },
+    "enc2": {
+      "wOff": 1744,
+      "bOff": 5200,
+      "wShape": [
+        24,
+        16,
+        3,
+        3
+      ],
+      "bShape": [
+        24
+      ]
+    },
+    "bot1": {
+      "wOff": 5224,
+      "bOff": 10408,
+      "wShape": [
+        24,
+        24,
+        3,
+        3
+      ],
+      "bShape": [
+        24
+      ]
+    },
+    "bot2": {
+      "wOff": 10432,
+      "bOff": 15616,
+      "wShape": [
+        24,
+        24,
+        3,
+        3
+      ],
+      "bShape": [
+        24
+      ]
+    },
+    "up2": {
+      "wOff": 15640,
+      "bOff": 24280,
+      "wShape": [
+        20,
+        48,
+        3,
+        3
+      ],
+      "bShape": [
+        20
+      ]
+    },
+    "up1": {
+      "wOff": 24300,
+      "bOff": 28188,
+      "wShape": [
+        12,
+        36,
+        3,
+        3
+      ],
+      "bShape": [
+        12
+      ]
+    },
+    "mlp1": {
+      "wOff": 28200,
+      "bOff": 28760,
+      "wShape": [
+        20,
+        28,
+        1,
+        1
+      ],
+      "bShape": [
+        20
+      ]
+    },
+    "mlp2": {
+      "wOff": 28780,
+      "bOff": 28900,
+      "wShape": [
+        6,
+        20,
+        1,
+        1
+      ],
+      "bShape": [
+        6
+      ]
+    }
+  },
+  "domains": [
+    "demo",
+    "props",
+    "racing",
+    "sponza"
+  ],
+  "train_shots": 44,
+  "val_shots": 10,
+  "best_epoch": 220
+}

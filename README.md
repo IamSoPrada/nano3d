@@ -2,7 +2,7 @@
 
 > **31.77 KB gzip** micro-kernel · **93.94 KB gzip** full 15-module AAA pack · **0 bytes WASM** · **50,000+ objects at 60 FPS** · **60 / 120 FPS TSR Open-World Racing Showcase** · **4×–8× less VRAM** · **AOT `glTF/GLB/OBJ → .n3d` compiler**
 
-[Русская версия документации (Russian Docs)](./docs/README.ru.md) · [Full Benchmarks vs Three.js](./docs/BENCHMARKS.md) · [API Reference](./docs/API.md) · [Model Converter Guide](./docs/CONVERTER.md) · [`.n3d` Binary Spec](./spec/n3d-format.md)
+[Русская версия документации (Russian Docs)](./docs/README.ru.md) · [Full Benchmarks vs Three.js](./docs/BENCHMARKS.md) · [API Reference](./docs/API.md) · [Neural Enrich Guide](./docs/NEURAL_ENRICH.md) · [Model Converter Guide](./docs/CONVERTER.md) · [`.n3d` Binary Spec](./spec/n3d-format.md)
 
 ![Nano3D WebGPU live scene with Real-Time Multi-Bounce GI, 3-Cascade CSM, OIT Shields, 32k GPU Particles, BC3 GPU Compression, and AgX PostFX](./docs/images/screenshot-nano3d.png)
 
@@ -97,6 +97,8 @@ Import only the core micro-kernel (`31.77 KB gz`) or compose any combination of 
 | `@iamsopradayou/nano3d/impostor` | `ImpostorPlugin` | **6.97 / 6.40 KB** | Automatic GPU-baked 8×8 Hemi-Octahedral 3D Impostors (~2 ms bake, 0 KB in `.n3d`) sharing unified `WGSL_LIGHTING` + telephoto lens scaling |
 | `@iamsopradayou/nano3d/taa` | `TAAPlugin` | **6.45 / 5.83 KB** | 16-phase Halton TAA & TSR upscaler (`1600×900 → 3200×1800`, `rg11b10ufloat` history + `f16` resolve), 5-tap Cross Karis YCoCg clamping & fused 8-tap per-object velocity motion blur |
 | `@iamsopradayou/nano3d/environment` | `EnvironmentPlugin` | **11.63 / 10.40 KB** | Unified `1 + N` `rgba16float` world sky & box-projected cubemap array (`64²×6` = `10.25 MB` VRAM for 41 cubes), 2-bounce 3D L1-SH Light Grid baker & single-encoder `512²×4` shadowed headlights / LRU-cached streetlamps |
+| `@iamsopradayou/nano3d/neural-enrich` | `NeuralEnrichPlugin` | Opt-in *(+56.5 KB `fp16`)* | Zero-WASM WebGPU 1.0 micro-neural post-opaque enricher (`1/4-res U-Net` + Global Scene Mood + JBU + register MLP, emissive bypass, live A/B split); [guide](./docs/NEURAL_ENRICH.md) |
+| `@iamsopradayou/nano3d/vis-enrich` | `VisEnrichPlugin` | Opt-in *(0 KB weights)* | Zero-weight analytical post-opaque enricher baseline with emissive bypass & A/B split |
 | `@iamsopradayou/nano3d/inspector` | `InspectorPlugin` | **6.59 / 5.81 KB** | Dev-only `F1` Live GPU Profiler (`timestamp-query` per-pass breakdown), VRAM breakdown, Live FX/Lighting sliders & `Alt+Click` picker |
 | `@iamsopradayou/nano3d/modern` | *(all 15 runtime modules)* | **93.94 / 77.35 KB** | Barrel export of Core + all 15 runtime modules (excludes dev-only `InspectorPlugin`) |
 
@@ -226,7 +228,7 @@ With the unified TBDR blended pass, lossless `hdrTex` compression, `depth16unorm
 npm run racing   # Launches Nano Horizon at http://127.0.0.1:4173/racing
 ```
 
-- **Drive:** `W A S D` / Arrows · **Drift:** `Space` · **Nitro N2O:** `Shift` · **Swap Supercar (`4` cars):** `G` · **14-Checkpoint Grand Tour:** `E` · **Time of Day (Sunset / Neon Night / Noon):** `T` · **Camera (Chase / Hood / Orbit / Cinema / Cockpit):** `C` · **Get Out / Get In:** `F` · **On Foot:** `W A S D`, `Shift` to run, `C` for first or third person · **Horn:** `H` · **Audio:** `M` · **Live GPU Profiler:** `F1`
+- **Drive:** `W A S D` / Arrows · **Drift:** `Space` · **Nitro N2O:** `Shift` · **Swap Supercar (`4` cars):** `G` · **14-Checkpoint Grand Tour:** `E` · **Time of Day (Sunset / Neon Night / Noon):** `T` · **Camera (Chase / Hood / Orbit / Cinema / Cockpit):** `C` · **Get Out / Get In:** `F` · **On Foot:** `W A S D`, `Shift` to run, `C` for first or third person · **Horn:** `H` · **Audio:** `M` · **Neural Enrich (Classic / L5 / Split / Fast):** `N` · **VisEnrich A/B:** `V` / `B` · **Live GPU Profiler:** `F1`
 
 ---
 

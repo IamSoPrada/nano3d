@@ -57,6 +57,20 @@ engine.start();
 
 Подробный справочник всех методов и опций — в [docs/API.md](./API.md), полный разбор всех замеров против Three.js — в [docs/BENCHMARKS.md](./BENCHMARKS.md).
 
+## Нейро-обогащение картинки (аналог DLSS 5, opt-in): `@iamsopradayou/nano3d/neural-enrich`
+
+Опциональный **zero-WASM** WebGPU 1.0 модуль (`56.5 КБ fp16` универсальных весов `presets/neural-enrich/l5-default.{bin,json}` — не входит в `core` / `modern`; при `enabled: false` выполняет 0 GPU-работы). Архитектура: `log1p(HDR)` → `1/4-res Micro-U-Net` + `Global Scene Mood` → `4-tap JBU` → fused `28→20→6` register MLP + peak-channel emissive bypass (фары, стопы, неон и небо остаются нетронутыми).
+
+- На 10 отложенных OOD-кадрах из **4 миров** (*Nano Horizon*, *Khronos Sponza*, *DamagedHelmet/FlightHelmet/Lantern*, *Nano3D demo*) универсальная модель обходит **`Full Classic` (GI + GTAO + Contact)**: **`39.21` vs `38.49 dB`** (**`+0.73 dB`**, `6/10` побед; macro по 4 доменам — **`41.08` vs `39.34 dB`, `+1.74 dB`**).
+
+```js
+import { NeuralEnrichPlugin } from '@iamsopradayou/nano3d/neural-enrich';
+const neural = await engine.use(new NeuralEnrichPlugin({ enabled: true, structure: 1.0, tone: 1.0 }));
+neural.splitPos = 0.5; // живой A/B сплит-скрин; -1 = полный экран
+```
+
+Подробная инструкция, все параметры и честные ограничения — в [docs/NEURAL_ENRICH.md](./NEURAL_ENRICH.md).
+
 ## Флагманская демо-игра в открытом мире: Nano Horizon (`examples/open-world-racing/`)
 
 Бесшовный остров **1,36 × 1,36 км** на 100% на Nano3D (`0 Б WASM`, все 15 модулей Modern Pack одновременно): **4 студийных суперкара** (`Ferrari 458 Italia`, `Lamborghini Aventador`, `Porsche 911 (930) Turbo`, `BMW M4 Competition` с двухслойным автомобильным лаком clearcoat), **28 машин трафика** с независимо вращающимися и поворачивающими колёсами, **единая система освещения `EnvironmentPlugin`** (слой `0` неба + 40 дорожных кубокарт `64²×6` за `10,25 МБ` VRAM + 2-отскоковая 3D L1-SH сетка квартала + тени от фар игрока и кэшированных фонарей `512²×4`), **tile-culled SSR мокрого асфальта**, **объёмный туман, лучи солнца и 3D-облака**, **`200+` кластерных фонарей и фар**, **16-фазный Halton TSR (`1600×900 → 3200×1800`) + 8-сэмпловый motion blur**:
