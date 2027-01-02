@@ -97,7 +97,8 @@ export class DepthOfFieldPlugin {
   release() {
     for (const t of this._targets || []) {
       t.scratch?.destroy();
-      t.scratch = t.bg = t.bound = null;
+      t.out?.destroy();
+      t.scratch = t.out = t.bg = t.bound = null;
     }
   }
 
@@ -123,9 +124,14 @@ export class DepthOfFieldPlugin {
     const r = this.r;
     if (t.bound !== tex) {
       t.scratch?.destroy();
+      t.out?.destroy();
       t.scratch = r.device.createTexture({
         label: 'dofSrc', size: [tex.width, tex.height], format: t.format,
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      t.out = r.device.createTexture({
+        label: 'dofOut', size: [tex.width, tex.height], format: t.format,
+        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
       });
       t.bound = tex;
       t.bg = r.device.createBindGroup({
@@ -134,7 +140,7 @@ export class DepthOfFieldPlugin {
           { binding: 0, resource: { buffer: this._ub } },
           { binding: 1, resource: r.depthTex.createView() },
           { binding: 2, resource: t.scratch.createView() },
-          { binding: 3, resource: tex.createView() },
+          { binding: 3, resource: t.out.createView() },
         ],
       });
     }
@@ -146,6 +152,7 @@ export class DepthOfFieldPlugin {
     cp.setBindGroup(0, t.bg);
     cp.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
     cp.end();
+    enc.copyTextureToTexture({ texture: t.out }, { texture: tex }, [w, h]);
   }
 
   dispose() {

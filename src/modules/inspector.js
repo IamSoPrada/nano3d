@@ -247,7 +247,7 @@ export class InspectorPlugin {
     let fbB = px * (4 + 4 + 8) + (r.hizW * r.hizH * 4 * 1.34); // depth32 + vis32 + hdr64 + hiz
     const shDim = r.shadowTex?.width || 2048;
     const shLayers = r.shadowTex?.depthOrArrayLayers || 1;
-    fbB += shDim * shDim * 4 * shLayers;
+    fbB += shDim * shDim * (r.shadowTex?.format === 'depth16unorm' ? 2 : 4) * shLayers;
     let plugB = 0;
     for (const pl of r.plugins) {
       if (pl.albedoAtlas) plugB += pl.atlasSize * pl.atlasSize * 4 * 2 * pl.maxSlots;

@@ -99,8 +99,11 @@ fn unproj(uv: vec2f, z: f32) -> vec4f {
 }
 
 fn worldFromDepth(uv: vec2f, z: f32) -> vec3f {
-  let w = unproj(uv, z);
-  return w.xyz / max(abs(w.w), 1e-6);
+  let ndcX = uv.x * 2.0 - 1.0;
+  let ndcY = 1.0 - uv.y * 2.0;
+  let xyz = frame.invViewProj[0].xyz * ndcX + frame.invViewProj[1].xyz * ndcY + frame.invViewProj[2].xyz * z + frame.invViewProj[3].xyz;
+  let w = frame.invViewProj[2].w * z + frame.invViewProj[3].w;
+  return xyz / max(abs(w), 1e-6);
 }
 
 fn camRayDir(uv: vec2f) -> vec3f {
@@ -253,13 +256,19 @@ fn vol_cs(@builtin(global_invocation_id) gid: vec3u) {
 
   if (fogDens0 > 1e-5 && nFog >= 1.0) {
     let mt = min(dist, 260.0);
+    let invNFog = 1.0 / nFog;
     let ph = hgPhase(mu, 0.72) * 0.90 + hgPhase(mu, 0.15) * 0.35;
     let ambFog = (vol.skyHorizon.rgb * 0.34 + vol.skyZenith.rgb * 0.22) * frame.sunColorAmb.w;
+    let sunScat = sunRad * (ph * vol.fogCfg.w);
+    let doShafts = vol.fogCfg.w > 0.001 && frame.sunDirInt.w > 0.01;
+    let doHead = vol.skyHorizon.w > 0.01;
     var pt = 0.0;
     for (var i = 0.0; i < 32.0; i += 1.0) {
       if (i >= nFog) { break; }
-      let t = mt * pow((i + jit) / nFog, 1.5);
-      let t2 = mt * pow((i + 1.0) / nFog, 1.5);
+      let u1 = (i + jit) * invNFog;
+      let u2 = (i + 1.0) * invNFog;
+      let t = mt * u1 * sqrt(u1);
+      let t2 = mt * u2 * sqrt(u2);
       let segDt = t2 - pt;
       pt = t2;
       let p = ro + rd * t;
@@ -267,11 +276,15 @@ fn vol_cs(@builtin(global_invocation_id) gid: vec3u) {
       let nSample = textureSampleLevel(noise3D, repSamp, (p + vec3f(frame.camPosTime.w, 0.0, 0.0)) * vec3f(0.011, 0.020, 0.011), 0.0).x;
       let dens = fogDens0 * hFall * (0.65 + 0.70 * nSample);
       let a = 1.0 - exp(-dens * segDt);
-      let vDepth = dot(p - ro, camFwd);
-      let sunVis = sampleSunVisibility(p, vDepth);
-      let sTerm = sunRad * ph * sunVis * vol.fogCfg.w + ambFog + evalHeadlightBeam(p);
+      var sTerm = ambFog;
+      if (doShafts) {
+        let vDepth = dot(p - ro, camFwd);
+        sTerm += sunScat * sampleSunVisibility(p, vDepth);
+      }
+      if (doHead) { sTerm += evalHeadlightBeam(p); }
       fogL += fogT * a * sTerm;
       fogT *= 1.0 - a;
+      if (fogT < vol.cloudCfg.w * 0.85) { break; }
     }
     // Preserve distant skyline silhouettes (e.g. Vista overview) so far contrast never washes out
     let minT = vol.cloudCfg.w;
@@ -349,8 +362,7 @@ fn loadDepthClamped(ip: vec2i) -> f32 {
 }
 
 fn linearDepthAtCenter(z: f32) -> f32 {
-  let w = frame.invViewProj * vec4f(0.0, 0.0, max(z, 1e-6), 1.0);
-  return 1.0 / max(w.w, 1e-7);
+  return 1.0 / max(frame.invViewProj[2].w * max(z, 1e-6) + frame.invViewProj[3].w, 1e-7);
 }
 
 @fragment
@@ -364,8 +376,8 @@ fn vol_up_fs(inp: VOut) -> @location(0) vec4f {
   let base = vec2i(floor(coord));
   let frac = fract(coord);
 
-  var accum = vec4f(0.0);
-  var wSum = 1e-5;
+  var accum = H4(0.0);
+  var wSum = H(1e-4);
   for (var dy = 0; dy < 2; dy++) {
     for (var dx = 0; dx < 2; dx++) {
       let q = clamp(base + vec2i(dx, dy), vec2i(0), vMax);
@@ -373,14 +385,14 @@ fn vol_up_fs(inp: VOut) -> @location(0) vec4f {
       let wq = linearDepthAtCenter(zq);
       let bil = mix(1.0 - frac.x, frac.x, f32(dx)) * mix(1.0 - frac.y, frac.y, f32(dy)) + 0.001;
       let sameSky = select(0.0004, 1.0, (z <= 0.0) == (zq <= 0.0));
-      let w = (bil * sameSky) / (0.02 + abs(w0 - wq) / max(w0, 0.1));
-      accum += textureLoad(volTex, q, 0) * w;
+      let w = H((bil * sameSky) / (0.02 + abs(w0 - wq) / max(w0, 0.1)));
+      accum += H4(textureLoad(volTex, q, 0)) * w;
       wSum += w;
     }
   }
   let vl = accum / wSum;
   // Premultiplied blend: dst.rgb = dst.rgb * vl.a + vl.rgb; dst.a = dst.a * vl.a
-  return vec4f(max(vl.rgb, vec3f(0.0)), clamp(1.0 - vl.a, 0.0, 1.0));
+  return vec4f(vec3f(max(vl.rgb, H3(0.0))), f32(clamp(H(1.0) - vl.a, H(0.0), H(1.0))));
 }
 `;
 
@@ -536,7 +548,7 @@ export class VolumetricsPlugin {
     const [mNoise, mMarch, mUp] = await Promise.all([
       mkMod('volNoise', SHADER_VOL_NOISE),
       mkMod('volMarch', SHADER_VOL_MARCH),
-      mkMod('volUpsample', SHADER_VOL_UPSAMPLE),
+      mkMod('volUpsample', this.r.f16Header() + SHADER_VOL_UPSAMPLE),
     ]);
 
     [this.pNoise, this.pMarch, this.pUp] = await Promise.all([
@@ -557,6 +569,7 @@ export class VolumetricsPlugin {
           }],
         },
         primitive: { topology: 'triangle-list' },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'always' },
       }),
     ]);
 
@@ -670,6 +683,7 @@ export class VolumetricsPlugin {
     // 2. Depth-aware bilateral upsample & premultiplied composite onto HDR target before transparency & TAA
     const rp = enc.beginRenderPass({
       colorAttachments: [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
+      depthStencilAttachment: { view: this.r.depthView, depthReadOnly: true },
     });
     rp.setViewport(0, 0, rw, rh, 0, 1);
     rp.setScissorRect(0, 0, rw, rh);

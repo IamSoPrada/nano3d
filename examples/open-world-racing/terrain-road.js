@@ -1032,11 +1032,18 @@ export class TerrainRoadPlugin {
   async _loadTextureArray(urls, size) {
     const d = this.r.device;
     const mips = Math.floor(Math.log2(size)) + 1;
+    const stage = d.createTexture({
+      size: [size, size, urls.length],
+      mipLevelCount: mips,
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    // Final sampled texture has NO STORAGE_BINDING so Apple Silicon keeps lossless hardware compression active!
     const tex = d.createTexture({
       size: [size, size, urls.length],
       mipLevelCount: mips,
       format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
     const bitmaps = await Promise.all(urls.map(async (u) => {
       const resp = await fetch(u);
@@ -1045,27 +1052,30 @@ export class TerrainRoadPlugin {
       return createImageBitmap(blob, { resizeWidth: size, resizeHeight: size, resizeQuality: 'high' });
     }));
     for (let i = 0; i < bitmaps.length; i++) {
-      d.queue.copyExternalImageToTexture({ source: bitmaps[i] }, { texture: tex, origin: [0, 0, i] }, [size, size]);
+      d.queue.copyExternalImageToTexture({ source: bitmaps[i] }, { texture: stage, origin: [0, 0, i] }, [size, size]);
       bitmaps[i].close();
     }
-    // Generate full GPU mipmap chain for all layers in one command encoder!
+    // Generate full GPU mipmap chain on staging texture, then copy all mips into compressed sampled array
     const enc = d.createCommandEncoder();
     for (let layer = 0; layer < urls.length; layer++) {
       let w = size, h = size;
+      enc.copyTextureToTexture({ texture: stage, mipLevel: 0, origin: [0, 0, layer] }, { texture: tex, mipLevel: 0, origin: [0, 0, layer] }, [w, h, 1]);
       for (let mip = 1; mip < mips; mip++) {
         w = Math.max(1, w >> 1); h = Math.max(1, h >> 1);
         const bg = this.r._bg(this._pMip, 0, [
-          [0, tex.createView({ dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1, baseMipLevel: mip - 1, mipLevelCount: 1 })],
-          [1, tex.createView({ dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1, baseMipLevel: mip, mipLevelCount: 1 })],
+          [0, stage.createView({ dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1, baseMipLevel: mip - 1, mipLevelCount: 1 })],
+          [1, stage.createView({ dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1, baseMipLevel: mip, mipLevelCount: 1 })],
         ]);
         const cp = enc.beginComputePass();
         cp.setPipeline(this._pMip);
         cp.setBindGroup(0, bg);
         cp.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
         cp.end();
+        enc.copyTextureToTexture({ texture: stage, mipLevel: mip, origin: [0, 0, layer] }, { texture: tex, mipLevel: mip, origin: [0, 0, layer] }, [w, h, 1]);
       }
     }
     d.queue.submit([enc.finish()]);
+    d.queue.onSubmittedWorkDone().then(() => stage.destroy());
     return tex;
   }
 
@@ -1093,7 +1103,7 @@ export class TerrainRoadPlugin {
     this.anisoSamp = d.createSampler({
       addressModeU: 'repeat', addressModeV: 'repeat',
       magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear',
-      maxAnisotropy: 16,
+      maxAnisotropy: 8,
     });
     this.skyUbo = d.createBuffer({ size: 64, usage: U.UNIFORM | U.COPY_DST });
 

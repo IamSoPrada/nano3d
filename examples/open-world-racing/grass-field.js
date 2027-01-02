@@ -938,7 +938,10 @@ fn evalGrassPixel(inp: VOut, frontFacing: bool) -> vec4f {
   color += (albedo * (0.48 + 0.52 * t) + vec3f(fresnelSky)) * envDiff * rootAO;
 
   let hdrLinear = (frame.hizInfo.y & 16u) != 0u;
-  return vec4f(select(acesFilm(color), color, hdrLinear), select(1.0, dot(albedo, vec3f(0.2126, 0.7152, 0.0722)), hdrLinear));
+  if (hdrLinear) {
+    return vec4f(color, dot(albedo, vec3f(0.2126, 0.7152, 0.0722)));
+  }
+  return vec4f(acesFilm(color), 1.0);
 }
 
 @fragment

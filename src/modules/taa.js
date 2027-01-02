@@ -108,9 +108,11 @@ fn vel_cs(@builtin(global_invocation_id) gid: vec3u) {
 
   let uvJit = (vec2f(bestIp) + 0.5) / taa.dims.xy;
   let zSample = select(1e-4, bestZ, bestZ > 0.0);
-  let ndcJit = vec4f(uvJit.x * 2.0 - 1.0, 1.0 - uvJit.y * 2.0, zSample, 1.0);
-  let wPos4 = frame.invViewProj * ndcJit;
-  let worldPos = wPos4.xyz / max(abs(wPos4.w), 1e-6);
+  let ndcX = uvJit.x * 2.0 - 1.0;
+  let ndcY = 1.0 - uvJit.y * 2.0;
+  let wXyz = frame.invViewProj[0].xyz * ndcX + frame.invViewProj[1].xyz * ndcY + frame.invViewProj[2].xyz * zSample + frame.invViewProj[3].xyz;
+  let wDiv = frame.invViewProj[2].w * zSample + frame.invViewProj[3].w;
+  let worldPos = wXyz / max(abs(wDiv), 1e-6);
 
   var prevWorldPos = worldPos;
   var maxAlpha = taa.weights.x;
@@ -215,71 +217,69 @@ fn toVpUv(uv: vec2f, actDim: vec2f, texDim: vec2f) -> vec2f {
   return clamp(uv * (actDim / texDim), vec2f(0.5) / texDim, (actDim - 0.5) / texDim);
 }
 
-fn evalAoFactor(uv: vec2f, lum: f32) -> f32 {
-  if (taa.aoCfg.x <= 0.5 && taa.aoCfg.y <= 0.01) { return 1.0; }
+fn evalAoFactor(uv: vec2f, lum: H) -> H {
+  if (taa.aoCfg.x <= 0.5 && taa.aoCfg.y <= 0.01) { return H(1.0); }
   let aoAlloc = vec2f(textureDimensions(aoTex));
-  let aoVal = textureSampleLevel(aoTex, linSamp, toVpUv(uv, taa.aoCfg.zw, aoAlloc), 0.0);
-  let emProtect = clamp(1.0 - max(0.0, lum - 1.2) * 0.5, 0.0, 1.0);
-  let aoTerm = select(1.0, aoVal.r, taa.aoCfg.x > 0.5);
-  let csTerm = select(1.0, mix(1.0, aoVal.g, 0.55), taa.aoCfg.y > 0.01);
-  return mix(1.0, aoTerm * csTerm, emProtect);
+  let aoVal = H2(textureSampleLevel(aoTex, linSamp, toVpUv(uv, taa.aoCfg.zw, aoAlloc), 0.0).rg);
+  let emProtect = clamp(H(1.0) - max(H(0.0), lum - H(1.2)) * H(0.5), H(0.0), H(1.0));
+  let aoTerm = select(H(1.0), aoVal.r, taa.aoCfg.x > 0.5);
+  let csTerm = select(H(1.0), mix(H(1.0), aoVal.g, H(0.55)), taa.aoCfg.y > 0.01);
+  return mix(H(1.0), aoTerm * csTerm, emProtect);
 }
 
-fn toKarisYCoCg(rgb: vec3f) -> vec3f {
-  let w = 1.0 / (1.0 + max(rgb.r, max(rgb.g, rgb.b)));
+fn toKarisYCoCg(rgb: H3) -> H3 {
+  let w = H(1.0) / (H(1.0) + max(rgb.r, max(rgb.g, rgb.b)));
   let c = rgb * w;
   let co = c.r - c.b;
-  let t = c.b + co * 0.5;
+  let t = c.b + co * H(0.5);
   let cg = c.g - t;
-  let y = t + cg * 0.5;
-  return vec3f(y, co, cg);
+  let y = t + cg * H(0.5);
+  return H3(y, co, cg);
 }
 
-fn fromKarisYCoCg(ycg: vec3f) -> vec3f {
-  let t = ycg.x - ycg.z * 0.5;
+fn fromKarisYCoCg(ycg: H3) -> H3 {
+  let t = ycg.x - ycg.z * H(0.5);
   let g = ycg.z + t;
-  let b = t - ycg.y * 0.5;
+  let b = t - ycg.y * H(0.5);
   let r = ycg.y + b;
-  let c = max(vec3f(r, g, b), vec3f(0.0));
-  let peak = min(max(c.r, max(c.g, c.b)), 0.9995);
-  return c / (1.0 - peak);
+  let c = max(H3(r, g, b), H3(0.0));
+  let peak = min(max(c.r, max(c.g, c.b)), H(0.998));
+  return c / (H(1.0) - peak);
 }
 
-fn agxTonemap(colIn: vec3f) -> vec3f {
-  let m = mat3x3f(
-    vec3f(0.842479, 0.042328, 0.042376),
-    vec3f(0.078434, 0.878469, 0.078434),
-    vec3f(0.079224, 0.079166, 0.879143),
-  );
-  var v = max(m * colIn, vec3f(1e-6));
-  v = clamp((log2(v) + 12.47393) / 16.5, vec3f(0.0), vec3f(1.0));
+fn agxTonemap(colIn: H3) -> H3 {
+  let v0 = max(H3(
+    colIn.r * H(0.842479) + colIn.g * H(0.078434) + colIn.b * H(0.079224),
+    colIn.r * H(0.042328) + colIn.g * H(0.878469) + colIn.b * H(0.079166),
+    colIn.r * H(0.042376) + colIn.g * H(0.078434) + colIn.b * H(0.879143),
+  ), H3(1e-4));
+  var v = clamp((log2(v0) + H3(12.47393)) * H(1.0 / 16.5), H3(0.0), H3(1.0));
   let x2 = v * v;
   let x4 = x2 * x2;
-  v = 15.5 * x4 * x2 - 40.14 * x4 * v + 31.96 * x4 - 6.868 * x2 * v + 0.4298 * x2 + 0.1191 * v - 0.00232;
-  let invM = mat3x3f(
-    vec3f(1.196879, -0.052897, -0.052972),
-    vec3f(-0.098021, 1.151903, -0.098043),
-    vec3f(-0.099030, -0.098961, 1.151074),
-  );
-  var out = clamp(invM * v, vec3f(0.0), vec3f(1.0));
-  let lm = dot(out, vec3f(0.2126, 0.7152, 0.0722));
-  out = pow(out, vec3f(1.32));
-  out = mix(vec3f(pow(lm, 1.32)), out, 1.28);
-  return clamp(out, vec3f(0.0), vec3f(1.0));
+  v = H(15.5) * x4 * x2 - H(40.14) * x4 * v + H(31.96) * x4 - H(6.868) * x2 * v + H(0.4298) * x2 + H(0.1191) * v - H(0.00232);
+  var out = clamp(H3(
+    v.r * H(1.196879) - v.g * H(0.098021) - v.b * H(0.099030),
+    -v.r * H(0.052897) + v.g * H(1.151903) - v.b * H(0.098961),
+    -v.r * H(0.052972) - v.g * H(0.098043) + v.b * H(1.151074),
+  ), H3(0.0), H3(1.0));
+  let lm = dot(out, H3(0.2126, 0.7152, 0.0722));
+  out = pow(max(out, H3(1e-4)), H3(1.32));
+  out = mix(H3(pow(max(lm, H(1e-4)), H(1.32))), out, H(1.28));
+  return clamp(out, H3(0.0), H3(1.0));
 }
 
-fn acesTonemap(x: vec3f) -> vec3f {
-  let a = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
-  return select(1.055 * pow(a, vec3f(1.0 / 2.4)) - 0.055, a * 12.92, a <= vec3f(0.0031308));
+fn acesTonemap(x: H3) -> H3 {
+  let a = clamp((x * (H(2.51) * x + H(0.03))) / (x * (H(2.43) * x + H(0.59)) + H(0.14)), H3(0.0), H3(1.0));
+  return select(H(1.055) * pow(max(a, H3(1e-4)), H3(1.0 / 2.4)) - H(0.055), a * H(12.92), a <= H3(0.0031308));
 }
 
 // 5-tap bicubic Catmull-Rom history fetch on full-canvas history target
-fn sampleCatmullRom(uv: vec2f, texDim: vec2f) -> vec3f {
+fn sampleCatmullRom(uv: vec2f, texDim: vec2f) -> H3 {
   let samplePos = uv * texDim;
   let tc1 = floor(samplePos - 0.5) + 0.5;
   let f = samplePos - tc1;
   if (max(abs(f.x), abs(f.y)) < 0.004) {
-    return max(textureSampleLevel(prevHist, linSamp, uv, 0.0).rgb, vec3f(0.0));
+    return max(H3(textureSampleLevel(prevHist, linSamp, uv, 0.0).rgb), H3(0.0));
   }
   let f2 = f * f;
   let f3 = f2 * f;
@@ -292,23 +292,27 @@ fn sampleCatmullRom(uv: vec2f, texDim: vec2f) -> vec3f {
   let tc0 = clamp((tc1 - 1.0) * invDim, invDim * 0.5, 1.0 - invDim * 0.5);
   let tc3 = clamp((tc1 + 2.0) * invDim, invDim * 0.5, 1.0 - invDim * 0.5);
   let tc12 = clamp((tc1 + w2 / max(w12, vec2f(1e-5))) * invDim, invDim * 0.5, 1.0 - invDim * 0.5);
-  var s = textureSampleLevel(prevHist, linSamp, vec2f(tc12.x, tc0.y), 0.0).rgb * (w12.x * w0.y);
-  s += textureSampleLevel(prevHist, linSamp, vec2f(tc0.x, tc12.y), 0.0).rgb * (w0.x * w12.y);
-  s += textureSampleLevel(prevHist, linSamp, vec2f(tc12.x, tc12.y), 0.0).rgb * (w12.x * w12.y);
-  s += textureSampleLevel(prevHist, linSamp, vec2f(tc3.x, tc12.y), 0.0).rgb * (w3.x * w12.y);
-  s += textureSampleLevel(prevHist, linSamp, vec2f(tc12.x, tc3.y), 0.0).rgb * (w12.x * w3.y);
-  let wSum = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
-  return max(s / max(wSum, 1e-5), vec3f(0.0));
+  let c0 = H(w12.x * w0.y);
+  let c1 = H(w0.x * w12.y);
+  let c2 = H(w12.x * w12.y);
+  let c3 = H(w3.x * w12.y);
+  let c4 = H(w12.x * w3.y);
+  var s = H3(textureSampleLevel(prevHist, linSamp, vec2f(tc12.x, tc0.y), 0.0).rgb) * c0;
+  s += H3(textureSampleLevel(prevHist, linSamp, vec2f(tc0.x, tc12.y), 0.0).rgb) * c1;
+  s += H3(textureSampleLevel(prevHist, linSamp, vec2f(tc12.x, tc12.y), 0.0).rgb) * c2;
+  s += H3(textureSampleLevel(prevHist, linSamp, vec2f(tc3.x, tc12.y), 0.0).rgb) * c3;
+  s += H3(textureSampleLevel(prevHist, linSamp, vec2f(tc12.x, tc3.y), 0.0).rgb) * c4;
+  return max(s / max(c0 + c1 + c2 + c3 + c4, H(1e-4)), H3(0.0));
 }
 
-fn loadHdrNeighbor(ic: vec2i, rMax: vec2i, aoMul: f32) -> vec3f {
-  return toKarisYCoCg(max(textureLoad(hdrTex, clamp(ic, vec2i(0), rMax), 0).rgb, vec3f(0.0)) * aoMul);
+fn loadHdrNeighbor(ic: vec2i, rMax: vec2i, aoMul: H) -> H3 {
+  return toKarisYCoCg(max(H3(textureLoad(hdrTex, clamp(ic, vec2i(0), rMax), 0).rgb), H3(0.0)) * aoMul);
 }
 
 struct ResolveSample {
-  rgb: vec3f,
+  rgb: H3,
   vel: vec2f,
-  aoMul: f32,
+  aoMul: H,
   noBlur: bool,
 }
 
@@ -323,7 +327,7 @@ fn resolvePixelInfo(outUV: vec2f) -> ResolveSample {
   let maxHistAlpha = vC.w;
 
   let hdrAlloc = vec2f(textureDimensions(hdrTex));
-  let rawCenter = max(textureSampleLevel(hdrTex, linSamp, toVpUv(curUV, taa.dims.xy, hdrAlloc), 0.0).rgb, vec3f(0.0));
+  let rawCenter = max(H3(textureSampleLevel(hdrTex, linSamp, toVpUv(curUV, taa.dims.xy, hdrAlloc), 0.0).rgb), H3(0.0));
   let aoMul = evalAoFactor(curUV, max(rawCenter.r, max(rawCenter.g, rawCenter.b)));
   let c11 = rawCenter * aoMul;
 
@@ -335,31 +339,23 @@ fn resolvePixelInfo(outUV: vec2f) -> ResolveSample {
     return ResolveSample(c11, bestVel, aoMul, noBlur);
   }
 
-  // Discrete 3x3 input-texel neighborhood in Karis-weighted YCoCg (single AO evaluation + L1-cached integer loads)
+  // 5-tap Cross input-texel neighborhood in Karis-weighted YCoCg (single AO evaluation + L1-cached loads)
   let y11 = toKarisYCoCg(c11);
   let y01 = loadHdrNeighbor(vc + vec2i(-1,  0), rMax, aoMul);
   let y21 = loadHdrNeighbor(vc + vec2i( 1,  0), rMax, aoMul);
   let y10 = loadHdrNeighbor(vc + vec2i( 0, -1), rMax, aoMul);
   let y12 = loadHdrNeighbor(vc + vec2i( 0,  1), rMax, aoMul);
-  let y00 = loadHdrNeighbor(vc + vec2i(-1, -1), rMax, aoMul);
-  let y20 = loadHdrNeighbor(vc + vec2i( 1, -1), rMax, aoMul);
-  let y02 = loadHdrNeighbor(vc + vec2i(-1,  1), rMax, aoMul);
-  let y22 = loadHdrNeighbor(vc + vec2i( 1,  1), rMax, aoMul);
 
-  let crossMin = min(y11, min(min(y01, y21), min(y10, y12)));
-  let crossMax = max(y11, max(max(y01, y21), max(y10, y12)));
-  let fullMin = min(crossMin, min(min(y00, y20), min(y02, y22)));
-  let fullMax = max(crossMax, max(max(y00, y20), max(y02, y22)));
-  let boxMin = 0.5 * (crossMin + fullMin);
-  let boxMax = 0.5 * (crossMax + fullMax);
+  let boxMin = min(y11, min(min(y01, y21), min(y10, y12)));
+  let boxMax = max(y11, max(max(y01, y21), max(y10, y12)));
 
-  let m1 = y00 + y10 + y20 + y01 + y11 + y21 + y02 + y12 + y22;
-  let m2 = y00 * y00 + y10 * y10 + y20 * y20 + y01 * y01 + y11 * y11 + y21 * y21 + y02 * y02 + y12 * y12 + y22 * y22;
-  let mu = m1 * (1.0 / 9.0);
-  let sigma = sqrt(max(m2 * (1.0 / 9.0) - mu * mu, vec3f(0.0)));
+  let m1 = y11 + y01 + y21 + y10 + y12;
+  let m2 = y11 * y11 + y01 * y01 + y21 * y21 + y10 * y10 + y12 * y12;
+  let mu = m1 * H(0.2);
+  let sigma = sqrt(max(m2 * H(0.2) - mu * mu, H3(0.0)));
 
   let velPx = length(taaVel * taa.dims.zw);
-  let gamma = mix(1.25, 0.85, clamp(velPx * 0.06, 0.0, 1.0));
+  let gamma = H(mix(1.25, 0.85, clamp(velPx * 0.06, 0.0, 1.0)));
   let clipMin = max(boxMin, mu - gamma * sigma);
   let clipMax = min(boxMax, mu + gamma * sigma);
 
@@ -372,16 +368,14 @@ fn resolvePixelInfo(outUV: vec2f) -> ResolveSample {
   let upscaleW = exp(-2.29 * dot(subDelta, subDelta));
   let baseCurrW = 1.0 - min(maxHistAlpha, 0.93);
   let motionBoost = clamp(velPx * 0.004, 0.0, 0.10);
-  let currW = clamp(mix((baseCurrW + motionBoost) * 0.50, (baseCurrW + motionBoost) * 1.35, upscaleW), 0.03, 1.0);
+  let currW = H(clamp(mix((baseCurrW + motionBoost) * 0.50, (baseCurrW + motionBoost) * 1.35, upscaleW), 0.03, 1.0));
 
-  return ResolveSample(fromKarisYCoCg(mix(histY, y11, currW)), bestVel, resAo(aoMul), noBlur);
+  return ResolveSample(fromKarisYCoCg(mix(histY, y11, currW)), bestVel, aoMul, noBlur);
 }
-
-fn resAo(a: f32) -> f32 { return a; }
 
 @fragment
 fn taa_fs(inp: VOut) -> @location(0) vec4f {
-  return vec4f(resolvePixelInfo(inp.uv).rgb, 1.0);
+  return vec4f(vec3f(resolvePixelInfo(inp.uv).rgb), 1.0);
 }
 
 @fragment
@@ -396,10 +390,10 @@ fn taa_display_fs(inp: VOut) -> MRTOut {
       blurVec *= min(1.0, 0.042 / max(bLen, 1e-6));
       let j = fract(52.9829189 * fract(dot(inp.pos.xy + 5.588238 * f32(taa.cnts.y & 63u), vec2f(0.06711056, 0.00583715)))) - 0.5;
       var acc = dispHdr;
-      var wSum = 1.0;
+      var wSum = H(1.0);
       let rMax = vec2i(taa.dims.xy) - vec2i(1);
       let basePrevUv = inp.uv - select(res.vel, vec2f(0.0), taa.cnts.z != 0u);
-      let nowK = smoothstep(5.0, 16.0, length(res.vel * taa.dims.zw));
+      let nowK = smoothstep(5.0, 16.0, bPx / max(taa.bloomCfg.w, 1e-4));
       let hAll = vec2f(textureDimensions(hdrTex));
       let aoB = res.aoMul;
       let taps = select(5, 8, bPx > 14.0);
@@ -415,22 +409,27 @@ fn taa_display_fs(inp: VOut) -> MRTOut {
         let sv = textureLoad(velTex, clamp(vec2i(sUv * taa.dims.xy), vec2i(0), rMax), 0);
         if (sv.z < 0.0) { continue; }
         if (useNow) {
-          acc += max(textureSampleLevel(hdrTex, linSamp, toVpUv(sUv + taa.jitter.xy, taa.dims.xy, hAll), 0.0).rgb, vec3f(0.0)) * aoB;
+          acc += max(H3(textureSampleLevel(hdrTex, linSamp, toVpUv(sUv + taa.jitter.xy, taa.dims.xy, hAll), 0.0).rgb), H3(0.0)) * aoB;
         } else {
-          acc += max(textureSampleLevel(prevHist, linSamp, pUv, 0.0).rgb, vec3f(0.0));
+          acc += max(H3(textureSampleLevel(prevHist, linSamp, pUv, 0.0).rgb), H3(0.0));
         }
-        wSum += 1.0;
+        wSum += H(1.0);
       }
       dispHdr = acc / wSum;
     }
   }
   if (taa.bloomCfg.x > 0.0001) {
     let blAlloc = vec2f(textureDimensions(bloomTex));
-    dispHdr += textureSampleLevel(bloomTex, linSamp, toVpUv(inp.uv, taa.bloomCfg.yz, blAlloc), 0.0).rgb * taa.bloomCfg.x;
+    dispHdr += H3(textureSampleLevel(bloomTex, linSamp, toVpUv(inp.uv, taa.bloomCfg.yz, blAlloc), 0.0).rgb) * H(taa.bloomCfg.x);
   }
-  dispHdr *= taa.weights.w;
-  let sdr = select(agxTonemap(dispHdr), acesTonemap(dispHdr), taa.jitter.w > 0.5);
-  return MRTOut(vec4f(res.rgb, 1.0), vec4f(sdr, 1.0));
+  dispHdr *= H(taa.weights.w);
+  var sdr: H3;
+  if (taa.jitter.w > 0.5) {
+    sdr = acesTonemap(dispHdr);
+  } else {
+    sdr = agxTonemap(dispHdr);
+  }
+  return MRTOut(vec4f(vec3f(res.rgb), 1.0), vec4f(vec3f(sdr), 1.0));
 }
 `;
 
@@ -559,10 +558,11 @@ export class TAAPlugin {
       if (errs.length) throw new Error(`WGSL [${label}]: ` + errs.map((e) => `L${e.lineNum}:${e.linePos} ${e.message}`).join(' | '));
       return m;
     };
+    this._histFmt = this.r.supportsRG11B10Render ? 'rg11b10ufloat' : 'rgba16float';
     const [mMd, mVel, mRes] = await Promise.all([
       mkMod('taaMeshDepth', SHADER_MESH_DEPTH),
       mkMod('taaVel', SHADER_TAA_VEL),
-      mkMod('taaRes', SHADER_TAA_RESOLVE),
+      mkMod('taaRes', this.r.f16Header() + SHADER_TAA_RESOLVE),
     ]);
 
     [this.pMeshDepth, this.pVel, this.pResolve, this.pResolveDisplay] = await Promise.all([
@@ -571,7 +571,7 @@ export class TAAPlugin {
       d.createRenderPipelineAsync({
         layout: 'auto',
         vertex: { module: mRes, entryPoint: 'taa_vs' },
-        fragment: { module: mRes, entryPoint: 'taa_fs', targets: [{ format: 'rgba16float' }] },
+        fragment: { module: mRes, entryPoint: 'taa_fs', targets: [{ format: this._histFmt }] },
         primitive: { topology: 'triangle-list' },
       }),
       d.createRenderPipelineAsync({
@@ -580,7 +580,7 @@ export class TAAPlugin {
         fragment: {
           module: mRes,
           entryPoint: 'taa_display_fs',
-          targets: [{ format: 'rgba16float' }, { format: this.r.format }],
+          targets: [{ format: this._histFmt }, { format: this.r.format }],
         },
         primitive: { topology: 'triangle-list' },
       }),
@@ -619,9 +619,10 @@ export class TAAPlugin {
     this._velView = this.velTex.createView();
 
     const hu = T.RENDER_ATTACHMENT | T.TEXTURE_BINDING | T.COPY_SRC;
+    const hf = this._histFmt || 'rgba16float';
     this._hist = [
-      d.createTexture({ size: [outW, outH], format: 'rgba16float', usage: hu }),
-      d.createTexture({ size: [outW, outH], format: 'rgba16float', usage: hu }),
+      d.createTexture({ size: [outW, outH], format: hf, usage: hu }),
+      d.createTexture({ size: [outW, outH], format: hf, usage: hu }),
     ];
     this._histViews = [this._hist[0].createView(), this._hist[1].createView()];
     this.outputTex = this._hist[0];
@@ -651,7 +652,7 @@ export class TAAPlugin {
     if (!this._mdBgCache || this._lastMdDepth !== r.depthTex) {
       this._lastMdDepth = r.depthTex;
       this._mdBgCache = r._bg(this.pMeshDepth, 0, [
-        [0, r.depthTex.createView()],
+        [0, r.depthView || r.depthTex.createView()],
         [1, this._meshDepthView],
         [2, this.mdUbo],
       ]);
@@ -682,7 +683,7 @@ export class TAAPlugin {
     this._velBgCache = r._bg(this.pVel, 0, [
       [0, r.frameUbo],
       [1, this.taaUbo],
-      [2, r.depthTex.createView()],
+      [2, r.depthView || r.depthTex.createView()],
       [3, this._meshDepthView],
       [4, r.visTex.createView()],
       [5, rev === this._whiteTex ? this._whiteView : rev.createView()],

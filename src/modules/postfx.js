@@ -27,9 +27,11 @@ struct PostParams {
 @group(0) @binding(3) var outAO: texture_storage_2d<rgba8unorm, write>;
 
 fn worldFromDepth(uv: vec2f, z: f32) -> vec3f {
-  let ndc = vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, z, 1.0);
-  let w = frame.invViewProj * ndc;
-  return w.xyz / max(abs(w.w), 1e-6);
+  let ndcX = uv.x * 2.0 - 1.0;
+  let ndcY = 1.0 - uv.y * 2.0;
+  let xyz = frame.invViewProj[0].xyz * ndcX + frame.invViewProj[1].xyz * ndcY + frame.invViewProj[2].xyz * z + frame.invViewProj[3].xyz;
+  let w = frame.invViewProj[2].w * z + frame.invViewProj[3].w;
+  return xyz / max(abs(w), 1e-6);
 }
 
 fn loadZ(p: vec2i, dim: vec2i) -> f32 {
@@ -53,13 +55,17 @@ fn gtao_cs(@builtin(global_invocation_id) gid: vec3u) {
   let posC = worldFromDepth(uvC, zC);
   let camDist = length(frame.camPosTime.xyz - posC);
 
-  // Edge-preserving world normal reconstruction (min-diff XeGTAO derivative)
+  // Edge-preserving world normal reconstruction (min-diff XeGTAO derivative — 2 unprojections instead of 4!)
   let zL = loadZ(fullP - vec2i(1, 0), dDim);
   let zR = loadZ(fullP + vec2i(1, 0), dDim);
   let zU = loadZ(fullP - vec2i(0, 1), dDim);
   let zD = loadZ(fullP + vec2i(0, 1), dDim);
-  let pX = select(worldFromDepth(uvC + vec2f(invFull.x, 0.0), zR) - posC, posC - worldFromDepth(uvC - vec2f(invFull.x, 0.0), zL), abs(zL - zC) < abs(zR - zC));
-  let pY = select(worldFromDepth(uvC + vec2f(0.0, invFull.y), zD) - posC, posC - worldFromDepth(uvC - vec2f(0.0, invFull.y), zU), abs(zU - zC) < abs(zD - zC));
+  let useL = abs(zL - zC) < abs(zR - zC);
+  let useU = abs(zU - zC) < abs(zD - zC);
+  let pX0 = worldFromDepth(uvC + vec2f(select(invFull.x, -invFull.x, useL), 0.0), select(zR, zL, useL));
+  let pY0 = worldFromDepth(uvC + vec2f(0.0, select(invFull.y, -invFull.y, useU)), select(zD, zU, useU));
+  let pX = select(pX0 - posC, posC - pX0, useL);
+  let pY = select(pY0 - posC, posC - pY0, useU);
   let dScale = f32(dDim.y);
   let cr = cross(pY * dScale, pX * dScale);
   let cLen = length(cr);
@@ -131,8 +137,10 @@ struct PostParams { aoParams: vec4f, bloomParams: vec4f, misc: vec4f, dims: vec4
 // AO belongs to the opaque surface. Light added by glass in front of it must not be darkened,
 // so this returns the share of the pixel's light that comes from behind the glass.
 fn behindGlass(p: vec2i) -> f32 {
+  let rev = textureLoad(oitReveal, p, 0).r;
+  if (rev > 0.999) { return 1.0; }
   let acc = textureLoad(oitAccum, p, 0);
-  let glass = acc.rgb / max(acc.a, 1e-4) * (1.0 - textureLoad(oitReveal, p, 0).r);
+  let glass = acc.rgb / max(acc.a, 1e-4) * (1.0 - rev);
   let all = textureLoad(hdrTex, p, 0).rgb;
   return clamp(1.0 - (glass.r + glass.g + glass.b) / max(all.r + all.g + all.b, 1e-4), 0.0, 1.0);
 }
@@ -168,19 +176,19 @@ struct BloomCfg {
 @group(0) @binding(2) var linSamp: sampler;
 @group(0) @binding(3) var dstTex: texture_storage_2d<rgba16float, write>;
 
-fn prefilter(c: vec3f) -> vec3f {
+fn prefilter(c: H3) -> H3 {
   let br = max(c.r, max(c.g, c.b));
-  let thresh = cfg.params.x;
-  let knee = cfg.params.y;
-  let soft = clamp(br - thresh + knee, 0.0, 2.0 * knee);
-  let rq = (soft * soft) / max(4.0 * knee, 1e-4);
-  let contrib = max(rq, br - thresh) / max(br, 1e-4);
-  return min(c * contrib, vec3f(12.0));
+  let thresh = H(cfg.params.x);
+  let knee = H(cfg.params.y);
+  let soft = clamp(br - thresh + knee, H(0.0), H(2.0) * knee);
+  let rq = (soft * soft) / max(H(4.0) * knee, H(1e-4));
+  let contrib = max(rq, br - thresh) / max(br, H(1e-4));
+  return min(c * contrib, H3(12.0));
 }
 
-fn sampSrc(uv: vec2f, actDim: vec2f, texDim: vec2f) -> vec3f {
+fn sampSrc(uv: vec2f, actDim: vec2f, texDim: vec2f) -> H3 {
   let tc = clamp(uv * (actDim / texDim), vec2f(0.5) / texDim, (actDim - 0.5) / texDim);
-  return textureSampleLevel(srcTex, linSamp, tc, 0.0).rgb;
+  return H3(textureSampleLevel(srcTex, linSamp, tc, 0.0).rgb);
 }
 
 @compute @workgroup_size(8, 8)
@@ -192,14 +200,14 @@ fn bloom_down_cs(@builtin(global_invocation_id) gid: vec3u) {
   let uv = (vec2f(gid.xy) + 0.5) / dstDim;
   let tx = 1.0 / srcActive;
   // 5-tap Dual-Kawase downsample clamped strictly inside the active viewport
-  var c = sampSrc(uv, srcActive, srcAlloc) * 4.0;
+  var c = sampSrc(uv, srcActive, srcAlloc) * H(4.0);
   c += sampSrc(uv + vec2f(-tx.x, -tx.y), srcActive, srcAlloc);
   c += sampSrc(uv + vec2f( tx.x, -tx.y), srcActive, srcAlloc);
   c += sampSrc(uv + vec2f(-tx.x,  tx.y), srcActive, srcAlloc);
   c += sampSrc(uv + vec2f( tx.x,  tx.y), srcActive, srcAlloc);
-  c *= 0.125;
+  c *= H(0.125);
   if (cfg.params.z > 0.5) { c = prefilter(c); }
-  textureStore(dstTex, vec2u(gid.xy), vec4f(c, 1.0));
+  textureStore(dstTex, vec2u(gid.xy), vec4f(vec3f(c), 1.0));
 }
 `;
 
@@ -211,9 +219,9 @@ struct BloomUpCfg { dims: vec4f } // x=lowActiveW, y=lowActiveH, z=dstActiveW, w
 @group(0) @binding(3) var dstTex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(4) var<uniform> cfg: BloomUpCfg;
 
-fn sampLow(uv: vec2f, actDim: vec2f, texDim: vec2f) -> vec3f {
+fn sampLow(uv: vec2f, actDim: vec2f, texDim: vec2f) -> H3 {
   let tc = clamp(uv * (actDim / texDim), vec2f(0.5) / texDim, (actDim - 0.5) / texDim);
-  return textureSampleLevel(srcLow, linSamp, tc, 0.0).rgb;
+  return H3(textureSampleLevel(srcLow, linSamp, tc, 0.0).rgb);
 }
 
 @compute @workgroup_size(8, 8)
@@ -225,17 +233,17 @@ fn bloom_up_cs(@builtin(global_invocation_id) gid: vec3u) {
   let uv = (vec2f(gid.xy) + 0.5) / dstDim;
   let tx = 1.5 / lowActive;
   // 9-tap tent filter upsample clamped inside the active mip viewport
-  var b = sampLow(uv, lowActive, lowAlloc) * 4.0;
+  var b = sampLow(uv, lowActive, lowAlloc) * H(4.0);
   b += (sampLow(uv + vec2f( tx.x, 0.0), lowActive, lowAlloc) +
         sampLow(uv + vec2f(-tx.x, 0.0), lowActive, lowAlloc) +
         sampLow(uv + vec2f(0.0,  tx.y), lowActive, lowAlloc) +
-        sampLow(uv + vec2f(0.0, -tx.y), lowActive, lowAlloc)) * 2.0;
+        sampLow(uv + vec2f(0.0, -tx.y), lowActive, lowAlloc)) * H(2.0);
   b += sampLow(uv + vec2f( tx.x,  tx.y), lowActive, lowAlloc) +
        sampLow(uv + vec2f(-tx.x,  tx.y), lowActive, lowAlloc) +
        sampLow(uv + vec2f( tx.x, -tx.y), lowActive, lowAlloc) +
        sampLow(uv + vec2f(-tx.x, -tx.y), lowActive, lowAlloc);
-  let base = textureLoad(srcHigh, vec2u(gid.xy), 0).rgb;
-  textureStore(dstTex, vec2u(gid.xy), vec4f(base + b * (1.0 / 16.0), 1.0));
+  let base = H3(textureLoad(srcHigh, vec2u(gid.xy), 0).rgb);
+  textureStore(dstTex, vec2u(gid.xy), vec4f(vec3f(base + b * H(1.0 / 16.0)), 1.0));
 }
 `;
 
@@ -313,7 +321,8 @@ fn sampleTone(uv: vec2f) -> vec3f {
     hdr += textureSampleLevel(bloomTex, linSamp, toVpUv(uv, post.dims.zw, blAlloc), 0.0).rgb * post.bloomParams.z;
   }
   hdr *= post.bloomParams.w;
-  return select(agxTonemap(hdr), acesTonemap(hdr), post.misc.x > 0.5);
+  if (post.misc.x > 0.5) { return acesTonemap(hdr); }
+  return agxTonemap(hdr);
 }
 
 @fragment
@@ -413,11 +422,12 @@ export class PostFXPlugin {
       if (errs.length) throw new Error(`WGSL [${label}]: ` + errs.map((e) => `L${e.lineNum}:${e.linePos} ${e.message}`).join(' | '));
       return m;
     };
+    const f16 = this.r.f16Header();
     const [mAO, mBlur, mDown, mUp, mComp, mAA] = await Promise.all([
       mkMod('gtao', SHADER_GTAO),
       mkMod('aoBlur', SHADER_AO_BLUR),
-      mkMod('bloomDown', SHADER_BLOOM_DOWN),
-      mkMod('bloomUp', SHADER_BLOOM_UP),
+      mkMod('bloomDown', f16 + SHADER_BLOOM_DOWN),
+      mkMod('bloomUp', f16 + SHADER_BLOOM_UP),
       mkMod('postComp', SHADER_COMPOSITE),
       mkMod('postAA', SHADER_AA),
     ]);
@@ -506,7 +516,7 @@ export class PostFXPlugin {
     const maxAoW = Math.max(2, allocW >> 1);
     const maxAoH = Math.max(2, allocH >> 1);
     this.aoTex = d.createTexture({ size: [maxAoW, maxAoH], format: 'rgba8unorm', usage: u });
-    this.aoBlurTex = d.createTexture({ size: [maxAoW, maxAoH], format: 'rgba8unorm', usage: u | GPUTextureUsage.COPY_SRC });
+    this.aoBlurTex = d.createTexture({ size: [maxAoW, maxAoH], format: 'rgba8unorm', usage: u | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST });
     this.toneTex = d.createTexture({
       size: [allocW, allocH],
       format: 'rgba8unorm',
@@ -523,7 +533,7 @@ export class PostFXPlugin {
     }
 
     this.bgAO = this.r._bg(this.pAO, 0, [
-      [0, this.r.frameUbo], [1, this.postUbo], [2, this.r.depthTex.createView()], [3, this.aoTex.createView()],
+      [0, this.r.frameUbo], [1, this.postUbo], [2, this.r.depthView || this.r.depthTex.createView()], [3, this.aoTex.createView()],
     ]);
     this.bgBlur = null;
 
@@ -579,34 +589,31 @@ export class PostFXPlugin {
     if (!this.bgComp) return null;
     this._writeParams();
     const doAO = this.gtao || this.contactShadows;
-    if (doAO || this.bloom) {
-      let cp = enc.beginComputePass();
-      if (doAO) {
-        cp.setPipeline(this.pAO);
-        cp.setBindGroup(0, this.bgAO);
-        cp.dispatchWorkgroups(Math.ceil(this.aoW / 8), Math.ceil(this.aoH / 8), 1);
-        cp.setPipeline(this.pBlur);
-        cp.setBindGroup(0, this._blurBg());
-        cp.dispatchWorkgroups(Math.ceil(this.aoW / 8), Math.ceil(this.aoH / 8), 1);
-        // Lets a plugin change the finished half-resolution AO (r = AO, g = contact shadow)
-        for (const p of this.r.plugins) {
-          if (!p.onAfterAO) continue;
-          cp.end();
-          p.onAfterAO(enc, this.aoBlurTex);
-          cp = enc.beginComputePass();
-        }
+    if (doAO) {
+      const cp = enc.beginComputePass();
+      cp.setPipeline(this.pAO);
+      cp.setBindGroup(0, this.bgAO);
+      cp.dispatchWorkgroups(Math.ceil(this.aoW / 8), Math.ceil(this.aoH / 8), 1);
+      cp.setPipeline(this.pBlur);
+      cp.setBindGroup(0, this._blurBg());
+      cp.dispatchWorkgroups(Math.ceil(this.aoW / 8), Math.ceil(this.aoH / 8), 1);
+      cp.end();
+      // Lets a plugin change the finished half-resolution AO (r = AO, g = contact shadow)
+      for (const p of this.r.plugins) {
+        p.onAfterAO?.(enc, this.aoBlurTex);
       }
-      if (this.bloom) {
-        cp.setPipeline(this.pDown);
-        for (let i = 0; i < 4; i++) {
-          cp.setBindGroup(0, this.bgDown[i]);
-          cp.dispatchWorkgroups(Math.ceil(this._bloomDims[i][0] / 8), Math.ceil(this._bloomDims[i][1] / 8), 1);
-        }
-        cp.setPipeline(this.pUp);
-        for (const u of this.bgUp) {
-          cp.setBindGroup(0, u.bg);
-          cp.dispatchWorkgroups(Math.ceil(this._bloomDims[u.level][0] / 8), Math.ceil(this._bloomDims[u.level][1] / 8), 1);
-        }
+    }
+    if (this.bloom) {
+      const cp = enc.beginComputePass();
+      cp.setPipeline(this.pDown);
+      for (let i = 0; i < 4; i++) {
+        cp.setBindGroup(0, this.bgDown[i]);
+        cp.dispatchWorkgroups(Math.ceil(this._bloomDims[i][0] / 8), Math.ceil(this._bloomDims[i][1] / 8), 1);
+      }
+      cp.setPipeline(this.pUp);
+      for (const u of this.bgUp) {
+        cp.setBindGroup(0, u.bg);
+        cp.dispatchWorkgroups(Math.ceil(this._bloomDims[u.level][0] / 8), Math.ceil(this._bloomDims[u.level][1] / 8), 1);
       }
       cp.end();
     }

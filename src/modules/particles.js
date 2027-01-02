@@ -201,7 +201,8 @@ fn particle_fs(inp: POut) -> @location(0) vec4f {
   let softFade = clamp((sceneDist - partDist) * sim.depthProj.z, 0.0, 1.0);
   let radial = pow(1.0 - r2, 1.8);
   let a = inp.color.a * radial * softFade;
-  let rgb = select(sdrEncode(inp.color.rgb) * a, inp.color.rgb * a, sim.depthProj.w > 0.5);
+  var rgb = inp.color.rgb * a;
+  if (sim.depthProj.w <= 0.5) { rgb = sdrEncode(inp.color.rgb) * a; }
   return vec4f(rgb, a);
 }
 `;
@@ -259,6 +260,7 @@ export class ParticlePlugin {
         }],
       },
       primitive: { topology: 'triangle-list' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'always' },
     });
 
     [this.pSim, this.pDrawSdr, this.pDrawHdr] = await Promise.all([
@@ -385,6 +387,7 @@ export class ParticlePlugin {
     const bgDraw = this.r.hdrMode ? this.bgDrawHdr : this.bgDrawSdr;
     const rp = enc.beginRenderPass({
       colorAttachments: [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
+      depthStencilAttachment: { view: this.r.depthView, depthReadOnly: true },
     });
     rp.setPipeline(pDraw);
     rp.setBindGroup(0, bgDraw);

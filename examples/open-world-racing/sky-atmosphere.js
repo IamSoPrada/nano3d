@@ -316,6 +316,7 @@ export class SkyAtmospherePlugin {
         }],
       },
       primitive: { topology: 'triangle-list' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'always' },
     });
 
     [this.pSdr, this.pHdr] = await Promise.all([mkPipe(this.r.format), mkPipe('rgba16float')]);
@@ -345,6 +346,7 @@ export class SkyAtmospherePlugin {
     const bg = this.r.hdrMode ? this.bgHdr : this.bgSdr;
     const rp = enc.beginRenderPass({
       colorAttachments: [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
+      depthStencilAttachment: { view: this.r.depthView, depthReadOnly: true },
     });
     rp.setPipeline(pipe);
     rp.setBindGroup(0, bg);

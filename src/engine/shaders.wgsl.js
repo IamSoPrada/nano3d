@@ -217,15 +217,16 @@ fn sampleCsmShadow(worldPos: vec3f, N: vec3f, L: vec3f, viewDist: f32, fragPx: v
   if (shadowUv.x < 0.0 || shadowUv.x > 1.0 || shadowUv.y < 0.0 || shadowUv.y > 1.0 || depthRef < 0.0 || depthRef > 1.0) {
     return 1.0;
   }
-  if (taps <= 1) {
+  let effTaps = select(select(min(taps, 2), min(taps, 4), layer == 1), taps, layer == 0);
+  if (effTaps <= 1) {
     return textureSampleCompareLevel(shadowArray, shadowSampler, shadowUv, layer, depthRef);
   }
   let diskRadius = (1.60 + f32(layer) * 0.45) / f32(textureDimensions(shadowArray).x);
-  let rotAngle = fract(sin(dot(fragPx, vec2f(12.9898, 78.233))) * 43758.5453) * 6.2831853;
-  let invTaps = 1.0 / f32(taps);
+  let rotAngle = fract(52.9829189 * fract(dot(fragPx, vec2f(0.06711056, 0.00583715)))) * 6.2831853;
+  let invTaps = 1.0 / f32(effTaps);
   var dir = vec2f(cos(rotAngle), sin(rotAngle)) * diskRadius;
   var litSum = 0.0;
-  for (var i = 0; i < taps; i++) {
+  for (var i = 0; i < effTaps; i++) {
     litSum += textureSampleCompareLevel(shadowArray, shadowSampler, shadowUv + dir * sqrt((f32(i) + 0.5) * invTaps), layer, depthRef);
     dir = GOLDEN_ROT * dir;
   }
@@ -252,7 +253,7 @@ fn sampleSpotShadow(lightPos: vec3f, worldPos: vec3f, N: vec3f, lDir: vec3f, fra
       return 1.0;
     }
     let rad = 1.35 / f32(textureDimensions(spotShadowArray).x);
-    let rot = fract(sin(dot(fragPx, vec2f(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+    let rot = fract(52.9829189 * fract(dot(fragPx, vec2f(0.06711056, 0.00583715)))) * 6.2831853;
     var dir = vec2f(cos(rot), sin(rot)) * rad;
     var vis = 0.0;
     for (var k = 0; k < 4; k++) {
@@ -444,6 +445,7 @@ struct PulledCorner { worldPos: vec4f, uv: vec2f, matId: u32, triLocal: u32, val
 @group(0) @binding(0) var srcDepthTex: texture_depth_2d;
 @group(0) @binding(0) var srcTex2D: texture_2d<f32>;
 @group(0) @binding(1) var dstHizMip: texture_storage_2d<r32float, write>;
+@group(0) @binding(2) var dstHizMip2: texture_storage_2d<r32float, write>;
 @group(0) @binding(1) var dstColorMip: texture_storage_2d<rgba8unorm, write>;
 
 @group(0) @binding(1) var<storage, read> physVerts: array<PhysVertex>;
@@ -731,6 +733,10 @@ fn shadow_cull_cs(@builtin(global_invocation_id) gid: vec3u) {
   if (lightMax.x < -1.0 || lightMin.x > 1.0 || lightMax.y < -1.0 || lightMin.y > 1.0 || lightMax.z < 0.0 || lightMin.z > 1.0) {
     return;
   }
+  if (cascadeParam.x > 0u) {
+    let ext = lightMax.xy - lightMin.xy;
+    if (max(ext.x, ext.y) < 0.0022) { return; }
+  }
   if (alphaMode == 1u) {
     let maskCounter = cascadeParam.y >> 16u;
     let slot = allocBoundedSlot(maskCounter, cascadeParam.w);
@@ -770,6 +776,38 @@ fn hiz_reduce_cs(@builtin(global_invocation_id) gid: vec3u) {
   textureStore(dstHizMip, gid.xy, vec4f(minZ));
 }
 
+var<workgroup> hizTile: array<f32, 64>;
+
+@compute @workgroup_size(8, 8)
+fn hiz_reduce2_cs(
+  @builtin(global_invocation_id) gid: vec3u,
+  @builtin(local_invocation_id) lid: vec3u,
+) {
+  let dstDim = cascadeParam.zw;
+  let srcDim = cascadeParam.xy;
+  var minZ = 1.0;
+  if (gid.x < dstDim.x && gid.y < dstDim.y) {
+    let p0 = gid.xy * 2u;
+    let p1 = min(srcDim - vec2u(1u), p0 + vec2u(1u));
+    minZ = min(
+      min(textureLoad(srcTex2D, p0, 0).r, textureLoad(srcTex2D, vec2u(p1.x, p0.y), 0).r),
+      min(textureLoad(srcTex2D, vec2u(p0.x, p1.y), 0).r, textureLoad(srcTex2D, p1, 0).r),
+    );
+    textureStore(dstHizMip, gid.xy, vec4f(minZ));
+  }
+  hizTile[lid.y * 8u + lid.x] = minZ;
+  workgroupBarrier();
+  if ((lid.x & 1u) == 0u && (lid.y & 1u) == 0u) {
+    let d2 = gid.xy >> vec2u(1u);
+    let dim2 = max(vec2u(1u), dstDim >> vec2u(1u));
+    if (d2.x < dim2.x && d2.y < dim2.y) {
+      let i0 = lid.y * 8u + lid.x;
+      let m2 = min(min(hizTile[i0], hizTile[i0 + 1u]), min(hizTile[i0 + 8u], hizTile[i0 + 9u]));
+      textureStore(dstHizMip2, d2, vec4f(m2));
+    }
+  }
+}
+
 @compute @workgroup_size(8, 8)
 fn mip_gen_cs(@builtin(global_invocation_id) gid: vec3u) {
   let dstDim = textureDimensions(dstColorMip);
@@ -793,7 +831,11 @@ fn pullCorner(queueSlot: u32, vertIdx: u32) -> PulledCorner {
   let flippedInTri = select(vertInTri, 3u - vertInTri, matDeterminant3x3(inst.model) < 0.0 && vertInTri > 0u);
   let corner = corners[indices[cl.counts.x + triLocal * 3u + flippedInTri]];
   let phys = physVerts[corner.x];
-  let worldPos = inst.model * (evalSkinMatrix(phys, inst.info.y) * vec4f(phys.x, phys.y, phys.z, 1.0));
+  var localPos = vec3f(phys.x, phys.y, phys.z);
+  if (SKINNED && inst.info.y != ~0u) {
+    localPos = (evalSkinMatrix(phys, inst.info.y) * vec4f(localPos, 1.0)).xyz;
+  }
+  let worldPos = inst.model * vec4f(localPos, 1.0);
   let matId = select(inst.info.z, bitcast<u32>(cl.aabbMaxMat.w), inst.info.z == ~0u);
   return PulledCorner(worldPos, bitcast<vec2f>(corner.zw), matId, triLocal, true);
 }
@@ -908,6 +950,27 @@ struct ResolveMRT {
   @location(1) normal: vec4f,
 }
 
+fn evalSkyOnly(fragCoord: vec4f) -> ResolveMRT {
+  let hdrOut = (frame.hizInfo.y & 16u) != 0u;
+  let ndcPos = vec2f(fragCoord.x * frame.screenParams.z * 2.0 - 1.0, 1.0 - fragCoord.y * frame.screenParams.w * 2.0);
+  let wNear = frame.invViewProj * vec4f(ndcPos, 1.0, 1.0);
+  let wFar = frame.invViewProj * vec4f(ndcPos, 0.001, 1.0);
+  let skyCol = evalEnvSkyDir(normalize(wFar.xyz / wFar.w - wNear.xyz / wNear.w));
+  var outCol = skyCol;
+  if (!hdrOut) { outCol = acesToSrgb(skyCol); }
+  return ResolveMRT(vec4f(outCol, 1.0), vec4f(128.0 / 255.0, 128.0 / 255.0, 1.0, 0.0));
+}
+
+@fragment
+fn sky_only_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
+  return evalSkyOnly(fragCoord).color;
+}
+
+@fragment
+fn sky_only_mrt_fs(@builtin(position) fragCoord: vec4f) -> ResolveMRT {
+  return evalSkyOnly(fragCoord);
+}
+
 fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
   let visId = textureLoad(visBufferTex, vec2u(fragCoord.xy), 0).r;
   let modeFlags = frame.hizInfo.y;
@@ -919,11 +982,15 @@ fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
     let wNear = frame.invViewProj * vec4f(ndcPos, 1.0, 1.0);
     let wFar = frame.invViewProj * vec4f(ndcPos, 0.001, 1.0);
     let skyCol = evalEnvSkyDir(normalize(wFar.xyz / wFar.w - wNear.xyz / wNear.w));
-    return ResolveMRT(vec4f(select(acesToSrgb(skyCol), skyCol, hdrOut), 1.0), nrmDefault);
+    var outSky = skyCol;
+    if (!hdrOut) { outSky = acesToSrgb(skyCol); }
+    return ResolveMRT(vec4f(outSky, 1.0), nrmDefault);
   }
   let pair = drawQueue[visId >> 7u];
   let inst = instances[pair.x];
   let cl = clusters[pair.y];
+  let mat = materials.items[min(select(inst.info.z, bitcast<u32>(cl.aabbMaxMat.w), inst.info.z == ~0u), 255u)];
+  let hasNrm = mat.texLayers.y >= 0;
   let baseIdx = cl.counts.x + (visId & 127u) * 3u;
   let col0 = inst.model[0].xyz;
   let col1 = inst.model[1].xyz;
@@ -943,18 +1010,23 @@ fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
   let vn0 = decodeOctNormal(c0.y);
   let vn1 = decodeOctNormal(c1.y);
   let vn2 = decodeOctNormal(c2.y);
-  let tan0 = decodeTangent(vn0, c0.y);
-  let tan1 = decodeTangent(vn1, c1.y);
-  let tan2 = decodeTangent(vn2, c2.y);
   var lp0 = vec3f(p0.x, p0.y, p0.z);
   var lp1 = vec3f(p1.x, p1.y, p1.z);
   var lp2 = vec3f(p2.x, p2.y, p2.z);
   var ln0 = vn0;
   var ln1 = vn1;
   var ln2 = vn2;
-  var lt0 = tan0.xyz;
-  var lt1 = tan1.xyz;
-  var lt2 = tan2.xyz;
+  var lt0 = vec3f(0.0);
+  var lt1 = vec3f(0.0);
+  var lt2 = vec3f(0.0);
+  var tanHand = 1.0;
+  if (hasNrm) {
+    let t0 = decodeTangent(vn0, c0.y);
+    lt0 = t0.xyz;
+    tanHand = t0.w;
+    lt1 = decodeTangent(vn1, c1.y).xyz;
+    lt2 = decodeTangent(vn2, c2.y).xyz;
+  }
   // Static meshes skip the three bone blends and nine 4x4 products (identity skin gives the same bits)
   if (SKINNED && skinOff != ~0u) {
     let skinM0 = evalSkinMatrix(p0, skinOff);
@@ -966,9 +1038,11 @@ fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
     ln0 = (skinM0 * vec4f(ln0, 0.0)).xyz;
     ln1 = (skinM1 * vec4f(ln1, 0.0)).xyz;
     ln2 = (skinM2 * vec4f(ln2, 0.0)).xyz;
-    lt0 = (skinM0 * vec4f(lt0, 0.0)).xyz;
-    lt1 = (skinM1 * vec4f(lt1, 0.0)).xyz;
-    lt2 = (skinM2 * vec4f(lt2, 0.0)).xyz;
+    if (hasNrm) {
+      lt0 = (skinM0 * vec4f(lt0, 0.0)).xyz;
+      lt1 = (skinM1 * vec4f(lt1, 0.0)).xyz;
+      lt2 = (skinM2 * vec4f(lt2, 0.0)).xyz;
+    }
   }
   let w0 = (inst.model * vec4f(lp0, 1.0)).xyz;
   let w1 = (inst.model * vec4f(lp1, 1.0)).xyz;
@@ -1002,13 +1076,12 @@ fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
   let ddyUv = perspInterpUv(lam1 + edge1.x * stepY, lam2 - edge0.x * stepY, invW0, invW1, invW2, uv0, uv1, uv2) - uv;
   let worldPos = w0 * bary0 + w1 * bary1 + w2 * bary2;
   var N = normalize(normalMat * (ln0 * bary0 + ln1 * bary1 + ln2 * bary2));
-  var T = normalize((inst.model * vec4f(lt0 * bary0 + lt1 * bary1 + lt2 * bary2, 0.0)).xyz);
-  T = normalize(T - N * dot(N, T));
-  let B = cross(N, T) * (tan0.w * detSign);
-  let mat = materials.items[min(select(inst.info.z, bitcast<u32>(cl.aabbMaxMat.w), inst.info.z == ~0u), 255u)];
   var albedo = mat.baseColor.rgb;
   if (mat.texLayers.x >= 0) { albedo *= srgbToLinear(sampleTexGrad(uv, mat.texLayers.x, ddxUv, ddyUv).rgb); }
-  if (mat.texLayers.y >= 0) {
+  if (hasNrm) {
+    var T = normalize((inst.model * vec4f(lt0 * bary0 + lt1 * bary1 + lt2 * bary2, 0.0)).xyz);
+    T = normalize(T - N * dot(N, T));
+    let B = cross(N, T) * (tanHand * detSign);
     let nTex = sampleTexGrad(uv, mat.texLayers.y, ddxUv, ddyUv);
     let nXY = (select(nTex.xy, vec2f(nTex.a, nTex.g), (modeFlags & 32u) != 0u) * 2.0 - 1.0) * mat.pbrParams.y;
     N = normalize(T * nXY.x + B * nXY.y + N * sqrt(max(0.0, 1.0 - dot(nXY, nXY))));
@@ -1056,8 +1129,10 @@ fn evalResolveCore(fragCoord: vec4f) -> ResolveMRT {
   let fogT = select(clamp((viewDist - 135.0) / 400.0, 0.0, 0.85), 0.0, (modeFlags & 64u) != 0u);
   if (fogT > 0.001) { radiance = mix(radiance, evalEnvSkyDir(-V), fogT * fogT); }
   // HDR alpha: diffuse albedo luminance after fog, read by the GI pass
-  let colOut = select(vec4f(acesToSrgb(radiance), 1.0), vec4f(radiance, dot(albedo, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - metallic) * (1.0 - fogT * fogT)), hdrOut);
-  return ResolveMRT(colOut, nrmPacked);
+  if (hdrOut) {
+    return ResolveMRT(vec4f(radiance, dot(albedo, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - metallic) * (1.0 - fogT * fogT)), nrmPacked);
+  }
+  return ResolveMRT(vec4f(acesToSrgb(radiance), 1.0), nrmPacked);
 }
 
 @fragment

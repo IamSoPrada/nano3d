@@ -393,7 +393,10 @@ fn evalImpostorPixel(inp: ImpOut) -> vec4f {
   if (fogAmt > 0.001) { col = mix(col, evalEnvSkyDir(-V), fogAmt * fogAmt); }
   // HDR alpha: diffuse albedo luminance after fog, read by the GI pass. The atlas holds no metallic value: impostors
   // shade metal as a diffuse surface, and their alpha matches that
-  return select(vec4f(acesFilm(col), 1.0), vec4f(col, dot(albLin, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - fogAmt * fogAmt)), hdrLinear);
+  if (hdrLinear) {
+    return vec4f(col, dot(albLin, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - fogAmt * fogAmt));
+  }
+  return vec4f(acesFilm(col), 1.0);
 }
 
 @fragment

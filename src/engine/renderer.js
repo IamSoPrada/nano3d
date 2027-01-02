@@ -9,7 +9,7 @@ import { INSTANCE_STRIDE_F32 } from './scene-soa.js';
 import { SHADER_CORE } from './shaders.wgsl.js';
 
 const MAX_MATERIALS = 256, MAX_LIGHTS = 64, SHADOW_SIZE = 2048, FRAME_UBO_BYTES = 592;
-const FMT_RGBA = 'rgba8unorm', FMT_DEPTH = 'depth32float', FMT_HDR = 'rgba16float';
+const FMT_RGBA = 'rgba8unorm', FMT_DEPTH = 'depth32float', FMT_SHADOW = 'depth16unorm', FMT_HDR = 'rgba16float';
 const F32 = Float32Array, U32 = Uint32Array;
 const _f32 = new F32(1), _u32 = new U32(_f32.buffer);
 const f2u = (v) => ((_f32[0] = v), _u32[0]);
@@ -108,9 +108,9 @@ export class WebGPURenderer {
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) throw new Error('No GPU adapter');
 
-    const FT = ['timestamp-query', 'texture-compression-bc', 'texture-compression-etc2'];
+    const FT = ['timestamp-query', 'texture-compression-bc', 'texture-compression-etc2', 'shader-f16', 'rg11b10ufloat-renderable', 'subgroups'];
     const HF = FT.map((x) => adapter.features.has(x));
-    [this._hasTs, this.supportsBC, this.supportsETC2] = HF;
+    [this._hasTs, this.supportsBC, this.supportsETC2, this.supportsF16, this.supportsRG11B10Render, this.supportsSubgroups] = HF;
     this.device = await adapter.requestDevice({ requiredFeatures: FT.filter((_, i) => HF[i]) });
     this.device.lost.then((info) => {
       this.isDeviceLost = true;
@@ -179,9 +179,9 @@ export class WebGPURenderer {
     });
     const lin = { magFilter: 'linear', minFilter: 'linear' };
     this.texSampler = d.createSampler({
-      addressModeU: 'repeat', addressModeV: 'repeat', ...lin, mipmapFilter: 'linear', maxAnisotropy: 16,
+      addressModeU: 'repeat', addressModeV: 'repeat', ...lin, mipmapFilter: 'linear', maxAnisotropy: 8,
     });
-    this.shadowTex = d.createTexture({ size: [SHADOW_SIZE, SHADOW_SIZE, 1], format: FMT_DEPTH, usage: TA });
+    this.shadowTex = d.createTexture({ size: [SHADOW_SIZE, SHADOW_SIZE, 1], format: FMT_SHADOW, usage: TA });
     this.shadowSampler = d.createSampler({ compare: 'less', ...lin });
 
     await this._initPipelines();
@@ -191,9 +191,15 @@ export class WebGPURenderer {
     this.resize(this.canvas.width || 1280, this.canvas.height || 720);
   }
 
+  f16Header() {
+    return this.supportsF16
+      ? 'enable f16;\nalias H = f16;\nalias H2 = vec2<f16>;\nalias H3 = vec3<f16>;\nalias H4 = vec4<f16>;\n'
+      : 'alias H = f32;\nalias H2 = vec2f;\nalias H3 = vec3f;\nalias H4 = vec4f;\n';
+  }
+
   async _initPipelines() {
     const d = this.device;
-    const mod = d.createShaderModule({ code: SHADER_CORE });
+    const mod = d.createShaderModule({ code: this.f16Header() + SHADER_CORE });
     for (const m of (await mod.getCompilationInfo()).messages) if (m.type === 'error') throw new Error(m.message);
 
     const primBack = { topology: 'triangle-list', cullMode: 'back', frontFace: 'ccw' };
@@ -215,19 +221,31 @@ export class WebGPURenderer {
         targets: mrt ? [{ format }, { format: 'rgba8unorm' }] : [{ format }],
       },
       primitive: { topology: 'triangle-list' },
-      // Depth is attached but untouched, so the opaque plugins can draw in the same pass
-      depthStencil: { format: FMT_DEPTH, depthWriteEnabled: false, depthCompare: 'always' },
+      // Reverse-Z: sky has depth 0.0, geometry has depth > 0.0; resolve_vs outputs z = 0.0, so 'less' hardware-rejects 100% of sky pixels
+      depthStencil: { format: FMT_DEPTH, depthWriteEnabled: false, depthCompare: 'less' },
     });
-    const shDepth = { format: FMT_DEPTH, depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 1.5 };
+    const mkSky = (format, mrt) => d.createRenderPipelineAsync({
+      layout: 'auto',
+      vertex: { module: mod, entryPoint: 'resolve_vs' },
+      fragment: {
+        module: mod,
+        entryPoint: mrt ? 'sky_only_mrt_fs' : 'sky_only_fs',
+        targets: mrt ? [{ format }, { format: 'rgba8unorm' }] : [{ format }],
+      },
+      primitive: { topology: 'triangle-list' },
+      depthStencil: { format: FMT_DEPTH, depthWriteEnabled: false, depthCompare: 'equal' },
+    });
+    const shDepth = { format: FMT_SHADOW, depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 1.5 };
 
+    let resAll;
     [
       this._pInstCull, this._pPrepP1, this._pPrepP2, this._pClP1, this._pClP2, this._pShCull,
-      this._pHizCopy, this._pHizRed, this._pMipGen, this._pVis, this._pVisMask, this._pShadow, this._pShadowMask,
-      ...this._pResolves
+      this._pHizCopy, this._pHizRed, this._pHizRed2, this._pMipGen, this._pVis, this._pVisMask, this._pShadow, this._pShadowMask,
+      ...resAll
     ] = await Promise.all([
       ...[
         'instance_cull_cs', 'prepare_p1_cs', 'prepare_p2_cs', 'cluster_cull_p1_cs', 'cluster_cull_p2_cs',
-        'shadow_cull_cs', 'hiz_copy_cs', 'hiz_reduce_cs', 'mip_gen_cs',
+        'shadow_cull_cs', 'hiz_copy_cs', 'hiz_reduce_cs', 'hiz_reduce2_cs', 'mip_gen_cs',
       ].map(mkC),
       mkVis('vis_vs', 'vis_fs'), mkVis('vis_mask_vs', 'vis_mask_fs'),
       d.createRenderPipelineAsync({
@@ -244,7 +262,10 @@ export class WebGPURenderer {
         depthStencil: shDepth,
       }),
       ...[0, 1].flatMap((sk) => [mkRes(this.format, false, sk), mkRes(FMT_HDR, false, sk), mkRes(FMT_HDR, true, sk)]),
+      mkSky(this.format, false), mkSky(FMT_HDR, false), mkSky(FMT_HDR, true),
     ]);
+    this._pResolves = resAll.slice(0, 6);
+    this._pSkys = resAll.slice(6, 9);
     this._pickResolve();
 
     this._bgShCascadeCull = this._cascadeUbos.map((u) => this._bg(this._pShCull, 1, [[0, u]]));
@@ -253,6 +274,7 @@ export class WebGPURenderer {
     this._bgVisP2Param = this._bg(this._pVis, 1, [[0, this._mkU4([0, 0, this._visP2Offset, 0])]]);
     this._bgHizCopyParam = this._bg(this._pHizCopy, 1, [[0, this._hizUbos[0]]]);
     this._bgHizRedParam = this._hizUbos.slice(1).map((b) => this._bg(this._pHizRed, 1, [[0, b]]));
+    this._bgHizRed2Param = this._hizUbos.slice(1).map((b) => this._bg(this._pHizRed2, 1, [[0, b]]));
     this._mkVisMaskBg();
   }
 
@@ -428,7 +450,7 @@ export class WebGPURenderer {
     const u = (size, format, usage = TA) => d.createTexture({ size, format, usage });
     this.depthTex = u([w, h], FMT_DEPTH);
     this.visTex = u([w, h], 'r32uint');
-    this.hdrTex = u([w, h], FMT_HDR, TA | T.STORAGE_BINDING | T.COPY_SRC);
+    this.hdrTex = u([w, h], FMT_HDR, TA | T.COPY_SRC | T.COPY_DST);
     this.normalTex = this.normalMode ? u([w, h], 'rgba8unorm', TA | T.COPY_SRC) : null;
 
     const maxHizW = Math.max(2, 1 << lg2(Math.max(2, w >> 1)));
@@ -458,6 +480,7 @@ export class WebGPURenderer {
   /** The resolve without skinning code runs until the scene gets its first bone. */
   _pickResolve() {
     this._pResolve = this._pResolves[this._skinned * 3 + this.hdrMode + this.normalMode]; // normalMode implies hdrMode
+    this._pSky = this._pSkys[this.hdrMode + this.normalMode];
     this._rebuildScreenBindGroups();
     this._rebuildMegaBindGroups();
   }
@@ -471,14 +494,21 @@ export class WebGPURenderer {
     this.normalView = this.normalTex ? this._v(this.normalTex) : null;
     this._bgHizCopy = this._bg(this._pHizCopy, 0, [this.depthView, hm(0)]);
     this._bgHizReduce = [];
-    for (let m = 1; m < this._hizMaxMips; m++) this._bgHizReduce.push(this._bg(this._pHizRed, 0, [hm(m - 1), hm(m)]));
+    this._bgHizReduce2 = [];
+    for (let m = 1; m < this._hizMaxMips; m++) {
+      this._bgHizReduce.push(this._bg(this._pHizRed, 0, [hm(m - 1), hm(m)]));
+      if (m + 1 < this._hizMaxMips) this._bgHizReduce2.push(this._bg(this._pHizRed2, 0, [hm(m - 1), hm(m), hm(m + 1)]));
+    }
+    const envCubeView = this._v(this.envTex, { dimension: 'cube-array' });
     this._bgResolveTex = this._bg(this._pResolve, 1, [
       this._vv, this._v2a(this.texArray), this.texSampler,
       this._v2a(this.shadowTex), this.shadowSampler, this.clusterLightBuf,
-      this._v(this.envTex, { dimension: 'cube-array' }), this.envSampler, this.envUbo,
+      envCubeView, this.envSampler, this.envUbo,
       this._v(this.shTexR, { dimension: '3d' }), this._v(this.shTexG, { dimension: '3d' }),
       this._v(this.shTexB, { dimension: '3d' }), this._v2a(this.spotShadowTex),
     ]);
+    this._bgSky0 = this._bg(this._pSky, 0, [[0, this.frameUbo]]);
+    this._bgSky1 = this._bg(this._pSky, 1, [[6, envCubeView], [7, this.envSampler], [8, this.envUbo]]);
   }
 
   _rebuildMegaBindGroups() {
@@ -912,7 +942,6 @@ export class WebGPURenderer {
     }
 
     this._encodeHizBuild(enc);
-    for (const p of this.plugins) p.onBeforeResolve?.(enc, scene, camera);
     {
       const cp2 = enc.beginComputePass();
       stepC(cp2, this._pPrepP2, this._bgPrepP2, 1);
@@ -942,6 +971,10 @@ export class WebGPURenderer {
         : [cAtt(colorTargetView, { r: 0.05, g: 0.07, b: 0.1, a: 1 })];
       const rp = enc.beginRenderPass({ colorAttachments: cols, depthStencilAttachment: dAtt(dv) });
       setVp(rp);
+      rp.setPipeline(this._pSky);
+      rp.setBindGroup(0, this._bgSky0);
+      rp.setBindGroup(1, this._bgSky1);
+      rp.draw(3, 1, 0, 0);
       rp.setPipeline(this._pResolve);
       rp.setBindGroup(0, this._bgResolveGeo);
       rp.setBindGroup(1, this._bgResolveTex);
@@ -1020,13 +1053,26 @@ export class WebGPURenderer {
     cp.setBindGroup(1, this._bgHizCopyParam);
     cp.dispatchWorkgroups(c8(this.hizW), c8(this.hizH), 1);
 
-    cp.setPipeline(this._pHizRed);
     let mw = this.hizW, mh = this.hizH;
-    for (let m = 1; m < this.hizMips; m++) {
-      mw = Math.max(1, mw >> 1); mh = Math.max(1, mh >> 1);
-      cp.setBindGroup(0, this._bgHizReduce[m - 1]);
-      cp.setBindGroup(1, this._bgHizRedParam[m - 1]);
-      cp.dispatchWorkgroups(c8(mw), c8(mh), 1);
+    let m = 1;
+    // Reduce 2 power-of-two mips per dispatch via workgroup shared memory (halves GPU mip barriers!)
+    cp.setPipeline(this._pHizRed2);
+    while (m + 1 < this.hizMips && mw >= 4 && mh >= 4) {
+      const w1 = mw >> 1, h1 = mh >> 1;
+      cp.setBindGroup(0, this._bgHizReduce2[m - 1]);
+      cp.setBindGroup(1, this._bgHizRed2Param[m - 1]);
+      cp.dispatchWorkgroups(c8(w1), c8(h1), 1);
+      mw = Math.max(1, w1 >> 1); mh = Math.max(1, h1 >> 1);
+      m += 2;
+    }
+    if (m < this.hizMips) {
+      cp.setPipeline(this._pHizRed);
+      for (; m < this.hizMips; m++) {
+        mw = Math.max(1, mw >> 1); mh = Math.max(1, mh >> 1);
+        cp.setBindGroup(0, this._bgHizReduce[m - 1]);
+        cp.setBindGroup(1, this._bgHizRedParam[m - 1]);
+        cp.dispatchWorkgroups(c8(mw), c8(mh), 1);
+      }
     }
     cp.end();
   }

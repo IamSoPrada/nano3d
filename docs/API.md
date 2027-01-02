@@ -67,7 +67,7 @@ await engine.use(new GPUBlockCompressor({ format: 'auto' })); // 'auto' | 'bc3' 
 ```
 
 ### `CSMPlugin` (`@iamsopradayou/nano3d/csm`)
-3-Cascade texel-snapped directional shadows (`texture_depth_2d_array`) with 8-tap rotated Vogel-disk PCF and interleaved far-cascade caching (`0+1, 0+2, 0+1, 0`, `cacheFarCascades: true` by default; call `csm.invalidate()` to force an immediate 3-cascade refresh, also triggered automatically on teleports, sun changes, and canvas resizes):
+3-Cascade texel-snapped `depth16unorm` directional shadows (`texture_depth_2d_array`, `2×` less VRAM & bandwidth than `depth32float`) with cascade-adaptive rotated Vogel-disk PCF (`8/4/2` taps) and interleaved far-cascade caching (`0+1, 0+2, 0+1, 0`, `cacheFarCascades: true` by default; call `csm.invalidate()` to force an immediate 3-cascade refresh, also triggered automatically on teleports, sun changes, and canvas resizes):
 ```js
 import { CSMPlugin } from '@iamsopradayou/nano3d/csm';
 const csm = await engine.use(new CSMPlugin({ mapSize: 1536, splits: [20, 72, 220], cacheFarCascades: true }));
@@ -120,12 +120,14 @@ With `beforeBlend: true` the bounce light is added before water, fog, glass and 
 | `onAfterOpaque(enc, targetView, depthTex, scene, camera, dt)` | Blended draws |
 | `onAfterAO(enc, aoTex)` | Compute that edits the half-resolution AO of `PostFXPlugin` (r = AO, g = contact shadow) |
 
-The renderer merges consecutive render passes when they use the same attachment views and load what the previous one stored. Any compute pass or copy in between ends the merge. Pass the `targetView` argument, `engine.renderer.depthView` and `engine.renderer.normalView` themselves: a view from your own `createView()` call never merges. A plugin that writes depth or normals in `onAfterOpaque` still draws, but SSR and volumetrics have already read both by then, so move it to `onOpaque`.
+The renderer merges consecutive render passes when they use the same attachment views and load what the previous one stored. Any compute pass or copy in between ends the merge. Pass the `targetView` argument, `engine.renderer.depthView` and `engine.renderer.normalView` themselves: a view from your own `createView()` call never merges. All built-in blended plugins attach `{ view: engine.renderer.depthView, depthReadOnly: true }` so custom `onAfterOpaque` passes with the same read-only depth attachment merge into one single blended pass on tile-based GPUs. A plugin that writes depth or normals in `onAfterOpaque` still draws, but SSR and volumetrics have already read both by then, so move it to `onOpaque`.
+
+**Optional hardware features:** `WebGPURenderer` auto-detects `shader-f16` (`renderer.supportsF16`, helper `renderer.f16Header()`), `rg11b10ufloat-renderable` (`renderer.supportsRG11B10Render`), and `subgroups` (`renderer.supportsSubgroups`), falling back transparently to WebGPU 1.0 Core when absent. `renderer.hdrTex` intentionally omits `STORAGE_BINDING` so tile-based GPUs (such as Apple Silicon) keep hardware lossless framebuffer compression active.
 
 **Alpha of the color target:** in HDR mode (`engine.renderer.hdrMode`) the alpha channel of the color target holds the diffuse albedo luminance of the visible surface, and `GIPlugin` multiplies the bounce light by it. An opaque pass must write `dot(albedo, vec3f(0.2126, 0.7152, 0.0722)) * (1.0 - metallic)` to alpha; with `1.0` the surface receives bounce light as if it were white. A blended pass must keep the existing value: `alpha: { srcFactor: 'zero', dstFactor: 'one' }`. A blended pass that hides the surface, such as fog or water, may reduce it instead: `alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' }`.
 
 ### `TAAPlugin` (`@iamsopradayou/nano3d/taa`)
-16-phase Halton(2, 3) Temporal Anti-Aliasing & Temporal Super-Resolution Upscaler (`internal -> full canvas` resolution) with per-entity motion vectors (`visTex` + `prevInstanceBuf` guarded by `meshDepthTex`), 5-tap bicubic Catmull-Rom history sampling, Karis-weighted 3×3 YCoCg variance clamping, and optional fused 8-tap velocity motion blur (`motionBlur: 0..1`, automatically excluding `noMotionBlur: true` entities without touching TAA history):
+16-phase Halton(2, 3) Temporal Anti-Aliasing & Temporal Super-Resolution Upscaler (`internal -> full canvas` resolution, `rg11b10ufloat` history when supported + `f16` resolve) with per-entity motion vectors (`visTex` + `prevInstanceBuf` guarded by `meshDepthTex`), 5-tap bicubic Catmull-Rom history sampling, 5-tap Cross Karis-weighted YCoCg variance clamping, and optional fused 8-tap velocity motion blur (`motionBlur: 0..1`, automatically excluding `noMotionBlur: true` entities without touching TAA history):
 ```js
 import { TAAPlugin } from '@iamsopradayou/nano3d/taa';
 const taa = await engine.use(new TAAPlugin({ historyWeight: 0.92, motionBlur: 0.65 }));

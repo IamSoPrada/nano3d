@@ -625,10 +625,11 @@ export class EnvironmentPlugin {
       this._staticLampTex.createView({ dimension: '2d', baseArrayLayer: i, arrayLayerCount: 1 }),
     );
     this._spotQueueBuf = d.createBuffer({
-      size: this._spotQueueU32.byteLength,
+      size: this._spotQueueU32.byteLength * SPOT_SHADOW_SLOTS,
       usage: U.STORAGE | U.COPY_DST,
     });
-    this._spotUbos = Array.from({ length: SPOT_SHADOW_SLOTS + 2 }, () =>
+    // 2 UBOs per active slot (opaque + mask) + 2 UBOs for static lamp cache bake
+    this._spotUbos = Array.from({ length: (SPOT_SHADOW_SLOTS + 1) * 2 }, () =>
       d.createBuffer({ size: 80, usage: U.UNIFORM | U.COPY_DST }),
     );
 
@@ -1495,9 +1496,9 @@ export class EnvironmentPlugin {
     return { opqCnt, mskBase, mskCnt };
   }
 
-  _encodeSpotDepthPass(enc, targetView, uboIdx, vp, counts, loadDepth) {
+  _encodeSpotDepthPass(enc, targetView, uboIdx, vp, counts, loadDepth, queueBase = 0) {
     this._spotParamF32.set(vp);
-    this._spotParamU32[0] = 0;
+    this._spotParamU32[0] = queueBase;
     this._spotParamU32[1] = 0;
     this.d.queue.writeBuffer(this._spotUbos[uboIdx], 0, this._spotParamBuf);
 
@@ -1516,7 +1517,7 @@ export class EnvironmentPlugin {
       rp.draw(384, counts.opqCnt, 0, 0);
     }
     if (counts.mskCnt > 0 && this._bgSpotMat) {
-      this._spotParamU32[0] = counts.mskBase;
+      this._spotParamU32[0] = queueBase + counts.mskBase;
       this.d.queue.writeBuffer(this._spotUbos[uboIdx + 1], 0, this._spotParamBuf);
       rp.setPipeline(this.pSpotMask);
       rp.setBindGroup(0, this._bgSpotMsk[uboIdx + 1]);
@@ -1562,7 +1563,7 @@ export class EnvironmentPlugin {
       this.d.queue.writeBuffer(this._spotQueueBuf, counts.mskBase * 8, this._spotQueueU32, counts.mskBase * 2, counts.mskCnt * 2);
     }
     const enc = this.d.createCommandEncoder();
-    this._encodeSpotDepthPass(enc, this._staticLampViews[victim], SPOT_SHADOW_SLOTS, entry.vp, counts, false);
+    this._encodeSpotDepthPass(enc, this._staticLampViews[victim], SPOT_SHADOW_SLOTS * 2, entry.vp, counts, false, 0);
     this.d.queue.submit([enc.finish()]);
     return victim;
   }
@@ -1609,8 +1610,10 @@ export class EnvironmentPlugin {
 
     const u = this.uboData;
     let activeSlots = 0;
+    let batchEnc = null;
+    const getEnc = () => (batchEnc || (batchEnc = this.d.createCommandEncoder()));
 
-    // 1. Slots 0..1: Player Left & Right Dynamic Headlights
+    // 1. Slots 0..1: Player Left & Right Dynamic Headlights (batched into 1 encoder!)
     for (let h = 0; h < 2; h++) {
       const li = headIndices[h] ?? -1;
       const l = li >= 0 ? lights[li] : null;
@@ -1632,15 +1635,14 @@ export class EnvironmentPlugin {
       // Gather dynamic vehicles + static casters inside headlight cone, excluding player's own chassis/wheels
       this._vehicleSlotSet.clear(); // allow static + traffic casters in 1 pass, skipping only player's own rig
       const counts = this._gatherSpotClusters(this._spotVP, p[0], p[1], p[2], dx, dy, dz, range, outerCos, false, this._playerSlotSet);
+      const qBase = h * MAX_SPOT_CLUSTERS;
       if (counts.opqCnt > 0) {
-        this.d.queue.writeBuffer(this._spotQueueBuf, 0, this._spotQueueU32, 0, counts.opqCnt * 2);
+        this.d.queue.writeBuffer(this._spotQueueBuf, qBase * 8, this._spotQueueU32, 0, counts.opqCnt * 2);
       }
       if (counts.mskCnt > 0) {
-        this.d.queue.writeBuffer(this._spotQueueBuf, counts.mskBase * 8, this._spotQueueU32, counts.mskBase * 2, counts.mskCnt * 2);
+        this.d.queue.writeBuffer(this._spotQueueBuf, (qBase + counts.mskBase) * 8, this._spotQueueU32, counts.mskBase * 2, counts.mskCnt * 2);
       }
-      const enc = this.d.createCommandEncoder();
-      this._encodeSpotDepthPass(enc, this._spotSliceViews[h], h, this._spotVP, counts, false);
-      this.d.queue.submit([enc.finish()]);
+      this._encodeSpotDepthPass(getEnc(), this._spotSliceViews[h], h * 2, this._spotVP, counts, false, qBase);
 
       u.set(this._spotVP, (7 + h * 4) * 4);
       u[metaOff] = p[0];
@@ -1726,19 +1728,19 @@ export class EnvironmentPlugin {
       const cacheEntry = this._lampCache[cacheIdx];
       const p = l.position;
       const counts = this._gatherSpotClusters(cacheEntry.vp, p[0], p[1], p[2], 0, -1, 0, 46, 0.22, true, null);
+      const qBase = hwSlot * MAX_SPOT_CLUSTERS;
       if (counts.opqCnt > 0) {
-        this.d.queue.writeBuffer(this._spotQueueBuf, 0, this._spotQueueU32, 0, counts.opqCnt * 2);
+        this.d.queue.writeBuffer(this._spotQueueBuf, qBase * 8, this._spotQueueU32, 0, counts.opqCnt * 2);
       }
-      const enc = this.d.createCommandEncoder();
+      const enc = getEnc();
       enc.copyTextureToTexture(
         { texture: this._staticLampTex, origin: [0, 0, cacheIdx] },
         { texture: this.spotShadowTex, origin: [0, 0, hwSlot] },
         [SPOT_SHADOW_SIZE, SPOT_SHADOW_SIZE, 1],
       );
       if (counts.opqCnt > 0) {
-        this._encodeSpotDepthPass(enc, this._spotSliceViews[hwSlot], hwSlot, cacheEntry.vp, { opqCnt: counts.opqCnt, mskBase: counts.mskBase, mskCnt: 0 }, true);
+        this._encodeSpotDepthPass(enc, this._spotSliceViews[hwSlot], hwSlot * 2, cacheEntry.vp, { opqCnt: counts.opqCnt, mskBase: counts.mskBase, mskCnt: 0 }, true, qBase);
       }
-      this.d.queue.submit([enc.finish()]);
 
       u.set(cacheEntry.vp, (7 + hwSlot * 4) * 4);
       u[metaOff] = p[0];
@@ -1747,6 +1749,7 @@ export class EnvironmentPlugin {
       u[metaOff + 3] = effWeight;
       activeSlots = Math.max(activeSlots, hwSlot + 1);
     }
+    if (batchEnc) this.d.queue.submit([batchEnc.finish()]);
 
     this.spotShadowsActive = activeSlots > 0;
     u[10] = activeSlots;

@@ -418,13 +418,16 @@ export declare class WebGPURenderer {
   hdrMode: boolean;
   normalMode: boolean;
   normalTex: GPUTexture | null;
-  /** Views the core passes use. Use these very objects in `onOpaque`: passes are merged only when the views are identical. */
+  /** Views the core passes use. Use these very objects in `onOpaque` and `onAfterOpaque` (`depthReadOnly: true`): passes are merged only when the views are identical. */
   depthView: GPUTextureView;
   normalView: GPUTextureView | null;
   dxt5nm: boolean;
   texFormat: string;
   supportsBC: boolean;
   supportsETC2: boolean;
+  supportsF16: boolean;
+  supportsRG11B10Render: boolean;
+  supportsSubgroups: boolean;
   sunDir: Float32Array;
   sunColor: Float32Array;
   sunIntensity: number;
@@ -441,6 +444,8 @@ export declare class WebGPURenderer {
   onDeviceLost: ((info: GPUDeviceLostInfo) => void) | null;
   constructor(canvas: HTMLCanvasElement, opts?: EngineOptions);
   init(): Promise<void>;
+  /** Returns WGSL header enabling `f16` aliases (`H`, `H2`, `H3`, `H4`) when `shader-f16` is supported, or `f32` aliases otherwise. */
+  f16Header(): string;
   attachPlugin(plugin: Nano3DPlugin): void;
   setShadowTextureArray(tex: GPUTexture, cascadeCount: number): void;
   setClusterLightBuffer(buf: GPUBuffer | null): void;

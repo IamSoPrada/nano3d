@@ -107,6 +107,7 @@ export class CarOcclusionPlugin {
         ],
       },
       primitive: { topology: 'triangle-list', cullMode: 'front' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'always' },
     });
   }
 
@@ -213,6 +214,7 @@ export class CarOcclusionPlugin {
 
     const rp = enc.beginRenderPass({
       colorAttachments: [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
+      depthStencilAttachment: { view: this.r.depthView, depthReadOnly: true },
     });
     rp.setViewport(0, 0, this.r.renderW, this.r.renderH, 0, 1);
     rp.setScissorRect(0, 0, this.r.renderW, this.r.renderH);

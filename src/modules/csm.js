@@ -37,7 +37,7 @@ export class CSMPlugin {
     const d = engine.renderer.device;
     const tex = d.createTexture({
       size: [this.mapSize, this.mapSize, 3],
-      format: 'depth32float',
+      format: 'depth16unorm',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
     engine.renderer.setShadowTextureArray(tex, 3);

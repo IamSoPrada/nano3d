@@ -17,7 +17,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST_DIR = path.join(ROOT, 'dist');
 
 /** KB gzip. Above this size the build and the tests print a warning. Nothing fails. */
-export const SIZE_WARN_KB = { core: 32, modern: 92 };
+export const SIZE_WARN_KB = { core: 32, modern: 94 };
 
 /** Returns one message per bundle that is above its warning size. */
 export function sizeWarnings(sizes, limits = SIZE_WARN_KB) {
@@ -30,13 +30,13 @@ export function sizeWarnings(sizes, limits = SIZE_WARN_KB) {
 const WGSL_RESERVED = new Set([
   'struct', 'fn', 'var', 'let', 'const', 'return', 'if', 'else', 'for', 'while', 'loop', 'break', 'continue',
   'switch', 'case', 'default', 'discard', 'true', 'false', 'enable', 'requires', 'override', 'alias', 'active', 'filter', 'target', 'meta',
-  'bool', 'i32', 'u32', 'f32', 'f16', 'vec2f', 'vec3f', 'vec4f', 'vec2u', 'vec3u', 'vec4u', 'vec2i', 'vec3i', 'vec4i',
-  'vec2', 'vec3', 'vec4', 'mat2x2f', 'mat3x3f', 'mat4x4f', 'mat2x2', 'mat3x3', 'mat4x4', 'array', 'atomic', 'ptr',
+  'bool', 'i32', 'u32', 'f32', 'f16', 'vec2f', 'vec3f', 'vec4f', 'vec2h', 'vec3h', 'vec4h', 'vec2u', 'vec3u', 'vec4u', 'vec2i', 'vec3i', 'vec4i',
+  'vec2', 'vec3', 'vec4', 'mat2x2f', 'mat3x3f', 'mat4x4f', 'mat2x2h', 'mat3x3h', 'mat4x4h', 'mat2x2', 'mat3x3', 'mat4x4', 'array', 'atomic', 'ptr',
   'sampler', 'sampler_comparison', 'texture_2d', 'texture_2d_array', 'texture_3d', 'texture_depth_2d', 'texture_depth_2d_array',
   'texture_storage_2d', 'texture_storage_3d', 'texture_cube', 'texture_cube_array', 'uniform', 'storage', 'workgroup', 'private', 'function',
-  'read', 'write', 'read_write', 'r32float', 'r32uint', 'r8unorm', 'rg16float', 'rgba8unorm', 'rgba16float', 'bgra8unorm',
-  'group', 'binding', 'compute', 'workgroup_size', 'vertex', 'fragment', 'builtin', 'location', 'interpolate',
-  'position', 'global_invocation_id', 'local_invocation_id', 'local_invocation_index', 'workgroup_id', 'num_workgroups',
+  'read', 'write', 'read_write', 'r32float', 'r32uint', 'r8unorm', 'rg16float', 'rgba8unorm', 'rgba16float', 'bgra8unorm', 'rg11b10ufloat', 'depth16unorm',
+  'group', 'binding', 'compute', 'workgroup_size', 'vertex', 'fragment', 'builtin', 'location', 'interpolate', 'subgroups',
+  'position', 'global_invocation_id', 'local_invocation_id', 'local_invocation_index', 'workgroup_id', 'num_workgroups', 'subgroup_invocation_id', 'subgroup_size',
   'vertex_index', 'instance_index', 'front_facing', 'frag_depth', 'sample_index', 'sample_mask', 'flat', 'linear', 'perspective',
   'abs', 'acos', 'acosh', 'all', 'any', 'asin', 'asinh', 'atan', 'atan2', 'atanh', 'atomicAdd', 'atomicAnd',
   'atomicCompareExchangeWeak', 'atomicExchange', 'atomicLoad', 'atomicMax', 'atomicMin', 'atomicOr', 'atomicStore', 'atomicSub', 'atomicXor',
@@ -46,6 +46,7 @@ const WGSL_RESERVED = new Set([
   'frexp', 'fwidth', 'insertBits', 'inverseSqrt', 'ldexp', 'length', 'log', 'log2', 'max', 'min', 'mix', 'modf',
   'normalize', 'pack2x16float', 'pack4x8snorm', 'pack4x8unorm', 'pow', 'quantizeToF16', 'radians', 'reflect', 'refract',
   'reverseBits', 'round', 'saturate', 'select', 'sign', 'sin', 'sinh', 'smoothstep', 'sqrt', 'step', 'storageBarrier',
+  'subgroupAdd', 'subgroupAll', 'subgroupAny', 'subgroupBallot', 'subgroupBroadcastFirst', 'subgroupExclusiveAdd', 'subgroupMax', 'subgroupMin',
   'tan', 'tanh', 'textureDimensions', 'textureGather', 'textureLoad', 'textureNumLayers', 'textureNumLevels',
   'textureSample', 'textureSampleBias', 'textureSampleCompare', 'textureSampleCompareLevel', 'textureSampleGrad',
   'textureSampleLevel', 'textureStore', 'transpose', 'trunc', 'unpack2x16float', 'unpack4x8snorm', 'unpack4x8unorm', 'workgroupBarrier',

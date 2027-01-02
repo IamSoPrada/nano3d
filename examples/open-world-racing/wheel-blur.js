@@ -152,7 +152,7 @@ fn cs(@builtin(global_invocation_id) gid: vec3u) {
       behind = avg;
     }
   }
-  textureStore(outTex, ip / SCALE, (spokes + behind * (nTurning + nStill)) / total);
+  textureStore(outTex, vec2i(gid.xy), (spokes + behind * (nTurning + nStill)) / total);
 }
 `;
 
@@ -208,7 +208,7 @@ export class WheelBlurPlugin {
         layout: d.createPipelineLayout({ bindGroupLayouts: [bgl] }),
         compute: { module: mod, entryPoint: 'cs' },
       });
-      return { format, scale, bgl, pipe, scratch: null, sw: 0, sh: 0, bg: null, bound: null };
+      return { format, scale, bgl, pipe, scratch: null, out: null, sw: 0, sh: 0, bg: null, bound: null };
     };
     [this._color, this._ao] = await Promise.all([target('rgba16float', 1), target('rgba8unorm', 2)]);
     this._ub = d.createBuffer({ size: STRIDE * MAX_WHEELS, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -310,11 +310,16 @@ export class WheelBlurPlugin {
     }
     if (mw > t.sw * k || mh > t.sh * k) {
       t.scratch?.destroy();
+      t.out?.destroy();
       t.sw = Math.max(t.sw, Math.ceil(mw / k / 128) * 128);
       t.sh = Math.max(t.sh, Math.ceil(mh / k / 128) * 128);
       t.scratch = r.device.createTexture({
         label: 'wheelBlurSrc', size: [t.sw, t.sh], format: t.format,
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
+      });
+      t.out = r.device.createTexture({
+        label: 'wheelBlurOut', size: [t.sw, t.sh], format: t.format,
+        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
       });
       t.bg = null;
     }
@@ -329,7 +334,7 @@ export class WheelBlurPlugin {
           { binding: 3, resource: r.visTex.createView() },
           { binding: 4, resource: { buffer: r.visAndOccBuf } },
           { binding: 5, resource: t.scratch.createView() },
-          { binding: 6, resource: tex.createView() },
+          { binding: 6, resource: t.out.createView() },
         ],
       });
     }
@@ -340,17 +345,19 @@ export class WheelBlurPlugin {
       const h = Math.min(Math.ceil(rects[i * 4 + 3] / k), tex.height - y);
       if (w < 1 || h < 1) continue;
       enc.copyTextureToTexture({ texture: tex, origin: [x, y] }, { texture: t.scratch }, [w, h]);
+      enc.copyTextureToTexture({ texture: t.scratch }, { texture: t.out }, [w, h]);
       const cp = enc.beginComputePass({ label: 'wheelBlur' });
       cp.setPipeline(t.pipe);
       cp.setBindGroup(0, t.bg, [i * STRIDE]);
       cp.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
       cp.end();
+      enc.copyTextureToTexture({ texture: t.out }, { texture: tex, origin: [x, y] }, [w, h]);
     }
   }
 
   dispose() {
     this._ub?.destroy();
-    for (const t of [this._color, this._ao]) t?.scratch?.destroy();
+    for (const t of [this._color, this._ao]) { t?.scratch?.destroy(); t?.out?.destroy(); }
     this._ub = this._color = this._ao = null;
   }
 }

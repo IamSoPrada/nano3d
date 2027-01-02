@@ -294,6 +294,7 @@ export class TransparentPlugin {
         }],
       },
       primitive: { topology: 'triangle-list' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'always' },
     });
   }
 
@@ -362,6 +363,7 @@ export class TransparentPlugin {
     const bgComp = this.r.hdrMode ? this.bgCompHdr : this.bgCompSdr;
     const comp = enc.beginRenderPass({
       colorAttachments: [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
+      depthStencilAttachment: { view: this.r.depthView, depthReadOnly: true },
     });
     comp.setPipeline(pComp);
     comp.setBindGroup(0, bgComp);

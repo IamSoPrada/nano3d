@@ -181,7 +181,12 @@ fn fs(i: VO) -> @location(0) vec4f {
   let soft = clamp((sw - pw) / select(0.50, 0.22, i.s.y > 0.5), 0.0, 1.0) * smoothstep(camNear, camFar, pw) * i.corridor;
   if (soft <= 0.0) { discard; }
   let q = i.uv * select(1.7, 3.2, i.s.y > 0.5) + vec2f(i.s.x * 37.0, i.s.x * 91.0);
-  let n = select(vn(q) * 0.55 + vn(q * 2.3 + 5.0) * 0.30 + vn(q * 5.1) * 0.15, vn(q) * 0.65 + vn(q * 2.3 + 5.0) * 0.35, i.s.y > 0.5);
+  var n: f32;
+  if (i.s.y > 0.5) {
+    n = vn(q) * 0.65 + vn(q * 2.3 + 5.0) * 0.35;
+  } else {
+    n = vn(q) * 0.55 + vn(q * 2.3 + 5.0) * 0.30 + vn(q * 5.1) * 0.15;
+  }
   let body = 1.0 - r2;
   let ed = i.s.z;
   let d = smoothstep(ed * 0.75, ed * 0.75 + 0.45, n * 0.75 + body * 0.55 - 0.18) * smoothstep(0.0, 0.45, body);
@@ -287,6 +292,7 @@ export class RoadFxPlugin {
           targets: [{ format: 'rgba16float', blend: { color: colorBlend, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }],
         },
         primitive: { topology: 'triangle-list' },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'always' },
       });
     };
 
@@ -787,6 +793,7 @@ export class RoadFxPlugin {
 
     const rp = enc.beginRenderPass({
       colorAttachments: [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
+      depthStencilAttachment: { view: this.r.depthView, depthReadOnly: true },
     });
     rp.setViewport(0, 0, this.r.renderW, this.r.renderH, 0, 1);
     rp.setScissorRect(0, 0, this.r.renderW, this.r.renderH);

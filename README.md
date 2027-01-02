@@ -1,6 +1,6 @@
 # Nano3D — Zero-WASM WebGPU 3D Game Engine
 
-> **31.00 KB gzip** micro-kernel · **91.89 KB gzip** full 15-module AAA pack · **0 bytes WASM** · **50,000+ objects at 60 FPS** · **60 / 120 FPS TSR Open-World Racing Showcase** · **4×–8× less VRAM** · **AOT `glTF/GLB/OBJ → .n3d` compiler**
+> **31.77 KB gzip** micro-kernel · **93.94 KB gzip** full 15-module AAA pack · **0 bytes WASM** · **50,000+ objects at 60 FPS** · **60 / 120 FPS TSR Open-World Racing Showcase** · **4×–8× less VRAM** · **AOT `glTF/GLB/OBJ → .n3d` compiler**
 
 [Русская версия документации (Russian Docs)](./docs/README.ru.md) · [Full Benchmarks vs Three.js](./docs/BENCHMARKS.md) · [API Reference](./docs/API.md) · [Model Converter Guide](./docs/CONVERTER.md) · [`.n3d` Binary Spec](./spec/n3d-format.md)
 
@@ -20,11 +20,11 @@ All numbers below were measured on real **Google Chrome (Apple Silicon Metal Web
 
 | Package / Payload | **Nano3D Core** | **Nano3D Full Modern Pack** *(all 15 runtime modules)* | **Three.js WebGL + GLTF** (`r188`) | **Three.js WebGPU + GLTF** (`r188`) |
 |---|---:|---:|---:|---:|
-| **Engine JS (gzip)** | **31.00 KB** | **91.89 KB** | 203.06 KB *(6.6× / 2.2× larger)* | 322.69 KB *(**10.4× / 3.5× larger**)* |
-| **Engine JS (brotli)** | **27.34 KB** | **75.65 KB** | — | — |
+| **Engine JS (gzip)** | **31.77 KB** | **93.94 KB** | 203.06 KB *(6.4× / 2.2× larger)* | 322.69 KB *(**10.2× / 3.4× larger**)* |
+| **Engine JS (brotli)** | **28.01 KB** | **77.35 KB** | — | — |
 | **WASM Decoders (Draco/Basis)** | **0 B** | **0 B** | +150–450 KB *(when using Draco/KTX2)* | +150–450 KB *(when using Draco/KTX2)* |
 | **Scene Assets** *(6 meshes × 3 LODs + 14 × 512² PBR + 2 anims)* | **118.48 KB** (`.n3d`) | **118.48 KB** (`.n3d`) | 1,021.5 KB raw / 808.0 KB gz (uncompressed `.glb`) | 1,021.5 KB raw / 808.0 KB gz (uncompressed `.glb`) |
-| **Total Game Download (gzip)** | **149.5 KB** | **210.4 KB** | **1,011.1 KB** *(4.8×–6.8× larger)* | **1,130.7 KB** *(**5.4×–7.6× larger**)* |
+| **Total Game Download (gzip)** | **150.3 KB** | **212.4 KB** | **1,011.1 KB** *(4.8×–6.7× larger)* | **1,130.7 KB** *(**5.3×–7.5× larger**)* |
 
 ### 2. Live Chrome Scaling: 2,000 → 50,044 Objects at 60 FPS
 
@@ -77,28 +77,28 @@ Measured on Apple Metal WebGPU across all 14 × `512²` full mip-chain textures 
 
 ## Tree-Shakeable Modular Architecture
 
-Import only the core micro-kernel (`31.00 KB gz`) or compose any combination of 15 runtime modules (`91.89 KB gz` combined — still smaller than a bare tree-shaken Three.js WebGL scene at `133 KB gz`):
+Import only the core micro-kernel (`31.77 KB gz`) or compose any combination of 15 runtime modules (`93.94 KB gz` combined — still smaller than a bare tree-shaken Three.js WebGL scene at `133 KB gz`):
 
 | Subpath Import | Export | Standalone Size (gzip / br) | What It Provides |
 |---|---|---:|---|
-| `@iamsopradayou/nano3d` | `createEngine`, `Nano3D`, `SceneSoA`, `Camera`, `Input` | **31.00 / 27.34 KB** | WebGPU Mega-Buffer, Two-Phase Reverse-Z Hi-Z VisBuffer, Shared `WGSL_LIGHTING` (GGX PBR + Clearcoat + CSM + Clustered/Spot-Shadowed Lights + Unified Cubemap/3D-SH IBL), Alpha-Mask, FOV-aware QEM LOD, Skeletal & Rigid-Node Animation + Blending/Overlays |
+| `@iamsopradayou/nano3d` | `createEngine`, `Nano3D`, `SceneSoA`, `Camera`, `Input` | **31.77 / 28.01 KB** | WebGPU Mega-Buffer, Two-Phase Reverse-Z Hi-Z VisBuffer (2-mip shared-memory Hi-Z + Early-Z sky rejection), Shared `WGSL_LIGHTING`, Alpha-Mask, FOV-aware QEM LOD, Skeletal & Rigid-Node Animation + Blending/Overlays |
 | `@iamsopradayou/nano3d/audio` | `Audio3D` | **1.04 / 0.92 KB** | WebAudio 3D HRTF spatial sound + camera listener sync + procedural synth SFX |
 | `@iamsopradayou/nano3d/physics` | `SpatialWorld`, `CapsuleController`, `syncRigidBodiesToSoA` | **1.08 / 1.01 KB** | Zero-WASM 3D character controller (adaptive CCD, gravity, jump, coyote time, wall slide, auto stair step-up) + Rapier/Jolt bridge |
-| `@iamsopradayou/nano3d/csm` | `CSMPlugin` | **1.41 / 1.27 KB** | 3-Cascade texel-snapped Directional Shadow Array (`1536² × 3`), interleaved far-cascade caching (`1–2` cascades/frame), alpha-masked foliage shadows + 8-tap rotated Vogel-disk PCF |
+| `@iamsopradayou/nano3d/csm` | `CSMPlugin` | **1.41 / 1.27 KB** | 3-Cascade texel-snapped `depth16unorm` Directional Shadow Array (`1536² × 3`), interleaved far-cascade caching (`1–2` cascades/frame), alpha-masked foliage shadows + cascade-adaptive rotated Vogel-disk PCF (`8/4/2` taps) |
 | `@iamsopradayou/nano3d/quality` | `QualityPlugin` | **2.48 / 2.32 KB** | Retina/HiDPI pixel-target presets (`auto`/`performance`/`balanced`/`high`/`ultra`), hitch-free viewport DRS, 5-rung proactive 60 FPS ladder & opt-in 120 FPS mode |
 | `@iamsopradayou/nano3d/clustered-lights` | `ClusteredLightsPlugin` | **3.33 / 3.04 KB** | `16×9×24` logarithmic 3D froxel compute culling for `1,000+` dynamic point & cone spotlights in 1 WebGPU 1.0 storage buffer |
-| `@iamsopradayou/nano3d/transparent` | `TransparentPlugin` | **4.01 / 3.69 KB** | Weighted Blended OIT (McGuire & Bavoil) for glass, water, energy shields & skinned holograms — zero CPU sorting |
-| `@iamsopradayou/nano3d/particles` | `ParticlePlugin` | **3.67 / 3.37 KB** | 100% GPU Compute particle system up to 100k live particles (`burst()`, curl swirl, bounce, soft Reverse-Z depth fade, HDR glow) |
-| `@iamsopradayou/nano3d/ssr` | `SSRPlugin` | **4.53 / 4.15 KB** | `8×8` compute tile-culled + `drawIndirect` screen-space reflections with 5-step binary refinement and unified cubemap/sky fallback |
-| `@iamsopradayou/nano3d/gi` | `GIPlugin` | **4.64 / 4.28 KB** | Real-Time 32-bit Visibility-Bitmask SSGI + physical HDR-alpha albedo bounce + Temporal Multi-Bounce + 2-pass À-Trous Denoiser |
+| `@iamsopradayou/nano3d/transparent` | `TransparentPlugin` | **4.02 / 3.70 KB** | Weighted Blended OIT (McGuire & Bavoil) for glass, water, energy shields & skinned holograms — zero CPU sorting |
+| `@iamsopradayou/nano3d/particles` | `ParticlePlugin` | **3.74 / 3.43 KB** | 100% GPU Compute particle system up to 100k live particles (`burst()`, curl swirl, bounce, soft Reverse-Z depth fade, HDR glow) |
+| `@iamsopradayou/nano3d/ssr` | `SSRPlugin` | **5.23 / 4.77 KB** | `8×8` subgroup-accelerated tile-culled + `drawIndirect` screen-space reflections (with true half-res target + upsample) and unified cubemap/sky fallback |
+| `@iamsopradayou/nano3d/gi` | `GIPlugin` | **4.85 / 4.46 KB** | Real-Time 32-bit Visibility-Bitmask SSGI + physical HDR-alpha albedo bounce + zero-copy ping-pong Temporal Multi-Bounce + `f16` 2-pass À-Trous Denoiser |
 | `@iamsopradayou/nano3d/compress` | `GPUBlockCompressor` | **5.15 / 4.66 KB** | Zero-WASM GPU Compute AVIF → `bc3-rgba-unorm` (with DXT5nm) / `etc2-rgba8unorm` / `bc1-rgba-unorm` (4×–8× less VRAM) |
-| `@iamsopradayou/nano3d/postfx` | `PostFXPlugin` | **5.75 / 5.19 KB** | Half-res Reverse-Z GTAO + 5-step Screen-Space Contact Shadows + 4-level Dual-Kawase HDR Bloom + AgX Punchy / ACES + split swapchain FXAA |
-| `@iamsopradayou/nano3d/volumetrics` | `VolumetricsPlugin` | **5.82 / 5.29 KB** | GPU-baked `96³` Worley-FBM 3D noise, quarter-res ray-marched height fog, 3-cascade CSM sun shafts, closed-form lamp halos & 3D cloud deck |
-| `@iamsopradayou/nano3d/impostor` | `ImpostorPlugin` | **6.98 / 6.39 KB** | Automatic GPU-baked 8×8 Hemi-Octahedral 3D Impostors (~2 ms bake, 0 KB in `.n3d`) sharing unified `WGSL_LIGHTING` + telephoto lens scaling |
-| `@iamsopradayou/nano3d/taa` | `TAAPlugin` | **6.39 / 5.78 KB** | 16-phase Halton TAA & TSR upscaler (`1600×900 → 3200×1800`), 5-tap closest-depth velocity dilation, Karis YCoCg clamping & fused 8-tap per-object velocity motion blur |
-| `@iamsopradayou/nano3d/environment` | `EnvironmentPlugin` | **11.57 / 10.35 KB** | Unified `1 + N` `rgba16float` world sky & box-projected cubemap array (`64²×6` = `10.25 MB` VRAM for 41 cubes), 2-bounce 3D L1-SH Light Grid baker & `512²×4` shadowed headlights / LRU-cached streetlamps |
-| `@iamsopradayou/nano3d/inspector` | `InspectorPlugin` | **6.57 / 5.79 KB** | Dev-only `F1` Live GPU Profiler (`timestamp-query` per-pass breakdown), VRAM breakdown, Live FX/Lighting sliders & `Alt+Click` picker |
-| `@iamsopradayou/nano3d/modern` | *(all 15 runtime modules)* | **91.89 / 75.69 KB** | Barrel export of Core + all 15 runtime modules (excludes dev-only `InspectorPlugin`) |
+| `@iamsopradayou/nano3d/postfx` | `PostFXPlugin` | **5.86 / 5.28 KB** | Half-res Reverse-Z GTAO + 5-step Screen-Space Contact Shadows + `f16` 4-level Dual-Kawase HDR Bloom + AgX Punchy / ACES + split swapchain FXAA |
+| `@iamsopradayou/nano3d/volumetrics` | `VolumetricsPlugin` | **5.99 / 5.44 KB** | GPU-baked `96³` Worley-FBM 3D noise, quarter-res ray-marched height fog, 3-cascade CSM sun shafts, closed-form lamp halos & 3D cloud deck |
+| `@iamsopradayou/nano3d/impostor` | `ImpostorPlugin` | **6.97 / 6.40 KB** | Automatic GPU-baked 8×8 Hemi-Octahedral 3D Impostors (~2 ms bake, 0 KB in `.n3d`) sharing unified `WGSL_LIGHTING` + telephoto lens scaling |
+| `@iamsopradayou/nano3d/taa` | `TAAPlugin` | **6.45 / 5.83 KB** | 16-phase Halton TAA & TSR upscaler (`1600×900 → 3200×1800`, `rg11b10ufloat` history + `f16` resolve), 5-tap Cross Karis YCoCg clamping & fused 8-tap per-object velocity motion blur |
+| `@iamsopradayou/nano3d/environment` | `EnvironmentPlugin` | **11.63 / 10.40 KB** | Unified `1 + N` `rgba16float` world sky & box-projected cubemap array (`64²×6` = `10.25 MB` VRAM for 41 cubes), 2-bounce 3D L1-SH Light Grid baker & single-encoder `512²×4` shadowed headlights / LRU-cached streetlamps |
+| `@iamsopradayou/nano3d/inspector` | `InspectorPlugin` | **6.59 / 5.81 KB** | Dev-only `F1` Live GPU Profiler (`timestamp-query` per-pass breakdown), VRAM breakdown, Live FX/Lighting sliders & `Alt+Click` picker |
+| `@iamsopradayou/nano3d/modern` | *(all 15 runtime modules)* | **93.94 / 77.35 KB** | Barrel export of Core + all 15 runtime modules (excludes dev-only `InspectorPlugin`) |
 
 ---
 
@@ -220,6 +220,8 @@ A playable **1.36 km × 1.36 km seamless open-world 3D racing game** built 100% 
 
 Measured on 2026-12-31. Each cell shows the slowest result of its runs. Two of three drives must pass; one alpine drive was not measured. Alpine was measured on its own: at the end of a 2.5-minute run through all three scenes it rose to 15.27 ms / 7.62 ms and missed the gates.
 
+With the unified TBDR blended pass, lossless `hdrTex` compression, `depth16unorm` CSM, and optional `shader-f16` / `rg11b10ufloat` / `subgroups` optimizations (measured on 2027-01-02 on Apple M1 Pro at `3200×1800` Retina, `adaptiveDRS: false`), static-frame GPU time dropped further to **`9.65 ms` (`city_rain`) / `9.47 ms` (`city_night`) / `12.30 ms` (`alpine`)** on the default `high` preset (`-14%` to `-28%` pass time, `37.6–42.4 dB` PSNR) and **`23.49 / 23.01 / 30.67 ms`** on native `3200×1800` `ultra`.
+
 ```bash
 npm run racing   # Launches Nano Horizon at http://127.0.0.1:4173/racing
 ```
@@ -249,7 +251,7 @@ npm run racing        # Open-World 3D Racing Game: http://127.0.0.1:4173/racing
 ## Browser & Hardware Support
 
 - **WebGPU 1.0**: Chrome 113+, Edge 113+, Safari 26+ (macOS / iOS), Firefox Nightly.
-- **Zero optional feature requirements**: Core uses `firstInstance = 0` on all `drawIndirect` calls (no `indirect-first-instance` dependency). Hardware `texture-compression-bc`, `texture-compression-etc2`, and `timestamp-query` are auto-detected and gracefully fall back when absent.
+- **Zero optional feature requirements**: Core uses `firstInstance = 0` on all `drawIndirect` calls (no `indirect-first-instance` dependency). Optional extensions (`texture-compression-bc`, `texture-compression-etc2`, `timestamp-query`, `shader-f16`, `rg11b10ufloat-renderable`, `subgroups`) are auto-detected and degrade gracefully to WebGPU 1.0 Core when absent.
 
 ## License
 

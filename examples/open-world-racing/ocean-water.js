@@ -724,7 +724,7 @@ export class OceanWaterPlugin {
 
   onResize() {
     if (!this.pHdr || !this.r.depthTex) return;
-    this.depthView = this.r.depthTex.createView();
+    this.depthView = this.r.depthView || this.r.depthTex.createView();
     const entries = [
       [0, this.r.frameUbo],
       [1, this.ubo],
@@ -772,7 +772,7 @@ export class OceanWaterPlugin {
     const bg = this.r.hdrMode ? this.bgHdr : this.bgSdr;
     const rp = enc.beginRenderPass({
       colorAttachments: [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
-      depthStencilAttachment: { view: this.depthView, depthReadOnly: true },
+      depthStencilAttachment: { view: this.r.depthView || this.depthView, depthReadOnly: true },
     });
     rp.setPipeline(pipe);
     rp.setBindGroup(0, bg);

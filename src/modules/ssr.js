@@ -12,6 +12,56 @@
  */
 import { WGSL_OCT_NORMAL, WGSL_ENV_CUBE } from '../engine/shaders.wgsl.js';
 
+const SHADER_SSR_CULL_SG = /* wgsl */ `
+enable subgroups;
+struct SSRParams {
+  unjitVP: mat4x4f,
+  prevUnjitVP: mat4x4f,
+  skyZenith: vec4f,
+  skyHorizon: vec4f,
+  skyGlow: vec4f,
+  dims: vec4f,
+  march: vec4f,
+  misc: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> ssr: SSRParams;
+@group(0) @binding(1) var depthTex: texture_depth_2d;
+@group(0) @binding(2) var normalTex: texture_2d<f32>;
+@group(0) @binding(3) var<storage, read_write> indirectArgs: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read_write> tileList: array<u32>;
+
+var<workgroup> wgActive: atomic<u32>;
+
+@compute @workgroup_size(8, 8)
+fn ssr_cull_cs(
+  @builtin(global_invocation_id) gid: vec3u,
+  @builtin(workgroup_id) wid: vec3u,
+  @builtin(local_invocation_index) lid: u32,
+  @builtin(subgroup_invocation_id) sgId: u32,
+) {
+  if (lid == 0u) { atomicStore(&wgActive, 0u); }
+  workgroupBarrier();
+
+  let rw = u32(ssr.dims.x);
+  let rh = u32(ssr.dims.y);
+  var hit = false;
+  if (gid.x < rw && gid.y < rh) {
+    let z = textureLoad(depthTex, gid.xy, 0);
+    if (z > 0.0 && textureLoad(normalTex, gid.xy, 0).a > ssr.misc.w) { hit = true; }
+  }
+  if (subgroupAny(hit) && sgId == 0u) {
+    atomicOr(&wgActive, 1u);
+  }
+  workgroupBarrier();
+
+  if (lid == 0u && atomicLoad(&wgActive) != 0u) {
+    let slot = atomicAdd(&indirectArgs[1], 1u);
+    tileList[slot] = (wid.x & 0xffffu) | ((wid.y & 0xffffu) << 16u);
+  }
+}
+`;
+
 const SHADER_SSR_CULL = /* wgsl */ `
 struct SSRParams {
   unjitVP: mat4x4f,
@@ -139,7 +189,7 @@ fn worldFromDepth(uv: vec2f, z: f32) -> vec3f {
 }
 
 fn viewW(uv: vec2f, z: f32) -> f32 {
-  return 1.0 / max(unprojPoint(uv, z).w, 1e-7);
+  return 1.0 / max(frame.invViewProj[2].w * z + frame.invViewProj[3].w, 1e-7);
 }
 
 fn toHistVpUv(uv: vec2f) -> vec2f {
@@ -226,14 +276,15 @@ fn traceSSR(ro: vec3f, rd: vec3f, j: f32, rough: f32) -> vec4f {
 
 @fragment
 fn ssr_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
-  let ip = vec2i(fragCoord.xy);
+  let halfMode = ssr.skyZenith.w < 0.75;
+  let rayCoord = select(fragCoord.xy, fragCoord.xy * 2.0, halfMode);
+  let ip = clamp(vec2i(rayCoord), vec2i(0), vec2i(ssr.dims.xy) - vec2i(1));
   let nrmVal = textureLoad(normalTex, ip, 0);
   let reflW = nrmVal.a;
   if (reflW <= ssr.misc.w) {
     return vec4f(0.0);
   }
-  let rayCoord = select(fragCoord.xy, floor(fragCoord.xy * 0.5) * 2.0 + 1.0, ssr.skyZenith.w < 0.75);
-  let z = loadDepth(vec2i(rayCoord));
+  let z = loadDepth(ip);
   if (z <= 0.0) {
     return vec4f(0.0);
   }
@@ -246,9 +297,8 @@ fn ssr_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
     return vec4f(0.0);
   }
   let V = toCam / max(dist, 1e-4);
-  let nrmRay = select(nrmVal, textureLoad(normalTex, clamp(vec2i(rayCoord), vec2i(0), vec2i(ssr.dims.xy) - vec2i(1)), 0), ssr.skyZenith.w < 0.75);
-  let N = decodeNormalOctY(nrmRay.rg);
-  let rough = nrmRay.b;
+  let N = decodeNormalOctY(nrmVal.rg);
+  let rough = nrmVal.b;
 
   let j1 = ignNoise(rayCoord, ssr.misc.y);
   let j2 = ignNoise(rayCoord.yx + vec2f(17.0, 31.0), ssr.misc.y);
@@ -270,8 +320,65 @@ fn ssr_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
     missEnv = evalAnalyticSky(R) * select(select(0.90, 1.08, isClearcoat), 0.78, isRoad);
   }
   let reflCol = mix(missEnv, hit.rgb, hit.w);
-  let wOut = clamp(reflW * select(1.0, 1.0 - smoothstep(190.0, 255.0, dist), envP[0].x < 0.5), 0.0, 0.95);
+  let distFade = select(1.0, 1.0 - smoothstep(190.0, 255.0, dist), envP[0].x < 0.5);
+  if (halfMode) {
+    return vec4f(reflCol * distFade, 1.0);
+  }
+  let wOut = clamp(reflW * distFade, 0.0, 0.95);
   return vec4f(reflCol * wOut, 0.0);
+}
+`;
+
+const SHADER_SSR_HALF_UP = /* wgsl */ `
+struct SSRParams {
+  unjitVP: mat4x4f,
+  prevUnjitVP: mat4x4f,
+  skyZenith: vec4f,
+  skyHorizon: vec4f,
+  skyGlow: vec4f,
+  dims: vec4f,
+  march: vec4f,
+  misc: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> ssr: SSRParams;
+@group(0) @binding(1) var normalTex: texture_2d<f32>;
+@group(0) @binding(2) var ssrHalfTex: texture_2d<f32>;
+@group(0) @binding(3) var<storage, read> tileList: array<u32>;
+
+struct TileVOut {
+  @builtin(position) pos: vec4f,
+}
+
+@vertex
+fn ssr_up_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> TileVOut {
+  let packed = tileList[ii];
+  let tx = f32(packed & 0xffffu);
+  let ty = f32((packed >> 16u) & 0xffffu);
+  var c = vec2f(0.0);
+  switch (vi) {
+    case 0u: { c = vec2f(0.0, 0.0); }
+    case 1u: { c = vec2f(1.0, 0.0); }
+    case 2u: { c = vec2f(1.0, 1.0); }
+    case 3u: { c = vec2f(0.0, 0.0); }
+    case 4u: { c = vec2f(1.0, 1.0); }
+    default: { c = vec2f(0.0, 1.0); }
+  }
+  let px = min((tx + c.x) * 8.0, ssr.dims.x);
+  let py = min((ty + c.y) * 8.0, ssr.dims.y);
+  let uv = vec2f(px / ssr.dims.x, py / ssr.dims.y);
+  return TileVOut(vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0));
+}
+
+@fragment
+fn ssr_up_fs(@builtin(position) fragCoord: vec4f) -> @location(0) vec4f {
+  let ip = vec2i(fragCoord.xy);
+  let reflW = textureLoad(normalTex, ip, 0).a;
+  if (reflW <= ssr.misc.w) { return vec4f(0.0); }
+  let halfDim = max(vec2i(1), vec2i(ssr.dims.xy) >> vec2u(1u));
+  let hp = clamp(ip >> vec2u(1u), vec2i(0), halfDim - vec2i(1));
+  let refl = textureLoad(ssrHalfTex, hp, 0).rgb;
+  return vec4f(refl * clamp(reflW, 0.0, 0.95), 0.0);
 }
 `;
 
@@ -344,29 +451,44 @@ export class SSRPlugin {
       if (errs.length) throw new Error(`WGSL [${label}]: ` + errs.map((e) => `L${e.lineNum}:${e.linePos} ${e.message}`).join(' | '));
       return m;
     };
-    const [mCull, mDraw] = await Promise.all([
-      mkMod('ssrCull', SHADER_SSR_CULL),
+    const [mCull, mDraw, mUp] = await Promise.all([
+      mkMod('ssrCull', this.r.supportsSubgroups ? SHADER_SSR_CULL_SG : SHADER_SSR_CULL),
       mkMod('ssrDraw', SHADER_SSR_DRAW),
+      mkMod('ssrUp', SHADER_SSR_HALF_UP),
     ]);
 
-    [this.pCull, this.pDraw] = await Promise.all([
+    const addBlendTarget = {
+      format: 'rgba16float',
+      blend: {
+        color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+        alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+      },
+      writeMask: 0x7, // RED | GREEN | BLUE — preserves HDR alpha for GIPlugin
+    };
+    const halfFmt = this.r.supportsRG11B10Render ? 'rg11b10ufloat' : 'rgba16float';
+    this._halfFmt = halfFmt;
+
+    [this.pCull, this.pDraw, this.pDrawHalf, this.pUp] = await Promise.all([
       d.createComputePipelineAsync({ layout: 'auto', compute: { module: mCull, entryPoint: 'ssr_cull_cs' } }),
       d.createRenderPipelineAsync({
         layout: 'auto',
         vertex: { module: mDraw, entryPoint: 'ssr_vs' },
-        fragment: {
-          module: mDraw,
-          entryPoint: 'ssr_fs',
-          targets: [{
-            format: 'rgba16float',
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-            writeMask: 0x7, // RED | GREEN | BLUE — preserves HDR alpha for GIPlugin
-          }],
-        },
+        fragment: { module: mDraw, entryPoint: 'ssr_fs', targets: [addBlendTarget] },
         primitive: { topology: 'triangle-list' },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'always' },
+      }),
+      d.createRenderPipelineAsync({
+        layout: 'auto',
+        vertex: { module: mDraw, entryPoint: 'ssr_vs' },
+        fragment: { module: mDraw, entryPoint: 'ssr_fs', targets: [{ format: halfFmt }] },
+        primitive: { topology: 'triangle-list' },
+      }),
+      d.createRenderPipelineAsync({
+        layout: 'auto',
+        vertex: { module: mUp, entryPoint: 'ssr_up_vs' },
+        fragment: { module: mUp, entryPoint: 'ssr_up_fs', targets: [addBlendTarget] },
+        primitive: { topology: 'triangle-list' },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'always' },
       }),
     ]);
 
@@ -378,6 +500,7 @@ export class SSRPlugin {
   onResize(allocW, allocH) {
     this.tileListBuf?.destroy();
     this._selfHistTex?.destroy();
+    this._halfTex?.destroy();
     this._selfHistTex = null;
     this._hasSelfHist = false;
 
@@ -386,10 +509,18 @@ export class SSRPlugin {
       size: maxTiles * 4,
       usage: GPUBufferUsage.STORAGE,
     });
+    this._halfTex = this.r.device.createTexture({
+      size: [Math.max(2, allocW >> 1), Math.max(2, allocH >> 1)],
+      format: this._halfFmt || 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this._halfView = this._halfTex.createView();
     this._allocW = allocW;
     this._allocH = allocH;
     this._cullBg = null;
+    this._upBg = null;
     this._drawBgCache = new WeakMap();
+    this._halfBgCache = new WeakMap();
   }
 
   _getCullBg() {
@@ -411,15 +542,17 @@ export class SSRPlugin {
 
   onEnvironmentRebuilt() {
     this._drawBgCache = new WeakMap();
+    this._halfBgCache = new WeakMap();
   }
 
-  _getDrawBg(histTex) {
+  _getDrawBg(histTex, half = false) {
     const r = this.r;
-    let slot = this._drawBgCache.get(histTex);
+    const cache = half ? this._halfBgCache : this._drawBgCache;
+    let slot = cache.get(histTex);
     if (slot && slot.depth === r.depthTex && slot.norm === r.normalTex && slot.env === r.envTex && slot.envUbo === r.envUbo) {
       return slot.bg;
     }
-    const bg = r._bg(this.pDraw, 0, [
+    const bg = r._bg(half ? this.pDrawHalf : this.pDraw, 0, [
       [0, r.frameUbo],
       [1, this.ssrUbo],
       [2, r.depthTex.createView()],
@@ -430,8 +563,21 @@ export class SSRPlugin {
       [7, r.envTex.createView({ dimension: 'cube-array' })],
       [8, r.envUbo],
     ]);
-    this._drawBgCache.set(histTex, { depth: r.depthTex, norm: r.normalTex, env: r.envTex, envUbo: r.envUbo, bg });
+    cache.set(histTex, { depth: r.depthTex, norm: r.normalTex, env: r.envTex, envUbo: r.envUbo, bg });
     return bg;
+  }
+
+  _getUpBg() {
+    const r = this.r;
+    if (this._upBg && this._lastUpNorm === r.normalTex) return this._upBg;
+    this._lastUpNorm = r.normalTex;
+    this._upBg = r._bg(this.pUp, 0, [
+      [0, this.ssrUbo],
+      [1, r.normalTex.createView()],
+      [2, this._halfView],
+      [3, this.tileListBuf],
+    ]);
+    return this._upBg;
   }
 
   onBeforeBlend(enc, _targetView, _depthTex, _scene, camera) {
@@ -507,17 +653,38 @@ export class SSRPlugin {
     cp.dispatchWorkgroups(Math.ceil(rw / 8), Math.ceil(rh / 8), 1);
     cp.end();
     this._histNow = histTex;
+    this._halfNow = halfMode;
+
+    // In true half-res mode, trace 1/4 the rays into _halfTex before the blended pass!
+    if (halfMode && this._halfView) {
+      const hw = Math.max(1, rw >> 1), hh = Math.max(1, rh >> 1);
+      const hp = enc.beginRenderPass({
+        colorAttachments: [{ view: this._halfView, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }],
+      });
+      hp.setViewport(0, 0, hw, hh, 0, 1);
+      hp.setScissorRect(0, 0, hw, hh);
+      hp.setPipeline(this.pDrawHalf);
+      hp.setBindGroup(0, this._getDrawBg(histTex, true));
+      hp.drawIndirect(this.indirectArgsBuf, 0);
+      hp.end();
+    }
   }
 
   onAfterOpaque(enc, targetView) {
     if (!this._histNow) return;
     const r = this.r;
-    // 2. Indirectly shade & blend ONLY active reflective 8x8 tiles (RGB writeMask preserves HDR alpha)
+    // 2. Indirectly shade (or upsample in half-res mode) ONLY active reflective 8x8 tiles (RGB writeMask preserves HDR alpha)
     const rp = enc.beginRenderPass({
       colorAttachments: [{ view: targetView, loadOp: 'load', storeOp: 'store' }],
+      depthStencilAttachment: { view: r.depthView, depthReadOnly: true },
     });
-    rp.setPipeline(this.pDraw);
-    rp.setBindGroup(0, this._getDrawBg(this._histNow));
+    if (this._halfNow && this._halfView) {
+      rp.setPipeline(this.pUp);
+      rp.setBindGroup(0, this._getUpBg());
+    } else {
+      rp.setPipeline(this.pDraw);
+      rp.setBindGroup(0, this._getDrawBg(this._histNow, false));
+    }
     rp.drawIndirect(this.indirectArgsBuf, 0);
     rp.end();
 
@@ -532,6 +699,7 @@ export class SSRPlugin {
     this.ssrUbo?.destroy();
     this.indirectArgsBuf?.destroy();
     this.tileListBuf?.destroy();
+    this._halfTex?.destroy();
     this._selfHistTex?.destroy();
     this._blackTex?.destroy();
   }
